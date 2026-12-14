@@ -1,4 +1,4 @@
-//! LDraw Part Studio core.
+﻿//! LDraw Part Studio core.
 //!
 //! - [`model`]: lossless document model; the text is the source of truth.
 //! - [`decimal`]: exact decimal numbers, so rounding never suffers float error.
@@ -10,6 +10,7 @@
 pub mod check;
 pub mod colours;
 pub mod decimal;
+pub mod edit;
 pub mod geometry;
 pub mod header;
 pub mod library;

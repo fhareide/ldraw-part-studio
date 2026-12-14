@@ -40,6 +40,26 @@ cargo run --release -p ldps-app -- path/to/part.dat
   wheel to zoom, F to frame. Ctrl+O to open, Ctrl+S to save (the file's own line
   endings are kept).
 
+### Editing in 3D
+
+Every 3D edit is written back to the text as line edits and is one undo step
+(Ctrl+Z / Ctrl+Y cover typing and 3D edits alike).
+
+- **Modes:** 1 = primitives (pick lines), 2 = vertices. Ctrl/Shift+click adds
+  to the selection, Ctrl+drag selects with a box, Esc clears.
+- **Move (G):** moves the selection with the mouse, live in the text. X/Y/Z
+  lock an axis, the grid snaps the offset, click or Enter finishes, Esc or
+  right-click cancels.
+- **Shared vertices:** moving a vertex moves it in every line that uses that
+  exact point, so corners stay joined.
+- **Tools:** Create (N) a line, triangle or quad from 2-4 picked vertices
+  (turned to face the camera, so BFC is right); Cond for conditional lines;
+  Merge (M) onto the first vertex; Snap to grid; Flip (W) winding, or
+  INVERTNEXT for subfiles; Delete.
+- **Transform window:** numeric move, rotate, scale and mirror about the
+  selection centre, and exact vertex coordinates. Mirroring flips polygon
+  winding to keep BFC; subfile references need no change.
+
 ## Usage
 
 ```

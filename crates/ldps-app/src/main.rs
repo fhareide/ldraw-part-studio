@@ -2,6 +2,7 @@
 
 mod app;
 mod editor;
+mod history;
 mod viewport;
 
 use eframe::egui;

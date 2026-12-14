@@ -1,0 +1,93 @@
+//! Undo and redo for every change to the text, whether typed or made in 3D.
+//!
+//! Snapshots of the whole text are simple and robust; LDraw parts are small
+//! enough that this costs little. Bursts of typing are merged into one step.
+
+use std::time::{Duration, Instant};
+
+const LIMIT: usize = 500;
+const TYPING_MERGE: Duration = Duration::from_millis(1200);
+
+struct Step {
+    text: String,
+    label: String,
+}
+
+#[derive(Default)]
+pub struct History {
+    undo: Vec<Step>,
+    redo: Vec<Step>,
+    last_typing: Option<Instant>,
+}
+
+impl History {
+    pub fn clear(&mut self) {
+        *self = History::default();
+    }
+
+    /// Record the text as it was before a change.
+    pub fn record(&mut self, before: &str, label: &str) {
+        let typing = label == "Typing";
+        let now = Instant::now();
+        let merge = typing && self.last_typing.is_some_and(|t| now - t < TYPING_MERGE);
+        self.last_typing = typing.then_some(now);
+        self.redo.clear();
+        if merge {
+            return;
+        }
+        self.undo.push(Step { text: before.to_string(), label: label.to_string() });
+        if self.undo.len() > LIMIT {
+            self.undo.remove(0);
+        }
+    }
+
+    /// The text to go back to, given the current text.
+    pub fn undo(&mut self, current: &str) -> Option<(String, String)> {
+        let step = self.undo.pop()?;
+        self.redo.push(Step { text: current.to_string(), label: step.label.clone() });
+        self.last_typing = None;
+        Some((step.text, step.label))
+    }
+
+    pub fn redo(&mut self, current: &str) -> Option<(String, String)> {
+        let step = self.redo.pop()?;
+        self.undo.push(Step { text: current.to_string(), label: step.label.clone() });
+        self.last_typing = None;
+        Some((step.text, step.label))
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn undo_redo_round_trip() {
+        let mut h = History::default();
+        h.record("a", "Move");
+        h.record("b", "Delete");
+        assert_eq!(h.undo("c").unwrap().0, "b");
+        assert_eq!(h.undo("b").unwrap().0, "a");
+        assert!(h.undo("a").is_none());
+        assert_eq!(h.redo("a").unwrap().0, "b");
+        assert_eq!(h.redo("b").unwrap().0, "c");
+    }
+
+    #[test]
+    fn typing_is_merged() {
+        let mut h = History::default();
+        h.record("", "Typing");
+        h.record("x", "Typing");
+        h.record("xy", "Typing");
+        assert_eq!(h.undo("xyz").unwrap().0, "");
+        assert!(!h.can_undo());
+    }
+}

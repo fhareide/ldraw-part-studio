@@ -5,8 +5,12 @@
 //! selection in the text highlights the matching geometry in 3D, and a click
 //! in 3D selects the line that drew what was clicked.
 
+mod tools;
+
 use crate::editor::{Palette, highlight, line_char_range, line_of_char};
-use crate::viewport::{ViewResult, Viewport};
+use crate::history::History;
+use crate::viewport::Viewport;
+use tools::{Selection, ToolState};
 use eframe::egui;
 use egui::text::{CCursor, CCursorRange};
 use egui::{Color32, FontId, RichText};
@@ -57,11 +61,17 @@ pub struct App {
     version: u64,
     build_ms: f64,
 
-    /// Selected lines (inclusive ranges), from the editor cursor.
-    selection: Vec<(usize, usize)>,
+    sel: Selection,
+    tools: ToolState,
+    history: History,
+    /// The text after the last rebuild, to record typing for undo.
+    last_text: String,
+    /// The editor cursor range last frame, to notice when it moves.
+    last_cursor: Option<(usize, usize)>,
     cursor_line: usize,
     /// Select this line range in the editor on the next frame.
-    jump: Option<(usize, usize)>,
+    /// Select this line range in the editor; `true` also moves keyboard focus there.
+    jump: Option<(usize, usize, bool)>,
     viewport: Viewport,
     show_info: bool,
     status: String,
@@ -89,7 +99,11 @@ impl App {
             mesh: Mesh::default(),
             version: 0,
             build_ms: 0.0,
-            selection: vec![],
+            sel: Selection::default(),
+            tools: ToolState::default(),
+            history: History::default(),
+            last_text: String::new(),
+            last_cursor: None,
             cursor_line: 0,
             jump: None,
             viewport: Viewport::default(),
@@ -152,9 +166,42 @@ impl App {
     fn set_text(&mut self, text: String, as_saved: bool) {
         if as_saved {
             self.saved_text = text.clone();
+            self.history.clear();
+            self.sel = Selection::default();
+            self.tools.grab = None;
         }
         self.text = text;
         self.rebuild();
+        self.last_text = self.text.clone();
+    }
+
+    /// Replace the text as one undo step.
+    fn commit(&mut self, text: String, label: &str) {
+        if text == self.text {
+            return;
+        }
+        self.history.record(&self.text, label);
+        self.text = text;
+        self.rebuild();
+        self.last_text = self.text.clone();
+    }
+
+    fn undo(&mut self) {
+        if let Some((text, label)) = self.history.undo(&self.text) {
+            self.text = text;
+            self.rebuild();
+            self.last_text = self.text.clone();
+            self.status = format!("Undo {label}");
+        }
+    }
+
+    fn redo(&mut self) {
+        if let Some((text, label)) = self.history.redo(&self.text) {
+            self.text = text;
+            self.rebuild();
+            self.last_text = self.text.clone();
+            self.status = format!("Redo {label}");
+        }
     }
 
     /// Re-parse, re-check and rebuild the mesh from the text.
@@ -186,6 +233,12 @@ impl App {
         };
         self.mesh = builder.build(&self.doc);
         self.version += 1;
+        let n = self.doc.lines.len();
+        self.sel.lines.retain(|&l| l < n);
+        if !self.sel.verts.is_empty() && self.tools.grab.is_none() {
+            let users = ldps_core::edit::vertex_users(&self.doc);
+            self.sel.verts.retain(|v| users.contains_key(v));
+        }
         self.build_ms = t0.elapsed().as_secs_f64() * 1000.0;
     }
 
@@ -193,7 +246,7 @@ impl App {
         let mut doc = self.doc.clone();
         let n = f(&mut doc);
         if n > 0 {
-            self.set_text(doc.to_text(), false);
+            self.commit(doc.to_text(), what);
         }
         self.status = format!("{what}: {n} change(s)");
     }
@@ -208,7 +261,7 @@ impl App {
                 break;
             }
             total += n;
-            self.set_text(doc.to_text(), false);
+            self.commit(doc.to_text(), "Fix all");
         }
         self.status = format!("Fix all: {total} fix(es) applied");
     }
@@ -287,13 +340,15 @@ impl App {
         let font = FontId::monospace(13.0);
         let dark = ui.visuals().dark_mode;
 
-        if let Some((a, b)) = self.jump {
+        if let Some((a, b, focus)) = self.jump {
             let (start, _) = line_char_range(&self.text, a);
             let (_, end) = line_char_range(&self.text, b);
             let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
             state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(start), CCursor::new(end))));
             state.store(ui.ctx(), id);
-            ui.ctx().memory_mut(|m| m.request_focus(id));
+            if focus {
+                ui.ctx().memory_mut(|m| m.request_focus(id));
+            }
         }
 
         let version = self.version;
@@ -355,7 +410,7 @@ impl App {
                         color,
                     );
                 }
-                if let Some((a, _)) = self.jump.take() {
+                if let Some((a, _, _)) = self.jump.take() {
                     if let Some(row) = out.galley.rows.get(a) {
                         let r = row.rect().translate(out.galley_pos.to_vec2());
                         ui.scroll_to_rect(r, Some(egui::Align::Center));
@@ -365,13 +420,21 @@ impl App {
         });
 
         if changed {
+            self.history.record(&self.last_text, "Typing");
             self.rebuild();
+            self.last_text = self.text.clone();
         }
+        // The text cursor selects lines, but only when it moves, so a
+        // selection made in 3D is not overwritten.
         if let Some(range) = cursor {
-            let a = line_of_char(&self.text, range.primary.index.0);
-            let b = line_of_char(&self.text, range.secondary.index.0);
-            self.cursor_line = a;
-            self.selection = vec![(a.min(b), a.max(b))];
+            let key = (range.primary.index.0, range.secondary.index.0);
+            if self.last_cursor != Some(key) {
+                self.last_cursor = Some(key);
+                let a = line_of_char(&self.text, key.0);
+                let b = line_of_char(&self.text, key.1);
+                self.cursor_line = a;
+                self.sel.lines = (a.min(b)..=a.max(b)).collect();
+            }
         }
     }
 
@@ -411,7 +474,7 @@ impl App {
                     let resp = ui.link(format!("{loc}: {}  [{}]", is.message, is.code));
                     if resp.clicked() {
                         if let Some(l) = is.line {
-                            self.jump = Some((l, l));
+                            self.jump = Some((l, l, true));
                         }
                     }
                     if let Some(f) = &is.fix {
@@ -433,12 +496,22 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(self.title()));
-        let (save, open) = ctx.input_mut(|i| {
+        // Our own undo covers typing and 3D edits, so take the keys before the editor does.
+        let (save, open, undo, redo) = ctx.input_mut(|i| {
             (
                 i.consume_key(egui::Modifiers::COMMAND, egui::Key::S),
                 i.consume_key(egui::Modifiers::COMMAND, egui::Key::O),
+                i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z),
+                i.consume_key(egui::Modifiers::COMMAND, egui::Key::Y)
+                    || i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::Z),
             )
         });
+        if undo && self.tools.grab.is_none() {
+            self.undo();
+        }
+        if redo && self.tools.grab.is_none() {
+            self.redo();
+        }
         if save {
             self.save(false);
         }
@@ -475,17 +548,14 @@ impl eframe::App for App {
                 self.viewport.reframe();
                 self.version += 1;
             }
-            let ViewResult { picked, clicked_empty } =
-                self.viewport.ui(ui, rs, &self.mesh, self.version, &self.selection);
-            if let Some(line) = picked {
-                let l = line as usize;
-                self.jump = Some((l, l));
-                self.selection = vec![(l, l)];
-                self.cursor_line = l;
-                self.status = format!("Picked line {}", l + 1);
-            } else if clicked_empty {
-                self.selection.clear();
-            }
+            let eye = glam::DVec3::from(self.viewport.camera.eye());
+            self.toolbar(ui, eye);
+            let ctrl = ui.input(|i| i.modifiers.command);
+            let allow_orbit = self.tools.grab.is_none() && !ctrl;
+            let selected: Vec<usize> = self.sel.lines.iter().copied().collect();
+            let view = self.viewport.ui(ui, rs, &self.mesh, self.version, &selected, allow_orbit);
+            self.view_interaction(ui, &view);
         });
+        self.transform_window(&ctx);
     }
 }

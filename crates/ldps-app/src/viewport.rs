@@ -186,18 +186,42 @@ pub struct Viewport {
     pub options: ViewOptions,
     gpu: Option<Gpu>,
     mesh_version: u64,
-    selection_key: (u64, Vec<(usize, usize)>),
+    selection_key: (u64, Vec<usize>),
     radius: f64,
     framed: bool,
 }
 
-/// What happened in the view this frame.
-#[derive(Default)]
+/// The view this frame, for the app to handle clicks, drags and overlays.
 pub struct ViewResult {
-    /// A click picked the triangle that came from this line.
-    pub picked: Option<u32>,
-    /// A click on empty space.
-    pub clicked_empty: bool,
+    pub response: egui::Response,
+    pub rect: egui::Rect,
+    pub view_proj: DMat4,
+    pub eye: DVec3,
+    pub forward: DVec3,
+}
+
+/// Screen position of a world point, or `None` behind the camera.
+pub fn project(vp: &DMat4, rect: egui::Rect, p: [f64; 3]) -> Option<egui::Pos2> {
+    let c = *vp * DVec4::new(p[0], p[1], p[2], 1.0);
+    if c.w <= 1e-9 {
+        return None;
+    }
+    let (x, y) = (c.x / c.w, c.y / c.w);
+    Some(egui::pos2(
+        rect.left() + ((x + 1.0) * 0.5) as f32 * rect.width(),
+        rect.top() + ((1.0 - y) * 0.5) as f32 * rect.height(),
+    ))
+}
+
+/// World-space ray under a screen position: origin and unit direction.
+pub fn ray(vp: &DMat4, rect: egui::Rect, pos: egui::Pos2) -> (DVec3, DVec3) {
+    let nx = ((pos.x - rect.left()) / rect.width()) as f64 * 2.0 - 1.0;
+    let ny = 1.0 - ((pos.y - rect.top()) / rect.height()) as f64 * 2.0;
+    let inv = vp.inverse();
+    let a = inv * DVec4::new(nx, ny, 0.0, 1.0);
+    let b = inv * DVec4::new(nx, ny, 1.0, 1.0);
+    let (a, b) = (a.truncate() / a.w, b.truncate() / b.w);
+    (a, (b - a).normalize())
 }
 
 fn rgba(c: [u8; 4]) -> [u8; 4] {
@@ -407,9 +431,9 @@ impl Viewport {
         rs: &egui_wgpu::RenderState,
         mesh: &Mesh,
         mesh_version: u64,
-        selection: &[(usize, usize)],
+        selection: &[usize],
+        allow_orbit: bool,
     ) -> ViewResult {
-        let mut result = ViewResult::default();
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
         let ppp = ui.ctx().pixels_per_point();
         let size = [((rect.width() * ppp) as u32).max(1), ((rect.height() * ppp) as u32).max(1)];
@@ -442,10 +466,7 @@ impl Viewport {
         // Highlight of the selected text lines.
         if self.selection_key.0 != mesh_version || self.selection_key.1 != selection {
             self.selection_key = (mesh_version, selection.to_vec());
-            let selected: HashSet<u32> = selection
-                .iter()
-                .flat_map(|&(a, b)| (a as u32)..=(b as u32))
-                .collect();
+            let selected: HashSet<u32> = selection.iter().map(|&l| l as u32).collect();
             let tris = tri_vertices(mesh, |i| selected.contains(&mesh.tris[i].source));
             let hl = [255, 200, 40, 255];
             let lines: Vec<LineVertex> = mesh
@@ -461,7 +482,7 @@ impl Viewport {
         }
 
         // Camera controls.
-        let d = response.drag_delta();
+        let d = if allow_orbit { response.drag_delta() } else { egui::Vec2::ZERO };
         if response.dragged_by(egui::PointerButton::Primary) && !ui.input(|i| i.modifiers.shift) {
             self.camera.yaw -= d.x as f64 * 0.01;
             self.camera.pitch = (self.camera.pitch + d.y as f64 * 0.01).clamp(-1.55, 1.55);
@@ -485,21 +506,6 @@ impl Viewport {
 
         let aspect = rect.width() as f64 / rect.height().max(1.0) as f64;
         let vp = self.camera.view_proj(aspect, self.radius);
-
-        if response.clicked() {
-            if let Some(pos) = response.interact_pointer_pos() {
-                let nx = ((pos.x - rect.left()) / rect.width()) as f64 * 2.0 - 1.0;
-                let ny = 1.0 - ((pos.y - rect.top()) / rect.height()) as f64 * 2.0;
-                let inv = vp.inverse();
-                let a = inv * DVec4::new(nx, ny, 0.0, 1.0);
-                let b = inv * DVec4::new(nx, ny, 1.0, 1.0);
-                let (a, b) = (a.truncate() / a.w, b.truncate() / b.w);
-                match mesh.pick(a.into(), (b - a).normalize().into()) {
-                    Some((src, _)) => result.picked = Some(src),
-                    None => result.clicked_empty = true,
-                }
-            }
-        }
 
         // Conditional lines: shown when both control points are on the same side.
         let conds: Vec<LineVertex> = if self.options.conds {
@@ -575,6 +581,6 @@ impl Viewport {
                 egui::Color32::WHITE,
             );
         }
-        result
+        ViewResult { response, rect, view_proj: vp, eye, forward: (self.camera.target - eye).normalize() }
     }
 }
