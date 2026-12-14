@@ -1,0 +1,23 @@
+//! LDraw Part Studio core.
+//!
+//! - [`model`]: lossless document model; the text is the source of truth.
+//! - [`decimal`]: exact decimal numbers, so rounding never suffers float error.
+//! - [`round`]: rounding coordinates and matrices.
+//! - [`check`]: part checks with fixes expressed as text edits.
+//! - [`header`]: the official header.
+//! - [`library`], [`colours`]: the parts library on disk and LDConfig colours.
+
+pub mod check;
+pub mod colours;
+pub mod decimal;
+pub mod geometry;
+pub mod header;
+pub mod library;
+pub mod model;
+pub mod round;
+
+pub use check::{CheckConfig, Context, Issue, Severity, check};
+pub use decimal::Dec;
+pub use library::Library;
+pub use model::{Document, Kind, Line, TextEdit};
+pub use round::Precision;

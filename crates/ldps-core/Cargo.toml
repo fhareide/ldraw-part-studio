@@ -1,0 +1,10 @@
+﻿[package]
+name = "ldps-core"
+description = "LDraw Part Studio core: lossless LDraw parsing, exact rounding and part checks"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true

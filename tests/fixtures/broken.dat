@@ -1,0 +1,20 @@
+0 Test part with problems
+0 Name: wrongname.dat
+0 Author: Test Author [tester]
+0 !LDRAW_ORG Unofficial_Part
+0 !LICENSE Licensed under CC BY 4.0 : see CAreadme.txt
+
+0 BFC CERTIFY CCW
+
+1 16 0 0 0 1 0 0 0 1 0 0 0 1 stud.dat
+1 16 0 0 0 1 0 0 0 1 0 0 0 1 nosuchpart.dat
+1 9999 0 0 0 1 0 0 0 1 0 0 0 1 stud.dat
+4 16 0 0 0 1 1 0 1 0 0 0 1 0
+4 16 0 0 0 2 0 0 0.5 0.5 0 0 2 0
+4 16 0 0 0 10 0 0 10 10 1 0 10 0
+3 16 0 0 0 1 0 0 2 0 0
+3 24 0 0 0 1 0 0 0 1 0
+2 24 0.123456 0 0 1 0 0
+2 24 1 0 0 0.123456 0 0
+0 BFC INVERTNEXT
+2 24 5 5 5 6 6 6
