@@ -1,11 +1,11 @@
 [workspace]
 resolver = "3"
-members = ["crates/ldps-core", "crates/ldps-cli"]
+members = ["crates/ldps-core", "crates/ldps-cli", "crates/ldps-app"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.95"
 license = "MIT"
 
 [workspace.dependencies]

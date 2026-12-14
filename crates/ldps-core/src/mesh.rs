@@ -1,0 +1,453 @@
+//! Flatten a document and its subfiles into triangles and lines for display.
+//!
+//! Every primitive remembers the line of the top-level document it came from
+//! (`source`), so the 3D view can highlight a text line and a click in 3D
+//! can find its line. BFC is applied: certified triangles are emitted with
+//! counter-clockwise winding in world space, taking `BFC CW/CCW`,
+//! `INVERTNEXT` and mirrored matrices into account.
+
+use crate::colours::{Colours, Rgba};
+use crate::library::Library;
+use crate::model::{Colour, Document, Kind, SubfileRef, normalize_name};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+pub type P3 = [f64; 3];
+
+/// LDraw transform `[a b c x; d e f y; g h i z]`, row-major.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Affine(pub [f64; 12]);
+
+impl Affine {
+    pub const IDENTITY: Affine = Affine([1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.]);
+
+    pub fn from_ref(r: &SubfileRef) -> Affine {
+        let m = r.mat_f();
+        let p = r.pos.f();
+        Affine([m[0], m[1], m[2], p[0], m[3], m[4], m[5], p[1], m[6], m[7], m[8], p[2]])
+    }
+
+    pub fn apply(&self, p: P3) -> P3 {
+        let m = &self.0;
+        [
+            m[0] * p[0] + m[1] * p[1] + m[2] * p[2] + m[3],
+            m[4] * p[0] + m[5] * p[1] + m[6] * p[2] + m[7],
+            m[8] * p[0] + m[9] * p[1] + m[10] * p[2] + m[11],
+        ]
+    }
+
+    /// `self * other`: apply `other` first.
+    pub fn mul(&self, o: &Affine) -> Affine {
+        let a = &self.0;
+        let b = &o.0;
+        let mut r = [0.0; 12];
+        for row in 0..3 {
+            for col in 0..4 {
+                let mut v = a[row * 4] * b[col] + a[row * 4 + 1] * b[4 + col] + a[row * 4 + 2] * b[8 + col];
+                if col == 3 {
+                    v += a[row * 4 + 3];
+                }
+                r[row * 4 + col] = v;
+            }
+        }
+        Affine(r)
+    }
+
+    pub fn det(&self) -> f64 {
+        let m = &self.0;
+        m[0] * (m[5] * m[10] - m[6] * m[9]) - m[1] * (m[4] * m[10] - m[6] * m[8])
+            + m[2] * (m[4] * m[9] - m[5] * m[8])
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Winding {
+    /// BFC certified: the triangle is counter-clockwise seen from its front.
+    Ccw,
+    /// Not certified: either side may be the front.
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct MeshTri {
+    pub p: [P3; 3],
+    pub colour: Rgba,
+    pub winding: Winding,
+    pub source: u32,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct MeshLine {
+    pub p: [P3; 2],
+    pub colour: Rgba,
+    pub source: u32,
+}
+
+/// A conditional line: drawn only when both control points are on the same
+/// side of the line as seen from the camera.
+#[derive(Clone, Copy, Debug)]
+pub struct MeshCond {
+    pub p: [P3; 4],
+    pub colour: Rgba,
+    pub source: u32,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Mesh {
+    pub tris: Vec<MeshTri>,
+    pub lines: Vec<MeshLine>,
+    pub conds: Vec<MeshCond>,
+    /// Referenced files that could not be found.
+    pub missing: Vec<String>,
+}
+
+impl Mesh {
+    pub fn bounds(&self) -> Option<(P3, P3)> {
+        let pts = self
+            .tris
+            .iter()
+            .flat_map(|t| t.p)
+            .chain(self.lines.iter().flat_map(|l| l.p))
+            .chain(self.conds.iter().flat_map(|c| [c.p[0], c.p[1]]));
+        let mut b: Option<(P3, P3)> = None;
+        for p in pts {
+            let (lo, hi) = b.get_or_insert((p, p));
+            for k in 0..3 {
+                lo[k] = lo[k].min(p[k]);
+                hi[k] = hi[k].max(p[k]);
+            }
+        }
+        b
+    }
+
+    /// The nearest triangle hit by a ray: its source line and distance.
+    pub fn pick(&self, origin: P3, dir: P3) -> Option<(u32, f64)> {
+        let mut best: Option<(u32, f64)> = None;
+        for t in &self.tris {
+            if let Some(d) = ray_triangle(origin, dir, &t.p) {
+                if best.is_none_or(|(_, b)| d < b) {
+                    best = Some((t.source, d));
+                }
+            }
+        }
+        best
+    }
+}
+
+fn sub(a: P3, b: P3) -> P3 {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+fn cross(a: P3, b: P3) -> P3 {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+fn dot(a: P3, b: P3) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+/// Möller–Trumbore, both sides.
+fn ray_triangle(o: P3, d: P3, t: &[P3; 3]) -> Option<f64> {
+    let e1 = sub(t[1], t[0]);
+    let e2 = sub(t[2], t[0]);
+    let p = cross(d, e2);
+    let det = dot(e1, p);
+    if det.abs() < 1e-12 {
+        return None;
+    }
+    let inv = 1.0 / det;
+    let s = sub(o, t[0]);
+    let u = dot(s, p) * inv;
+    if !(0.0..=1.0).contains(&u) {
+        return None;
+    }
+    let q = cross(s, e1);
+    let v = dot(d, q) * inv;
+    if v < 0.0 || u + v > 1.0 {
+        return None;
+    }
+    let dist = dot(e2, q) * inv;
+    (dist > 1e-9).then_some(dist)
+}
+
+/// Parsed subfiles, kept between rebuilds so editing the top file is fast.
+#[derive(Default)]
+pub struct SubfileCache {
+    docs: HashMap<(Option<PathBuf>, String), Option<Arc<Document>>>,
+}
+
+impl SubfileCache {
+    pub fn clear(&mut self) {
+        self.docs.clear();
+    }
+
+    fn get(&mut self, lib: Option<&Library>, base_dir: Option<&Path>, name: &str) -> Option<Arc<Document>> {
+        let key = normalize_name(name);
+        // Files next to the edited file take priority over the library.
+        let local = base_dir.map(|d| d.join(key.replace('/', std::path::MAIN_SEPARATOR_STR)));
+        let cache_key = (local.clone().filter(|p| p.is_file()), key.clone());
+        self.docs
+            .entry(cache_key)
+            .or_insert_with(|| {
+                let path = local
+                    .filter(|p| p.is_file())
+                    .or_else(|| lib.and_then(|l| l.resolve(&key)).map(Path::to_path_buf))?;
+                let bytes = std::fs::read(path).ok()?;
+                Some(Arc::new(Document::from_bytes(&bytes)))
+            })
+            .clone()
+    }
+}
+
+/// Sections of a multi-part document: name to line range. The first section
+/// (or the whole file without `0 FILE` lines) is the main one.
+fn sections(doc: &Document) -> (std::ops::Range<usize>, HashMap<String, std::ops::Range<usize>>) {
+    let starts: Vec<(usize, String)> = doc
+        .lines
+        .iter()
+        .enumerate()
+        .filter_map(|(i, l)| match l.kind.meta() {
+            Some(("FILE", n)) => Some((i, normalize_name(n))),
+            _ => None,
+        })
+        .collect();
+    if starts.is_empty() {
+        return (0..doc.lines.len(), HashMap::new());
+    }
+    let mut map = HashMap::new();
+    let mut main = 0..doc.lines.len();
+    for (k, (start, name)) in starts.iter().enumerate() {
+        let end = starts.get(k + 1).map_or(doc.lines.len(), |s| s.0);
+        // A NOFILE line ends a section early.
+        let end = (start + 1..end)
+            .find(|&i| matches!(doc.lines[i].kind.meta(), Some(("NOFILE", _))))
+            .unwrap_or(end);
+        if k == 0 {
+            main = *start..end;
+        }
+        map.entry(name.clone()).or_insert(*start..end);
+    }
+    (main, map)
+}
+
+pub struct MeshBuilder<'a> {
+    pub library: Option<&'a Library>,
+    pub colours: &'a Colours,
+    pub base_dir: Option<&'a Path>,
+    /// The colour that 16 means at the top level.
+    pub main_colour: Colour,
+    pub cache: &'a mut SubfileCache,
+}
+
+struct Frame<'d> {
+    doc: &'d Document,
+    range: std::ops::Range<usize>,
+    xf: Affine,
+    main: Colour,
+    invert: bool,
+    parent_certified: bool,
+    /// The top-level line everything in this frame belongs to (None at the top).
+    source: Option<u32>,
+    depth: u32,
+}
+
+const MAX_DEPTH: u32 = 48;
+
+impl MeshBuilder<'_> {
+    pub fn build(&mut self, doc: &Document) -> Mesh {
+        let mut mesh = Mesh::default();
+        let (main, embedded) = sections(doc);
+        let frame = Frame {
+            doc,
+            range: main,
+            xf: Affine::IDENTITY,
+            main: self.main_colour,
+            invert: false,
+            parent_certified: true,
+            source: None,
+            depth: 0,
+        };
+        self.expand(&frame, &embedded, &mut mesh);
+        mesh.missing.sort();
+        mesh.missing.dedup();
+        mesh
+    }
+
+    fn face(&self, c: Colour, main: Colour) -> Rgba {
+        match c {
+            Colour::Code(16) => self.colours.face_rgba(main),
+            Colour::Code(24) => self.colours.edge_rgba(main),
+            c => self.colours.face_rgba(c),
+        }
+    }
+
+    fn expand(&mut self, f: &Frame, embedded: &HashMap<String, std::ops::Range<usize>>, mesh: &mut Mesh) {
+        let lines = &f.doc.lines[f.range.clone()];
+        // A file is certified if it says so before its first geometry line.
+        let mut certified = false;
+        let mut ccw = true;
+        for l in lines {
+            if l.kind.is_geometry() {
+                break;
+            }
+            if let Some(("BFC", rest)) = l.kind.meta() {
+                if rest.starts_with("CERTIFY") {
+                    certified = true;
+                    ccw = !rest.ends_with("CW") || rest.ends_with("CCW");
+                }
+            }
+        }
+        let certified = certified && f.parent_certified;
+        let mut clip = true;
+        let mut invert_next = false;
+        let mirrored = f.xf.det() < 0.0;
+
+        for (k, l) in lines.iter().enumerate() {
+            let source = f.source.unwrap_or((f.range.start + k) as u32);
+            match &l.kind {
+                Kind::Comment(_) => {
+                    let Some(("BFC", rest)) = l.kind.meta() else { continue };
+                    for w in rest.split_whitespace() {
+                        match w {
+                            "CW" => ccw = false,
+                            "CCW" => ccw = true,
+                            "CLIP" => clip = true,
+                            "NOCLIP" => clip = false,
+                            "INVERTNEXT" => invert_next = true,
+                            _ => {}
+                        }
+                    }
+                }
+                Kind::Ref(r) => {
+                    let child_invert = f.invert ^ invert_next;
+                    invert_next = false;
+                    if f.depth >= MAX_DEPTH {
+                        continue;
+                    }
+                    let c = l.colour.unwrap_or(Colour::MAIN);
+                    let child_main = if c == Colour::MAIN || c == Colour::EDGE { f.main } else { c };
+                    let key = normalize_name(&r.file);
+                    let xf = f.xf.mul(&Affine::from_ref(r));
+                    let child = |doc, range| Frame {
+                        doc,
+                        range,
+                        xf,
+                        main: child_main,
+                        invert: child_invert,
+                        parent_certified: certified && clip,
+                        source: Some(source),
+                        depth: f.depth + 1,
+                    };
+                    if let Some(range) = embedded.get(&key) {
+                        self.expand(&child(f.doc, range.clone()), embedded, mesh);
+                    } else if let Some(sub) = self.cache.get(self.library, self.base_dir, &r.file) {
+                        let (main, _) = sections(&sub);
+                        self.expand(&child(&sub, main), &HashMap::new(), mesh);
+                    } else {
+                        mesh.missing.push(r.file.clone());
+                    }
+                }
+                Kind::Tri(_) | Kind::Quad(_) => {
+                    let c = l.colour.unwrap_or(Colour::MAIN);
+                    let colour = self.face(c, f.main);
+                    let v: Vec<P3> = l.kind.vertices().iter().map(|v| f.xf.apply(v.f())).collect();
+                    let known = certified && clip;
+                    let flip = known && (!ccw ^ f.invert ^ mirrored);
+                    let winding = if known { Winding::Ccw } else { Winding::Unknown };
+                    let mut push = |a: P3, b: P3, c: P3| {
+                        let p = if flip { [a, c, b] } else { [a, b, c] };
+                        mesh.tris.push(MeshTri { p, colour, winding, source });
+                    };
+                    push(v[0], v[1], v[2]);
+                    if v.len() == 4 {
+                        push(v[2], v[3], v[0]);
+                    }
+                }
+                Kind::Line(v) => {
+                    let colour = self.face(l.colour.unwrap_or(Colour::EDGE), f.main);
+                    mesh.lines.push(MeshLine { p: [f.xf.apply(v[0].f()), f.xf.apply(v[1].f())], colour, source });
+                }
+                Kind::Cond(v) => {
+                    let colour = self.face(l.colour.unwrap_or(Colour::EDGE), f.main);
+                    mesh.conds.push(MeshCond { p: v.map(|x| f.xf.apply(x.f())), colour, source });
+                }
+                Kind::Empty | Kind::Invalid(_) => {}
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn build(text: &str) -> Mesh {
+        let colours = Colours::default();
+        let mut cache = SubfileCache::default();
+        let mut b = MeshBuilder {
+            library: None,
+            colours: &colours,
+            base_dir: None,
+            main_colour: Colour::Code(16),
+            cache: &mut cache,
+        };
+        b.build(&Document::parse(text))
+    }
+
+    fn normal_z(t: &MeshTri) -> f64 {
+        cross(sub(t.p[1], t.p[0]), sub(t.p[2], t.p[0]))[2]
+    }
+
+    #[test]
+    fn quads_become_two_triangles_with_sources() {
+        let m = build("0 t\n4 16 0 0 0 1 0 0 1 1 0 0 1 0\n2 24 0 0 0 1 0 0\n");
+        assert_eq!(m.tris.len(), 2);
+        assert!(m.tris.iter().all(|t| t.source == 1));
+        assert_eq!(m.lines[0].source, 2);
+        assert_eq!(m.tris[0].winding, Winding::Unknown);
+    }
+
+    #[test]
+    fn bfc_cw_is_flipped_to_ccw() {
+        let ccw = build("0 BFC CERTIFY CCW\n3 16 0 0 0 1 0 0 0 1 0\n");
+        let cw = build("0 BFC CERTIFY CW\n3 16 0 0 0 0 1 0 1 0 0\n");
+        assert_eq!(ccw.tris[0].winding, Winding::Ccw);
+        assert!(normal_z(&ccw.tris[0]) > 0.0);
+        assert!(normal_z(&cw.tris[0]) > 0.0);
+    }
+
+    #[test]
+    fn invertnext_and_mirroring_flip_subfiles() {
+        let sub = "0 FILE sub.dat\n0 BFC CERTIFY CCW\n3 16 0 0 0 1 0 0 0 1 0\n";
+        let plain = build(&format!("0 FILE main.ldr\n0 BFC CERTIFY CCW\n1 16 0 0 0 1 0 0 0 1 0 0 0 1 sub.dat\n{sub}"));
+        let inv = build(&format!("0 FILE main.ldr\n0 BFC CERTIFY CCW\n0 BFC INVERTNEXT\n1 16 0 0 0 1 0 0 0 1 0 0 0 1 sub.dat\n{sub}"));
+        // Mirror in Z only: the triangle stays in the XY plane but its winding must flip.
+        let mir = build(&format!("0 FILE main.ldr\n0 BFC CERTIFY CCW\n1 16 0 0 0 1 0 0 0 1 0 0 0 -1 sub.dat\n{sub}"));
+        assert_eq!(plain.tris.len(), 1);
+        assert_eq!(plain.tris[0].source, 2);
+        assert!(normal_z(&plain.tris[0]) > 0.0);
+        assert!(normal_z(&inv.tris[0]) < 0.0);
+        assert!(normal_z(&mir.tris[0]) < 0.0);
+    }
+
+    #[test]
+    fn uncertified_parent_makes_children_unknown() {
+        let m = build("0 FILE main.ldr\n1 16 0 0 0 1 0 0 0 1 0 0 0 1 sub.dat\n0 FILE sub.dat\n0 BFC CERTIFY CCW\n3 16 0 0 0 1 0 0 0 1 0\n");
+        assert_eq!(m.tris[0].winding, Winding::Unknown);
+    }
+
+    #[test]
+    fn transforms_compose() {
+        let a = Affine([0., 0., 1., 10., 0., 1., 0., 0., -1., 0., 0., 0.]); // rotate 90° about Y, move x+10
+        let b = Affine([1., 0., 0., 1., 0., 1., 0., 2., 0., 0., 1., 3.]);
+        assert_eq!(a.mul(&b).apply([0., 0., 0.]), a.apply(b.apply([0., 0., 0.])));
+        assert_eq!(a.mul(&b).apply([1., 1., 1.]), a.apply(b.apply([1., 1., 1.])));
+    }
+
+    #[test]
+    fn missing_files_and_picking() {
+        let m = build("1 16 0 0 0 1 0 0 0 1 0 0 0 1 nope.dat\n4 16 0 0 0 10 0 0 10 10 0 0 10 0\n");
+        assert_eq!(m.missing, ["nope.dat"]);
+        assert_eq!(m.pick([2., 2., -5.], [0., 0., 1.]).map(|p| p.0), Some(1));
+        assert_eq!(m.pick([20., 2., -5.], [0., 0., 1.]), None);
+    }
+}

@@ -1,0 +1,14 @@
+[package]
+name = "ldps-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+bytemuck = { version = "1.25.2", features = ["derive"] }
+eframe = { version = "0.38", default-features = false, features = ["wgpu", "default_fonts", "accesskit", "persistence"] }
+egui-wgpu = "0.38"
+glam = "0.34.3"
+ldps-core = { version = "0.1.0", path = "../ldps-core" }
+rfd = "0.18"

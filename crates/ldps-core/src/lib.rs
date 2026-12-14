@@ -13,6 +13,7 @@ pub mod decimal;
 pub mod geometry;
 pub mod header;
 pub mod library;
+pub mod mesh;
 pub mod model;
 pub mod round;
 

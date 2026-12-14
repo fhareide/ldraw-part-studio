@@ -20,6 +20,25 @@ and a command-line checker; the editor (linked text and 3D views) builds on it.
 | --- | --- |
 | `crates/ldps-core` | Parser, document model, exact decimals, rounding, checks, header rules, library lookup, LDConfig colours |
 | `crates/ldps-cli` | The `ldps` command |
+| `crates/ldps-app` | The editor: text and 3D views of one file, kept in sync (egui + wgpu) |
+
+## The editor
+
+```
+cargo run --release -p ldps-app -- path/to/part.dat
+```
+
+- Every keystroke re-parses, re-checks and rebuilds the 3D view (subfiles stay
+  cached), typically in a few milliseconds.
+- The cursor or selection in the text highlights the matching geometry in 3D.
+  Clicking geometry in 3D selects the line that drew it (for subfiles, the
+  type 1 line).
+- Issues are listed below; click one to jump to its line, or use its fix button.
+- View menu: BFC view (green front, red back, blue uncertified), edge lines and
+  conditional lines on or off.
+- Controls: left-drag to orbit, right/middle-drag or Shift+left-drag to pan,
+  wheel to zoom, F to frame. Ctrl+O to open, Ctrl+S to save (the file's own line
+  endings are kept).
 
 ## Usage
 
