@@ -1,4 +1,4 @@
-# LDraw Part Studio
+﻿# LDraw Part Studio
 
 A fast, modern LDraw part editor written in Rust. Phase 1 is the core library
 and a command-line checker; the editor (linked text and 3D views) builds on it.
@@ -60,6 +60,31 @@ Every 3D edit is written back to the text as line edits and is one undo step
   selection centre, and exact vertex coordinates. Mirroring flips polygon
   winding to keep BFC; subfile references need no change.
 
+### Geometry tools
+
+In the Geometry window (toolbar or Tools menu), on the whole file or only the
+selection. Each run is one undo step; original vertices are never rounded,
+only new points.
+
+- **Edger:** adds missing edge lines (folds above an adjustable angle, 50° by
+  default, so 8-segment curves stay soft), conditional lines on softer folds,
+  and edge lines on open boundaries. Faces inside referenced primitives count
+  as neighbours, and lines that already exist, including ones that cover several
+  face edges at a T-junction, are not repeated.
+- **Unificator:** merges vertices closer than a tolerance onto the cleanest
+  value of each group, and removes lines that collapse.
+- **Rectifier:** joins flat neighbouring triangles of the same colour into
+  convex quads with the same winding, and removes the conditional line inside.
+- **Slice:** splits faces, edges and conditional lines along an X, Y or Z plane.
+- **Intersector:** cuts the selected faces (and optionally the faces they
+  cross) where they pass through each other, and adds edge lines along the cuts.
+
+Measured on official parts with their edges removed, the edger put back 94% of
+the authors' conditional lines. It matched 61% of their edge lines exactly; most
+of the rest differ only in where a line is split, or in which angle the author
+called hard. On 300 random parts the rectifier made 260 quads and added no new
+check warnings.
+
 ## Usage
 
 ```
@@ -69,6 +94,10 @@ target/release/ldps check parts/ --min info --json  # a whole folder, as JSON
 target/release/ldps fix part.dat --write            # apply all automatic fixes
 target/release/ldps fix part.dat --code bowtie      # only some fixes (prints result)
 target/release/ldps round part.dat --coords 3 --matrix 4 --write
+target/release/ldps tool edger part.dat --write      # add missing edge/conditional lines
+target/release/ldps tool unify part.dat --tolerance 0.01
+target/release/ldps tool rectify part.dat --write
+target/release/ldps tool slice part.dat --plane x=10
 target/release/ldps scan                            # whole-library report
 ```
 
@@ -85,7 +114,7 @@ The library is found from `--library`, `$LDRAWDIR`, or common locations such as
 | `collinear` | error | delete, or quad to triangle |
 | `bowtie` | error | reorder vertices |
 | `concave` | error | split into two triangles |
-| `not-coplanar` | warning > 1°, error > 3° | split into two triangles |
+| `not-coplanar` | warning > 1Â°, error > 3Â° | split into two triangles |
 | `duplicate` | error | delete |
 | `singular-matrix`, `missing-file`, `self-reference` | error | |
 | `cond-controls-identical` | error | |
@@ -107,9 +136,9 @@ issues reported. It finds a small number of real problems in official files
 These defaults were chosen without the Parts Tracker's exact values, and
 should be matched to the official checker:
 
-- Coplanarity: 1° warning and 3° error give about 17,000 warnings and 124
+- Coplanarity: 1Â° warning and 3Â° error give about 17,000 warnings and 124
   errors in official parts.
-- Collinearity: a triangle angle below 0.025° flags 124 slivers in 28 official
+- Collinearity: a triangle angle below 0.025Â° flags 124 slivers in 28 official
   parts.
 - Precision: 4 decimals for coordinates and 5 for matrices are only reported as
   info.

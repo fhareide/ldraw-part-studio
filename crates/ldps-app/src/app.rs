@@ -5,6 +5,7 @@
 //! selection in the text highlights the matching geometry in 3D, and a click
 //! in 3D selects the line that drew what was clicked.
 
+mod geo;
 mod tools;
 
 use crate::editor::{Palette, highlight, line_char_range, line_of_char};
@@ -63,6 +64,7 @@ pub struct App {
 
     sel: Selection,
     tools: ToolState,
+    geo: geo::GeoState,
     history: History,
     /// The text after the last rebuild, to record typing for undo.
     last_text: String,
@@ -101,6 +103,7 @@ impl App {
             build_ms: 0.0,
             sel: Selection::default(),
             tools: ToolState::default(),
+            geo: geo::GeoState::default(),
             history: History::default(),
             last_text: String::new(),
             last_cursor: None,
@@ -303,6 +306,9 @@ impl App {
                 }
             });
             ui.menu_button("Tools", |ui| {
+                if ui.button("Geometry tools...").clicked() {
+                    self.geo.open = true;
+                }
                 if ui.button("Fix all").clicked() {
                     self.fix_all();
                 }
@@ -557,5 +563,6 @@ impl eframe::App for App {
             self.view_interaction(ui, &view);
         });
         self.transform_window(&ctx);
+        self.geo_window(&ctx);
     }
 }

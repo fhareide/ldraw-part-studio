@@ -17,6 +17,7 @@ pub mod library;
 pub mod mesh;
 pub mod model;
 pub mod round;
+pub mod tools;
 
 pub use check::{CheckConfig, Context, Issue, Severity, check};
 pub use decimal::Dec;

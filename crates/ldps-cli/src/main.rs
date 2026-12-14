@@ -61,6 +61,18 @@ impl From<Level> for Severity {
     }
 }
 
+#[derive(Clone, Copy, ValueEnum)]
+enum ToolName {
+    /// Add missing edge and conditional lines
+    Edger,
+    /// Merge near-identical vertices
+    Unify,
+    /// Join flat triangle pairs into quads
+    Rectify,
+    /// Split geometry along an axis plane (--plane)
+    Slice,
+}
+
 #[derive(Subcommand)]
 enum Cmd {
     /// Check files or folders and list problems
@@ -96,6 +108,31 @@ enum Cmd {
         /// Only fix these issue codes (repeatable); default: all with a fix
         #[arg(long = "code")]
         codes: Vec<String>,
+        /// Write the result back to the file (otherwise print it)
+        #[arg(long)]
+        write: bool,
+    },
+    /// Run a geometry tool on a whole file
+    Tool {
+        #[arg(value_enum)]
+        tool: ToolName,
+        file: PathBuf,
+        #[command(flatten)]
+        lib: LibArgs,
+        #[command(flatten)]
+        precision: PrecisionArgs,
+        /// Edger: fold angle (degrees) from which edges are hard lines
+        #[arg(long, default_value_t = 50.0)]
+        hard: f64,
+        /// Edger: do not add lines along open boundaries
+        #[arg(long)]
+        no_boundary: bool,
+        /// Unify: merge vertices closer than this (LDU)
+        #[arg(long, default_value_t = 0.001)]
+        tolerance: f64,
+        /// Slice: the plane, as x=VALUE, y=VALUE or z=VALUE
+        #[arg(long)]
+        plane: Option<String>,
         /// Write the result back to the file (otherwise print it)
         #[arg(long)]
         write: bool,
@@ -249,6 +286,55 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             eprintln!("{total} fix(es) applied");
             Ok(ExitCode::SUCCESS)
         }
+        Cmd::Tool { tool, file, lib, precision, hard, no_boundary, tolerance, plane, write } => {
+            use ldps_core::tools;
+            let mut doc = read_doc(&file)?;
+            let p = precision.get();
+            let t0 = Instant::now();
+            let result = match tool {
+                ToolName::Edger => {
+                    // Edges inside referenced primitives already exist.
+                    let library = open_library(&lib)?;
+                    let colours = library.as_ref().map(|l| l.colours.clone()).unwrap_or_default();
+                    let mut cache = ldps_core::mesh::SubfileCache::default();
+                    let mesh = ldps_core::mesh::MeshBuilder {
+                        library: library.as_ref(),
+                        colours: &colours,
+                        base_dir: file.parent(),
+                        main_colour: ldps_core::model::Colour::Code(16),
+                        cache: &mut cache,
+                    }
+                    .build(&doc);
+                    let (lines, faces) = surroundings(&doc, &mesh);
+                    let around = tools::Surroundings { lines: &lines, faces: &faces };
+                    let opts = tools::EdgerOptions { hard_deg: hard, boundary: !no_boundary, ..Default::default() };
+                    tools::edger(&doc, None, around, opts, p)
+                }
+                ToolName::Unify => tools::unify(&doc, None, tolerance),
+                ToolName::Rectify => tools::rectify(&doc, None, Default::default()),
+                ToolName::Slice => {
+                    let spec = plane.ok_or("slice needs --plane, for example --plane x=10")?;
+                    let (axis, value) = spec.split_once('=').ok_or("--plane looks like x=10")?;
+                    let axis = match axis.trim().to_ascii_lowercase().as_str() {
+                        "x" => 0,
+                        "y" => 1,
+                        "z" => 2,
+                        _ => return Err("--plane axis must be x, y or z".into()),
+                    };
+                    let value: f64 = value.trim().parse().map_err(|_| "--plane value must be a number")?;
+                    tools::slice(&doc, None, tools::Plane::axis(axis, value), p)
+                }
+            };
+            let took = t0.elapsed();
+            doc.apply(&result.edits);
+            if write {
+                write_text(&file, &doc)?;
+            } else {
+                print!("{}", doc.to_text());
+            }
+            eprintln!("{} ({took:.2?})", result.summary);
+            Ok(ExitCode::SUCCESS)
+        }
         Cmd::Scan { lib, precision, json_out, examples } => {
             let t0 = Instant::now();
             let library = open_library(&lib)?.ok_or("scan needs a library (use --library)")?;
@@ -339,6 +425,21 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             Ok(ExitCode::SUCCESS)
         }
     }
+}
+
+/// What referenced subfiles draw: their lines and faces, for the edger.
+fn surroundings(doc: &Document, mesh: &ldps_core::mesh::Mesh) -> (Vec<[[f64; 3]; 2]>, Vec<[[f64; 3]; 3]>) {
+    let from_ref = |s: u32| matches!(doc.lines.get(s as usize).map(|l| &l.kind), Some(ldps_core::Kind::Ref(_)));
+    let lines = mesh
+        .lines
+        .iter()
+        .map(|l| (l.source, l.p))
+        .chain(mesh.conds.iter().map(|c| (c.source, [c.p[0], c.p[1]])))
+        .filter(|(s, _)| from_ref(*s))
+        .map(|(_, p)| p)
+        .collect();
+    let faces = mesh.tris.iter().filter(|t| from_ref(t.source)).map(|t| t.p).collect();
+    (lines, faces)
 }
 
 fn bytecount_lines(b: &[u8]) -> usize {

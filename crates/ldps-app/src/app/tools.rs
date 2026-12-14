@@ -117,7 +117,7 @@ impl App {
 
     /// Lines the current selection acts on: selected lines, plus (in vertex
     /// mode) every line that uses a selected vertex.
-    fn target_lines(&self) -> BTreeSet<usize> {
+    pub(super) fn target_lines(&self) -> BTreeSet<usize> {
         let mut lines = self.sel.lines.clone();
         if !self.sel.verts.is_empty() {
             let set: HashSet<&Vertex> = self.sel.verts.iter().collect();
@@ -631,6 +631,8 @@ impl App {
                 self.redo();
             }
             ui.toggle_value(&mut self.tools.show_transform, "Transform...");
+            ui.toggle_value(&mut self.geo.open, "Geometry...")
+                .on_hover_text("Edger, unificator, rectifier, slice and intersector");
         });
     }
 
