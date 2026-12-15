@@ -1,0 +1,98 @@
+# Progress
+
+Where LDraw Part Studio stands and what is left. The detailed plans are in
+[ROADMAP.md](ROADMAP.md); how to use what is done is in the [README](README.md).
+
+Last updated: 2026-12-15 (commit `eba8205`).
+
+## Done
+
+| Phase | What | Commit |
+| --- | --- | --- |
+| 1 | Core library: parser, decimals, rounding, checker; `ldps` command-line checker | `07b4c2e` |
+| 2 | Editor app with linked text and 3D views | `caad86d` |
+| 3 | Editing geometry in 3D, written back as text | `05b0af1` |
+| 4 | Geometry tools: Edger, Unificator, Rectifier, Slicer, Intersector | `62d4fd9` |
+| 5 | Full editor shell, LDraw-accurate renderer, subfiles drawn in context | `39777c3` |
+| 6 | Primitives panel, Primgen, and the rest of LDPE's tools | `eba8205` |
+
+Phase 6 in more detail:
+
+- **Primitives panel:** suggests the right primitives for a circle, arc, ring,
+  cone, cylinder or sphere. It picks the resolution (8, 16 or 48), builds arcs
+  from the fractions that exist, splits ring and cone bands, and fits a circle
+  to three selected points.
+- **Primgen:** writes edge, disc, ndis, chord, cylinder, ring and cone files.
+  238 of 356 generated files have the same shape as the official ones; the
+  rest differ only in where conditional lines put their control points.
+- **New tools:** Isecalc, Ytruder, PathTruder, Lines2Pattern, Mesh reducer,
+  Split quads, Inline, Move to new subfile, SymSplitter, Measure.
+
+Checks at `eba8205`: clippy clean, 69 core tests and 15 app tests pass.
+Inlining every reference in 267 official parts adds no new errors apart from
+duplicates.
+
+## Not yet checked in the app
+
+These pass their tests but have not been clicked through in the running app:
+
+- [ ] Primitives panel: suggestions, "From selection", insert
+- [ ] Primgen: Create opens a new tab with the file
+- [ ] Each new tool from the Tools menu and the Geometry tools panel
+- [ ] Move to new subfile and SymSplitter: the new subfile tab, then Save all
+
+## To do
+
+### Tools still missing
+
+- [ ] **Txt2Dat:** turn text in a font into triangles, for printed patterns.
+  - Needs a font reader. `ttf-parser` (MIT or Apache-2.0) reads TrueType and
+    OpenType outlines without any other dependencies.
+  - Flatten each glyph's curves into polylines, with a tolerance setting.
+  - Fill the outlines with the Lines2Pattern triangulator, which already
+    handles holes (the inside of "o", "A", "B").
+  - Options: font, size, letter spacing, colour, and the plane and position
+    to place the text on.
+- [ ] **Smooth:** softer organic shapes.
+  - Smooth the selected faces (Laplacian or Taubin smoothing, which does not
+    shrink the shape), and optionally subdivide them first.
+  - Keep points fixed where they lie on the selection's border, on primitives
+    and on edge lines marked as hard.
+  - Run the Edger afterwards so edge and conditional lines follow the new
+    shape, all in one undo step.
+- [ ] **PathTruder, two-rail mode:** today it sweeps one profile along one
+  path.
+  - LDPE can also take two rails, scaling and turning the profile so it spans
+    the gap between them at every point.
+  - Add a second path selection and a "Rails" mode to the panel.
+
+### Header panel (everything DATHeader does)
+
+- [ ] One field per header line, kept in sync with the text
+- [ ] `!HISTORY` as a table
+- [ ] Author, username and licence defaults in Settings
+- [ ] Header checks with fixes (order, `Name:` against the file, description
+  rules, type against the folder, categories and keywords, `!HELP`,
+  `!PREVIEW`, `!HISTORY`, obsolete meta commands)
+- [ ] Batch check and fix of a folder, in the app and in `ldps`
+- [ ] Download the category list and `LDConfig.ldr` when asked
+
+Written from the LDraw specifications only: DATHeader's source is not
+published, so nothing comes from it.
+
+### Primitives, next steps
+
+- [ ] Find primitives in hand-drawn geometry and offer to replace them
+- [ ] Advise `48/` when a 16-segment circle would look angular
+- [ ] More families in the panel: tori, `cyls`, `cylse`, `tang`, `tndis`,
+  `rect`, `box`, `aring`
+- [ ] Primitive rules as checks: no scaled studs, axles or pegs; no mirrored
+  subparts with studs; `rect` and `box` only turned by right angles
+- [ ] Primgen for tori, `cylo`, `cylc` and `cyls`
+
+### Open questions
+
+- The radius at which `48/` should be suggested: the spec gives no rule, so it
+  needs a threshold agreed with reviewers.
+- Primgen's conditional-line control points: the library uses two layouts.
+  Decide whether to match one, or to offer both.
