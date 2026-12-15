@@ -15,13 +15,18 @@ mod construct;
 mod draw;
 mod findprims;
 mod geo;
+mod hide;
+mod textbar;
 mod header;
 mod occlude;
 mod panes;
 mod add;
+mod agent;
 mod cursor;
 mod modeling;
 mod prims;
+mod inline;
+pub mod render;
 mod select;
 mod settings_ui;
 mod shell;
@@ -60,9 +65,10 @@ enum AfterSave {
     Quit,
 }
 
-/// The editor's last layout: version, (dark, x y z group colours), font size,
-/// marks key, and the laid-out text.
-type HighlightCache = (u64, (bool, bool), f32, u64, Arc<egui::Galley>);
+/// The text box's last galley and what it was made for: version, (dark, x y z group colours),
+/// font size, marks key and the window of lines laid out for real.
+type InlineKey = (u64, u64, Vec<inline::Fold>, Vec<bool>);
+type HighlightCache = (u64, (bool, bool), f32, u64, (usize, usize), Arc<egui::Galley>);
 
 pub struct App {
     // Document
@@ -77,6 +83,24 @@ pub struct App {
     /// Editing a subfile in context: its other copies in the part, as mesh
     /// owners, and the placement of each in mesh coordinates.
     copies: Vec<(u32, ldps_core::mesh::Affine)>,
+    /// The text cursor is in an unfolded subfile: its tab, and the lines of
+    /// it the cursor is on.
+    inline_focus: Option<(u64, Vec<usize>)>,
+    /// Editing in place: the part's tab whose text shows the subfile being
+    /// edited (see `inline.rs`).
+    inline_host: Option<u64>,
+    /// The editor's text with the unfolded subfiles in it, and what it was made from.
+    inline_cache: Option<(InlineKey, inline::View)>,
+    /// The lines of this file hidden while working (see `hide.rs`).
+    hidden_idx: rustc_hash::FxHashSet<usize>,
+    /// Find and replace over the text.
+    find: textbar::FindState,
+    /// Characters to select in the text next frame (a find match, a caret).
+    text_select: Option<(usize, usize)>,
+    /// A row of the shown text to scroll to next frame.
+    scroll_row: Option<usize>,
+    /// Collapse the text's selection to its caret next frame.
+    text_deselect: bool,
     /// File > Import from LEGO instructions.
     bi: bi_import::ImportState,
     version: u64,
@@ -114,6 +138,8 @@ pub struct App {
     /// Commands chosen this frame, run once drawing is done.
     queued: Vec<Action>,
     status: String,
+    /// AI agents in the window, through the live link (`agent.rs`).
+    agent: agent::AgentState,
     status_time: Instant,
     shell: shell::ShellState,
     settings_ui: settings_ui::SettingsUi,
@@ -143,7 +169,7 @@ fn keymap_path() -> PathBuf {
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, file: Option<PathBuf>) -> App {
+    pub fn new(cc: &eframe::CreationContext<'_>, file: Option<PathBuf>, allow_agents: bool) -> App {
         let settings = Settings::load();
         let keymap: Keymap = std::fs::read_to_string(keymap_path()).ok().and_then(|t| ron::from_str(&t).ok()).unwrap_or_default();
         let library = open_library(&settings);
@@ -156,6 +182,9 @@ impl App {
             None => app.new_file(),
         }
         app.shell.recovery = shell::find_autosaves();
+        app.agent.by_flag = allow_agents;
+        let agents = app.settings.allow_agents || allow_agents;
+        app.set_live(&cc.egui_ctx, agents);
         let lib = match &app.library {
             Some(l) => format!("Library: {} ({} files)", l.root.display(), l.len()),
             None => "No LDraw library found: set it in Settings > General".into(),
@@ -183,6 +212,14 @@ impl App {
             marks: HashMap::new(),
             mesh: Mesh::default(),
             copies: Vec::new(),
+            inline_focus: None,
+            inline_host: None,
+            inline_cache: None,
+            hidden_idx: Default::default(),
+            find: Default::default(),
+            text_select: None,
+            scroll_row: None,
+            text_deselect: false,
             bi: Default::default(),
             version: 0,
             build_ms: 0.0,
@@ -208,6 +245,7 @@ impl App {
             keymap,
             queued: vec![],
             status: String::new(),
+            agent: Default::default(),
             status_time: Instant::now(),
             shell: shell::ShellState::default(),
             settings_ui: settings_ui::SettingsUi::default(),
@@ -247,6 +285,7 @@ impl App {
     /// Make the app match the settings (also used live while editing them).
     fn apply_settings(&mut self, ctx: &egui::Context) {
         let s = self.settings.clone();
+        self.set_live(ctx, s.allow_agents || self.agent.by_flag);
         match s.theme {
             Theme::Dark => ctx.set_theme(egui::ThemePreference::Dark),
             Theme::Light => ctx.set_theme(egui::ThemePreference::Light),
@@ -258,11 +297,23 @@ impl App {
                 st.visuals.selection.bg_fill = accent.gamma_multiply(0.55);
                 st.visuals.selection.stroke.color = accent;
                 st.visuals.hyperlink_color = accent;
-                st.spacing.interact_size.y = 22.0;
+                // Room around things: egui's defaults are tight.
+                st.spacing.interact_size.y = 24.0;
+                st.spacing.item_spacing = egui::vec2(8.0, 6.0);
+                st.spacing.button_padding = egui::vec2(10.0, 4.0);
+                st.spacing.window_margin = egui::Margin::same(14);
+                st.spacing.menu_margin = egui::Margin::same(8);
+                st.spacing.menu_spacing = 4.0;
             });
         }
         ctx.set_zoom_factor(s.ui_scale.clamp(0.5, 2.5));
+        self.apply_view_settings();
+        self.apply_other_settings();
+    }
 
+    /// The settings that change how the 3D view draws (also for `render`).
+    fn apply_view_settings(&mut self) {
+        let s = &self.settings;
         let o = &mut self.viewport.options;
         o.edges = s.show_edges;
         o.conds = s.show_conds;
@@ -282,6 +333,10 @@ impl App {
         o.middle_orbit = s.mouse == crate::settings::MouseScheme::MiddleOrbit;
         o.zoom_to_mouse = s.zoom_to_mouse;
         o.invert_zoom = s.invert_zoom;
+    }
+
+    fn apply_other_settings(&mut self) {
+        let s = self.settings.clone();
         self.tools.pick_radius = s.pick_radius;
         self.tools.marker_size = s.vertex_marker_size;
         self.tools.grid = s.grid_step;
@@ -447,6 +502,9 @@ impl App {
     }
 
     pub(super) fn undo(&mut self) {
+        if self.undo_inline(false) {
+            return;
+        }
         if let Some((text, label)) = self.history.undo(&self.text) {
             self.text = text;
             self.rebuild();
@@ -456,6 +514,9 @@ impl App {
     }
 
     fn redo(&mut self) {
+        if self.undo_inline(true) {
+            return;
+        }
         if let Some((text, label)) = self.history.redo(&self.text) {
             self.text = text;
             self.rebuild();
@@ -515,7 +576,12 @@ impl App {
         lap("parse", &mut t);
         let name = self.path.as_ref().map(|p| p.to_string_lossy().to_string());
         let base_dir = self.base_dir();
-        let ctx = Context { file_name: name.as_deref(), base_dir: base_dir.as_deref(), library: self.library.as_deref() };
+        // Subfiles open in tabs count as there, saved or not.
+        let open: Vec<String> = (0..self.tabs.list.len())
+            .filter(|&i| i != self.tabs.active)
+            .filter_map(|i| self.tabs.list[i].ref_name.as_deref().map(ldps_core::model::normalize_name).or_else(|| self.tab_path(i).and_then(|p| p.file_name()).map(|n| ldps_core::model::normalize_name(&n.to_string_lossy()))))
+            .collect();
+        let ctx = Context { file_name: name.as_deref(), base_dir: base_dir.as_deref(), library: self.library.as_deref(), open: &open };
         if checks {
             self.issues = check(&self.doc, &ctx, &self.config);
             self.issues.sort_by_key(|i| (std::cmp::Reverse(i.severity), i.line));
@@ -528,7 +594,9 @@ impl App {
                 }
             }
         }
+        self.find_hidden();
         self.mesh = self.build_mesh(base_dir);
+        self.leave_out_hidden();
         lap("mesh", &mut t);
         self.place_in_scene();
         self.version += 1;
@@ -700,7 +768,11 @@ impl App {
                 }
             }
             Action::Save => {
-                self.save(false);
+                // Save writes what the editor shows: the unfolded subfiles,
+                // or the part hosting the subfile being edited.
+                if self.save(false) {
+                    self.save_unfolded();
+                }
             }
             Action::SaveAs => {
                 self.save(true);
@@ -737,6 +809,20 @@ impl App {
             Action::Redo => self.redo(),
             Action::Delete => self.delete_selection(),
             Action::Duplicate => self.duplicate_selection(),
+            Action::Hide => self.hide_selection(false),
+            Action::HideOthers => self.hide_selection(true),
+            Action::ShowAll => self.show_all(),
+            Action::ToggleComment => self.toggle_comment(),
+            Action::FindText => {
+                self.dock.show(Pane::Text);
+                self.open_find(false);
+            }
+            Action::ReplaceText => {
+                self.dock.show(Pane::Text);
+                self.open_find(true);
+            }
+            Action::MoveLinesUp => self.move_lines(true),
+            Action::MoveLinesDown => self.move_lines(false),
             Action::SelectAll => self.select_all(),
             Action::SelectNone => self.sel = Selection::default(),
             Action::SelectInverse => self.select_inverse(),
@@ -812,8 +898,18 @@ impl App {
                 self.save_settings();
             }
             Action::ToggleInline => {
+                let hosted = self.hosted();
                 self.settings.inline_edit ^= true;
                 self.save_settings();
+                // Off while a subfile is edited in place: back to the part,
+                // the subfile still unfolded in its text.
+                if !self.settings.inline_edit
+                    && let Some((i, _)) = hosted
+                {
+                    let camera = self.viewport.camera;
+                    self.activate(i);
+                    self.viewport.keep_camera(camera);
+                }
                 self.rebuild();
                 self.set_status(if self.settings.inline_edit {
                     "Edit in place: click a subfile of your own to edit it inside the part"
@@ -954,6 +1050,7 @@ impl App {
             }
             Action::Edger | Action::Unificator | Action::Rectifier | Action::Slice | Action::Intersector => self.run_geo(a),
             Action::FixAll => self.fix_all(),
+            Action::RoundSelection => self.round_selection(),
             Action::RoundAll => {
                 let p = self.config.precision;
                 self.apply_doc_change(
@@ -1166,6 +1263,12 @@ thread_local! {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.frame_ui(ui);
+        self.agent_frame(&ui.ctx().clone());
+    }
+
+    /// An agent's clicks and keys go in with the real ones.
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+        self.agent_input(raw);
     }
 }
 

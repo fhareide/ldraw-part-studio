@@ -187,7 +187,7 @@ fn checks(dir: &Path, name: &str, lib: &Library) -> Value {
         let n = f["name"].as_str().unwrap();
         let p = dir.join(n.replace('\\', "/"));
         let doc = Document::parse(&std::fs::read_to_string(&p).unwrap_or_default());
-        let ctx = Context { file_name: Some(n), base_dir: Some(dir), library: Some(lib) };
+        let ctx = Context { file_name: Some(n), base_dir: Some(dir), library: Some(lib), open: &[] };
         for i in check(&doc, &ctx, &CheckConfig::default()) {
             match i.severity {
                 Severity::Error => errors += 1,

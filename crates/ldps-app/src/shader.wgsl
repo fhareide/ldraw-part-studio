@@ -187,21 +187,38 @@ fn fs_line(i: LineOut) -> @location(0) vec4<f32> {
     return i.color;
 }
 
-// A line is hidden only where the faces at its middle pixel are in front of
-// it, so the faces it lies on never cut into its width, however steeply they
-// are seen; lines behind other faces stay hidden.
-@fragment
-fn fs_line_front(i: LineOut) -> @location(0) vec4<f32> {
+// The nearest of a pixel's samples: on an outline some samples are
+// background, and a hidden line just inside it must stay hidden.
+fn nearest_depth(p: vec2<i32>) -> f32 {
     let size = vec2<i32>(textureDimensions(scene_depth));
-    let px = clamp(vec2<i32>(floor(i.center)), vec2<i32>(0, 0), size - vec2<i32>(1, 1));
-    // The nearest of the pixel's samples: on an outline some samples are
-    // background, and a hidden line just inside it must stay hidden.
+    let q = clamp(p, vec2<i32>(0, 0), size - vec2<i32>(1, 1));
     var d = 1.0;
     let n = i32(textureNumSamples(scene_depth));
     for (var k = 0; k < n; k++) {
-        d = min(d, textureLoad(scene_depth, px, k));
+        d = min(d, textureLoad(scene_depth, q, k));
     }
-    if (i.clip.z > d) {
+    return d;
+}
+
+// How much the scene's depth changes from one pixel to the next here. Each
+// way takes the smaller step of its two sides, so an outline (a jump on one
+// side only) does not count, while a face seen at a glancing angle does.
+fn depth_slope(p: vec2<i32>, d: f32) -> f32 {
+    let gx = min(abs(nearest_depth(p + vec2<i32>(1, 0)) - d), abs(d - nearest_depth(p - vec2<i32>(1, 0))));
+    let gy = min(abs(nearest_depth(p + vec2<i32>(0, 1)) - d), abs(d - nearest_depth(p - vec2<i32>(0, 1))));
+    return max(gx, gy);
+}
+
+// A line is hidden only where the faces at its middle pixel are in front of
+// it, so the faces it lies on never cut into its width, however steeply they
+// are seen; lines behind other faces stay hidden. A face seen at a glancing
+// angle changes depth a lot within the pixel, so up to a pixel and a half of
+// its slope is allowed too.
+@fragment
+fn fs_line_front(i: LineOut) -> @location(0) vec4<f32> {
+    let px = vec2<i32>(floor(i.center));
+    let d = nearest_depth(px);
+    if (i.clip.z > d + 1.5 * depth_slope(px, d)) {
         discard;
     }
     return i.color;

@@ -92,6 +92,8 @@ pub struct Marks {
     pub swatches: Vec<Option<Color32>>,
     /// Behind highlighted vertex values.
     pub vert_bg: Color32,
+    /// Lines hidden in the 3D view (H): drawn grey and slanted.
+    pub hidden: rustc_hash::FxHashSet<usize>,
 }
 
 /// Black or white, whichever reads better on `bg`.
@@ -121,7 +123,7 @@ pub fn highlight(text: &str, font: FontId, p: &Palette, marks: &Marks) -> Layout
 }
 
 /// Colour one line (`i`, counted from 0), with or without its newline.
-fn highlight_line(job: &mut LayoutJob, i: usize, line: &str, font: &FontId, p: &Palette, marks: &Marks) {
+pub(crate) fn highlight_line(job: &mut LayoutJob, i: usize, line: &str, font: &FontId, p: &Palette, marks: &Marks) {
     let fmt = |color: Color32, mark: Option<Severity>| {
         let mut f = TextFormat::simple(font.clone(), color);
         match mark {
@@ -137,6 +139,13 @@ fn highlight_line(job: &mut LayoutJob, i: usize, line: &str, font: &FontId, p: &
         let swatch = marks.swatches.get(i).copied().flatten();
         let body = line.trim_end_matches(['\n', '\r']);
         let nl = &line[body.len()..];
+        if marks.hidden.contains(&i) {
+            let mut f = fmt(p.comment.gamma_multiply(0.7), mark);
+            f.italics = true;
+            job.append(body, 0.0, f);
+            job.append(nl, 0.0, fmt(p.text, None));
+            return;
+        }
         // Split into whitespace and tokens, keeping everything.
         let mut tokens: Vec<(usize, &str)> = vec![];
         let mut start = None;
@@ -226,38 +235,133 @@ fn highlight_line(job: &mut LayoutJob, i: usize, line: &str, font: &FontId, p: &
 /// thousand lines takes half a second to lay out from scratch).
 #[derive(Default)]
 pub struct LineGalleys {
-    map: HashMap<u64, (std::sync::Arc<egui::Galley>, u64)>,
+    /// Line key -> (galley, generation last used, whether it is a stand-in).
+    map: HashMap<u64, (std::sync::Arc<egui::Galley>, u64, bool)>,
     generation: u64,
+    /// A plain line laid out once, per font and scale, with its text, glyphs
+    /// and mesh taken out (stand-ins are copied from it), and one of its glyphs.
+    template: Option<((u64, u32), egui::Galley, egui::epaint::text::Glyph)>,
+    /// Calls, real layouts and stand-ins made, for the perf profile.
+    pub counts: [usize; 3],
+}
+
+/// A line not on screen, without laying it out: the monospace font puts
+/// every character one advance further along, so the stand-in has the right
+/// characters in the right places (for the cursor, selection and scrolling),
+/// but nothing to paint. None for text that is not plain ASCII.
+fn stand_in(template: &egui::Galley, glyph: egui::epaint::text::Glyph, body: &str) -> Option<egui::Galley> {
+    if !body.bytes().all(|b| (0x20..0x7f).contains(&b)) {
+        return None;
+    }
+    let row = template.rows.first()?;
+    let adv = glyph.advance_width;
+    let mut r = (*row.row).clone();
+    r.glyphs = body
+        .chars()
+        .enumerate()
+        .map(|(k, chr)| {
+            let mut g = glyph;
+            g.chr = chr;
+            g.pos = egui::pos2(k as f32 * adv, glyph.pos.y);
+            g
+        })
+        .collect();
+    // Rounded as egui rounds its own rows: otherwise every Galley::concat
+    // would copy the row to round it.
+    r.size = egui::emath::GuiRounding::round_ui(egui::vec2(body.len() as f32 * adv, row.size.y));
+    let mut g = template.clone();
+    let mut job = (*template.job).clone();
+    job.text = body.to_string();
+    if let Some(sec) = job.sections.first_mut() {
+        sec.byte_range = egui::text::ByteIndex(0)..egui::text::ByteIndex(body.len());
+    }
+    g.job = std::sync::Arc::new(job);
+    g.rows = vec![egui::epaint::text::PlacedRow { pos: row.pos, row: std::sync::Arc::new(r), ends_with_newline: false }];
+    g.rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(body.len() as f32 * adv, row.size.y));
+    Some(g)
 }
 
 /// The whole text as one galley for the text box, built from cached lines.
 /// `style` stands for everything else that changes how lines look (theme,
-/// font size, group colours).
-pub fn layout_lines(ui: &egui::Ui, cache: &mut LineGalleys, text: &str, font: &FontId, p: &Palette, marks: &Marks, style: u64) -> std::sync::Arc<egui::Galley> {
+/// font size, group colours). Only the lines in `real` (those on screen and
+/// near it) are laid out and coloured; the rest get stand-ins, so a big file
+/// opens without laying out every line first.
+#[allow(clippy::too_many_arguments)]
+pub fn layout_lines(
+    ui: &egui::Ui,
+    cache: &mut LineGalleys,
+    text: &str,
+    font: &FontId,
+    p: &Palette,
+    marks: &Marks,
+    style: u64,
+    real: std::ops::Range<usize>,
+) -> std::sync::Arc<egui::Galley> {
     use std::hash::{Hash, Hasher};
     cache.generation += 1;
+    cache.counts[0] += 1;
     let generation = cache.generation;
+    let ppp = ui.pixels_per_point();
+    let font_key = {
+        use std::hash::{Hash, Hasher};
+        let mut h = rustc_hash::FxHasher::default();
+        font.hash(&mut h);
+        (h.finish(), ppp.to_bits())
+    };
+    if cache.template.as_ref().is_none_or(|(k, _, _)| *k != font_key) {
+        // Wide, so the text box sizes itself for long lines as a real one would.
+        let job = LayoutJob::single_section("x".repeat(200), TextFormat::simple(font.clone(), p.text));
+        let full = ui.fonts_mut(|f| f.layout_job(job));
+        let mut bare = (*full).clone();
+        let glyph = full.rows.first().and_then(|r| r.glyphs.first().copied());
+        if let (Some(glyph), Some(first)) = (glyph, bare.rows.first_mut()) {
+            let mut row = (*first.row).clone();
+            row.glyphs.clear();
+            row.visuals = Default::default();
+            first.row = std::sync::Arc::new(row);
+            bare.rows.truncate(1);
+            let mut job = (*bare.job).clone();
+            job.text.clear();
+            job.sections.truncate(1);
+            bare.job = std::sync::Arc::new(job);
+            bare.mesh_bounds = egui::Rect::NOTHING;
+            bare.num_vertices = 0;
+            bare.num_indices = 0;
+            cache.template = Some((font_key, bare, glyph));
+        }
+    }
     let mut rows = vec![];
     for (i, body) in text.split('\n').enumerate() {
         let mut h = rustc_hash::FxHasher::default();
-        (body, style, marks.issues.get(&i), marks.verts.get(&i), marks.swatches.get(i).copied().flatten()).hash(&mut h);
+        (body, style, marks.issues.get(&i), marks.verts.get(&i), marks.swatches.get(i).copied().flatten(), marks.hidden.contains(&i)).hash(&mut h);
         if marks.verts.contains_key(&i) {
             marks.vert_bg.hash(&mut h);
         }
         let key = h.finish();
+        let near = real.contains(&i);
         let g = match cache.map.get_mut(&key) {
-            Some((g, used)) => {
+            Some((g, used, stub)) if !(*stub && near) => {
                 *used = generation;
                 g.clone()
             }
-            None => {
+            _ if !near
+                && let Some((_, t, glyph)) = &cache.template
+                && let Some(g) = stand_in(t, *glyph, body) =>
+            {
+                let g = std::sync::Arc::new(g);
+                cache.counts[2] += 1;
+                cache.map.insert(key, (g.clone(), generation, true));
+                g
+            }
+            _ => {
                 let mut job = LayoutJob::default();
                 highlight_line(&mut job, i, body, font, p, marks);
                 if job.sections.is_empty() {
                     job.append("", 0.0, TextFormat::simple(font.clone(), p.text));
                 }
                 let g = ui.fonts_mut(|f| f.layout_job(job));
-                cache.map.insert(key, (g.clone(), generation));
+                cache.counts[1] += 1;
+                cache.map.insert(key, (g.clone(), generation, false));
                 g
             }
         };
@@ -265,7 +369,7 @@ pub fn layout_lines(ui: &egui::Ui, cache: &mut LineGalleys, text: &str, font: &F
     }
     // Forget lines no longer in the text, now and then.
     if cache.map.len() > rows.len() * 2 + 2000 {
-        cache.map.retain(|_, (_, used)| *used == generation);
+        cache.map.retain(|_, (_, used, _)| *used == generation);
     }
     let mut job = LayoutJob::single_section(text.to_string(), TextFormat::simple(font.clone(), p.text));
     job.wrap.max_width = f32::INFINITY;
@@ -358,3 +462,56 @@ mod tests {
         assert!(plain.sections.iter().all(|x| !g.contains(&x.format.color)));
     }
 }
+
+#[cfg(test)]
+mod stand_in_tests {
+    use super::*;
+
+    /// The text box laid out for real, and with only a few lines real and
+    /// stand-ins for the rest.
+    fn both(text: &str, real: std::ops::Range<usize>) -> (std::sync::Arc<egui::Galley>, std::sync::Arc<egui::Galley>) {
+        let ctx = egui::Context::default();
+        let mut out = None;
+        let font = FontId::monospace(13.0);
+        let p = Palette::new(true);
+        let marks = Marks::default();
+        ctx.run_ui(Default::default(), |ui| {
+            let n = text.split('\n').count();
+            let full = layout_lines(ui, &mut LineGalleys::default(), text, &font, &p, &marks, 0, 0..n);
+            let part = layout_lines(ui, &mut LineGalleys::default(), text, &font, &p, &marks, 0, real.clone());
+            out = Some((full, part));
+        })
+        .drop_without_applying_deltas();
+        out.unwrap()
+    }
+
+    #[test]
+    fn stand_ins_place_the_text_as_a_real_layout_does() {
+        let text = "0 Title\n0 BFC CERTIFY CCW\n\n3 16 -14.717 6.015 -3.75 -14.873 5.978 -3.75 -14.185 6.317 -5.42\n4 16 1 2 3 4 5 6 7 8 9 10 11 12\n2 24 0 0 0 1 1 1\n0 // the end";
+        let (full, part) = both(text, 0..2);
+        assert_eq!(part.text(), full.text());
+        assert_eq!(part.rows.len(), full.rows.len());
+        for (a, b) in part.rows.iter().zip(&full.rows) {
+            assert_eq!(a.glyphs.len(), b.glyphs.len());
+            assert!((a.rect().min - b.rect().min).length() < 0.01, "{:?} vs {:?}", a.rect(), b.rect());
+            assert!((a.rect().width() - b.rect().width()).abs() < 0.6, "{:?} vs {:?}", a.rect(), b.rect());
+        }
+        // The cursor lands on the same character for a click anywhere.
+        for (x, y) in [(5.0, 2.0), (80.0, 50.0), (300.0, 55.0), (40.0, 70.0), (2000.0, 70.0), (10.0, 400.0)] {
+            let pos = egui::vec2(x, y);
+            assert_eq!(part.cursor_from_pos(pos).index, full.cursor_from_pos(pos).index, "at {pos:?}");
+        }
+        // Stand-ins draw nothing; the real lines do.
+        assert!(part.num_vertices > 0 && part.num_vertices < full.num_vertices);
+    }
+
+    #[test]
+    fn lines_that_are_not_plain_ascii_are_always_laid_out() {
+        let text = "0 Größe\n0 x\n0 tab\there";
+        let (full, part) = both(text, 0..0);
+        assert_eq!(part.text(), full.text());
+        assert_eq!(part.rows[0].glyphs.len(), full.rows[0].glyphs.len());
+        assert!(!part.rows[0].visuals.mesh.vertices.is_empty(), "the umlaut line is laid out for real");
+    }
+}
+

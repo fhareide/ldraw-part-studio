@@ -11,7 +11,7 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_
 
 [dependencies]
 bytemuck = { version = "1.25.2", features = ["derive"] }
-eframe = { version = "0.38", default-features = false, features = ["wgpu", "default_fonts", "accesskit", "persistence"] }
+eframe = { version = "0.38", default-features = false, features = ["wgpu", "default_fonts", "accesskit", "persistence", "clipboard"] }
 egui-wgpu = "0.38"
 # The emoji and icon fonts (▾, 🔍, ⏵ ...): since 0.38 only with this feature.
 egui = { version = "0.38", default-features = false, features = ["monochrome_emoji_fonts"] }
@@ -24,6 +24,16 @@ ron = "0.12"
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 rustc-hash.workspace = true
+# Waits for the GPU setup when rendering without a window (MIT or Apache-2.0).
+pollster = "1.0"
+# The MCP server for AI agents (`--mcp`), as in Kinebrick Studio: the official
+# Rust SDK (Apache-2.0), its runtime and schemas (MIT), pictures in base64 and
+# the live link's token (MIT or Apache-2.0).
+rmcp = { version = "3.8", features = ["transport-io"] }
+tokio = { version = "1", features = ["rt", "macros", "sync", "time"] }
+schemars = "1"
+base64 = "0.23"
+getrandom = "0.3"
 
 [dev-dependencies]
 naga = { version = "30.0.2", features = ["wgsl-in"] }

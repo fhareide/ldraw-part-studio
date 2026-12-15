@@ -33,6 +33,8 @@ pub struct BuildState {
     /// The mirror plane goes through the middle of the part (its bounds
     /// along the axis), rather than at `sym_at`.
     pub sym_middle: bool,
+    /// Pair lines whose mirror images miss by up to this much (LDU).
+    pub sym_near: f64,
 }
 
 impl Default for BuildState {
@@ -50,6 +52,7 @@ impl Default for BuildState {
             sym_axis: 0,
             sym_at: 0.0,
             sym_middle: true,
+            sym_near: 0.05,
         }
     }
 }
@@ -242,7 +245,7 @@ impl App {
         let mut doc = self.doc.clone();
         let cut = ldps_core::tools::slice(&doc, None, ldps_core::tools::Plane::axis(axis, at), self.config.precision);
         doc.apply(&cut.edits);
-        let s = construct::symmetry_split(&doc, axis, at, &name);
+        let s = construct::symmetry_split(&doc, axis, at, &name, self.geo.build.sym_near);
         if s.half.is_empty() {
             self.status = format!("Symmetry split: no mirrored pairs of lines found across {} = {at}", ["X", "Y", "Z"][axis]);
             return;
@@ -400,6 +403,11 @@ impl App {
                 ui.label("=");
                 ui.add(egui::DragValue::new(&mut self.geo.build.sym_at).speed(0.1).max_decimals(4));
             }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Near misses up to");
+            ui.add(egui::DragValue::new(&mut self.geo.build.sym_near).range(0.0..=1.0).speed(0.005).max_decimals(3).suffix(" LDU"))
+                .on_hover_text("Lines whose mirror image is this close (each corner) still pair up, and the copy is made to mirror exactly. 0: exact matches only.");
         });
         if run(ui, "Split into mirrored subpart") {
             self.run_construct(Action::SymmetrySplit);

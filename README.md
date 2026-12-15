@@ -34,14 +34,16 @@ cargo run --release -p ldps-app -- path/to/part.dat
   Clicking geometry in 3D selects the line that drew it (for subfiles, the
   type 1 line).
 - Problems are listed in their own panel; click one to jump to its line, or use
-  its fix button.
+  its fix button. With something selected the panel lists only the problems
+  of the selected lines and of the lines using a selected vertex ("Selected",
+  on by default; untick it to see all until the selection is emptied).
 - Controls: left-click picks, left-drag selects with a box (left to right:
   fully inside; right to left: touching; Shift adds, Ctrl removes). In face
   mode the box takes every face it touches that can be seen there (any face
   it touches in X-ray), as in Blender. Edge and conditional lines are hidden
   only by faces in front of their middle, so the faces they lie on never cut
-  into them at steep angles. The Selection panel lists the selected lines by
-  number; a click goes to the line, and hovering shows it. The mouse
+  into them at steep angles. The Selection panel counts what is selected
+  (vertices, edge and conditional lines, triangles, quads, subfiles). The mouse
   works like Blender's:
   - middle-drag orbits, Shift+middle pans and Ctrl+middle zooms;
   - holding Alt while orbiting snaps to the nearest axis view;
@@ -79,9 +81,12 @@ cargo run --release -p ldps-app -- path/to/part.dat
   colour, editor font, mouse scheme, display options, background colours,
   precision and check angles, tool defaults, and every keyboard shortcut.
   Searchable; changes apply on Save.
-- **Safety:** unsaved changes are kept in an autosave every few minutes and
-  offered back at the next start; closing, New and Open ask before throwing
-  changes away.
+- **Safety:** unsaved changes are kept in an autosave every few minutes. If
+  the app did not close normally, a bar over the text of that file (or of the
+  part, for its subfiles) offers to restore or discard them; nothing pops up
+  at start, and autosaves that match their file are dropped. Others wait
+  under File > Recover unsaved work. Closing, New and Open ask before
+  throwing changes away.
 - **Parts library:** search parts, primitives and subparts by name or title;
   double-click to insert a reference after the selection.
 - **Colours:** click to recolour the selection; right-click sets the colour
@@ -90,8 +95,8 @@ cargo run --release -p ldps-app -- path/to/part.dat
   specifies: quads split on the 1-3 diagonal, BFC with mirrored matrices,
   INVERTNEXT and NOCLIP, uncertified faces two-sided, colours 16 and 24
   inherited, and conditional lines tested on the GPU every frame. Lines have a
-  set width (Settings > 3D view), and conditional lines are drawn in a colour of
-  their own (blue by default; off draws them in their LDraw colour). View menu:
+  set width (Settings > 3D view), and conditional lines are drawn in their LDraw
+  colour, like edge lines (Settings can give them a colour of their own). View menu:
   wireframe (Z: the sides of every face plus edge and conditional lines), every
   conditional line (Shift+C), BFC colours (B), smooth shading (curved where
   conditional lines say so), lighting.
@@ -229,16 +234,78 @@ cargo run --release -p ldps-app -- path/to/part.dat
   that uses them, and lines selected in 3D get a tinted row, so the text shows
   exactly what a move will change.
 - Each line's colour number has a box behind it filled with that colour (16
-  and 24 in the main colour and its edge colour).
+  and 24 in the main colour and its edge colour). Click the box for a colour
+  picker: type part of a name ("dark blue") or a number, then click a colour
+  or press Enter for the first; Escape closes it.
 - **Move adjacent data** (Edit menu, the Adjacent button, on by default):
   moving, rotating, scaling or mirroring lines also moves the edges,
   conditional lines and faces on the same points, so nothing tears open. With
   it on, the vertices that will come along are highlighted in the text too.
 
+### Hiding, commenting and the text bar
+
+- **Hide while working:** H hides the selection, Shift+H everything else,
+  Alt+H shows it all again. Hidden lines are not drawn or picked and show
+  grey in the text; nothing about hiding is saved. Editing a hidden line
+  shows it again.
+- **Comment out:** Ctrl+/ puts `0 // ` in front of the selected lines, or
+  takes it off.
+- **The bar over the text:** Undo and Redo (the tip names the step), History
+  (every change to the file with when it was made; a click goes back or
+  forward to it, as in the History panel); comment, hide, show all, draw only the
+  selection; find and replace (Ctrl+F, Ctrl+H, match case, within the
+  selected lines, Replace all); Round the selection (Alt+C) on the axes
+  ticked, moving shared corners together and cutting float noise such as
+  `1.20000004`; Sort by line type or colour; move lines up and down
+  (Alt+Up/Down); Flip, Inline, Split quads, To quads; Insert a history,
+  keywords or subfile reference line after the cursor.
+
 ### Subfiles in context
 
-Files open as tabs. Ctrl+click (Cmd+click on a Mac) the file name in a type 1
-line, or press Alt+Enter on it, to open that subfile in its own tab. The 3D
+Files open as tabs over the text, always shown, with + for a new part. A
+tab's close cross is inside it and shows on the open tab and under the mouse
+(the panel tabs work the same way; middle-click closes any).
+
+A type 1 line has a fold arrow in the gutter: click it to unfold the
+subfile's lines right below it, in a tinted
+block with the subfile's own line numbers. Edit them there as any other line:
+the edit goes to the subfile, and every copy changes in 3D. The block's lines,
+under the text cursor, light up in every copy. One reference shows the file at
+a time (the others say where it is unfolded); an edit cannot cross the block's
+edge; Ctrl+Z undoes the file the cursor is in; Save writes the part and the
+subfiles it shows. Library files unfold read-only, greyed, with "Edit anyway".
+
+With Edit subfiles in place on (Tab), a click in 3D on a subfile makes it the
+file being edited, with the part drawn around it, while the text goes on
+showing the part with the subfile unfolded at its line. Every select mode
+(vertices, edges, faces) and tool then works on the subfile's own geometry,
+and edits show in every copy. Lines of the part can still be edited in the
+text; Save writes both. A click on the part's own geometry goes back to the
+part (the subfile stays unfolded); the fold arrow folds it up. A subfile
+inside a subfile is edited in its outer subfile, where the inner one is picked
+whole (folds go one level deep). With it off,
+a click picks the subfile whole, as a library part, and folds its block back up.
+
+A subfile with changes not saved yet has an orange dot by its fold arrow,
+folded or not, its block's note says so, and its tab has a star.
+
+A click lands where it was aimed when it switches files: on a corner in
+vertex mode or an edge in edge mode, the file is the one whose corner or edge
+it is (corners often lie off every face). Editing a subfile in place, a click
+on one of the part's lines in the text goes back to the part with that line
+selected; turning Tab off goes back to the part, the subfile still unfolded.
+
+A subfile opened only to be edited in the part's text (unfolded, or edited in
+place) has no tab of its own. It gets one when you open it on purpose (Ctrl+click,
+"In context", Alt+Enter), and closing the part closes the hidden ones that
+have no unsaved changes.
+
+**Ctrl+click** (Cmd+click on a Mac) always opens a subfile in its own tab:
+on its line in the text (also a line inside an unfolded block), or on its
+geometry in 3D.
+
+To work on a subfile in its own coordinates, click "In context" after its line
+or press Alt+Enter on it: it opens in its own tab. The 3D
 view then draws the whole part faded around one copy of the subfile, in that
 copy's coordinates, so every tool works on the subfile while you see where it
 sits. `<` and `>` step through the copies; mirrored copies are marked. Edits
@@ -341,6 +408,9 @@ the primitive. Each find shows how far off it was.
 The finds are listed with a tick box each:
 
 - Clicking one selects its lines in the view and the editor.
+- **Before** lights the ticked finds in the part; **After** draws the part as
+  it would be with them replaced (from a copy: nothing changes, and the view
+  is only for looking). Click the lit one again to go back to the plain view.
 - **Replace** swaps the ticked ones for type 1 lines as one undo step.
 - Centres and radii are rounded to the numbers the author meant (6, not
   6.00006), and matrices are kept plain and never mirrored.
@@ -422,9 +492,13 @@ with the edger's angle, in the same undo step.
 - **Pick an element** and choose **Import base mesh**. The part opens in unsaved tabs, in `parts/` and `parts/s/` of the work folder:
   - LEGO's mesh is welded;
   - each moulded colour becomes a subpart, referenced in its colour, with edge lines on the borders between colours;
-  - generated studs become `stud.dat`;
+  - generated studs stay as faces, each in a block of its own (`0 // Stud`),
+    and are listed in the Primitives panel with the finds of a search the
+    import starts, with Before lit: compare Before and After, untick what
+    should stay, then **Replace**. Nothing is replaced on its own;
   - flat triangle pairs become quads;
-  - edge and conditional lines are added by fold angle.
+  - edge and conditional lines are added by fold angle;
+  - faces are wound counter-clockwise seen from outside (`BFC CERTIFY CCW`), whichever way the hand-over winds them: Part Studio turns them round when the mesh's signed volume says they face in. Parts imported before this came out inside-out (red in BFC view): select all and **Flip winding** (W) to fix one.
 - **Prints stay in tex2ldraw.** Only the plain mould is imported.
 - **Settings > General > Import from LEGO instructions** sets the tex2ldraw command and the work folder.
   - When the command is empty, Part Studio looks for `tex2ldraw-cli` on the PATH, then a `tex2ldraw` checkout with its `.venv` next to Part Studio, then `tex2ldraw cli`.
@@ -444,6 +518,11 @@ with the edger's angle, in the same undo step.
   plane goes through the middle of the part along the chosen axis (untick
   "middle" to give a value), and faces and lines crossing it are cut there
   first, so the two halves meet at the plane instead of overlapping.
+  **Near misses up to** (0.05 LDU) pairs what exact matching leaves: lines
+  whose corners, mirrored, are each that close to a line on the other side,
+  and a quad on one side drawn as two triangles on the other. The copy
+  becomes the exact mirror image; the status line says how many and how far
+  off.
 
 New subparts open in a tab drawn inside the part, unsaved until you save
 them; you stay in the file you were editing.
@@ -484,6 +563,45 @@ target/release/ldps scan                            # whole-library report
 
 The library is found from `--library`, `$LDRAWDIR`, or common locations such as
 `Documents/LDraw`. It is used for missing-file and colour checks.
+
+The app can also draw a file's 3D view to a PNG without opening a window, with
+its own renderer and your settings (colours, line width, library):
+
+```
+target/release/ldps-app render part.dat                       # part.png, iso view
+target/release/ldps-app render part.dat --view front --pitch 15 --zoom 2 --bfc --out front.png
+target/release/ldps-app render part.dat --help                # every option
+```
+
+Picture tests (`cargo test -p ldps-app render`) draw small parts the same way and
+check their pixels: no back faces showing on a closed part, edges whole where a
+stud meets a face seen at a glancing angle, hidden edges staying hidden. They
+pass with a note on a machine without a GPU.
+
+## AI agents (MCP)
+
+An AI agent such as Claude Code can work in the open window, as Kinebrick
+Studio allows: look at it (pictures of the window, the 3D view or the text),
+read its state (the file, tabs, what is unfolded, the selection, problems,
+history), click, drag, scroll and type as a person does, select, change
+modes, and edit lines. `ldps-app --mcp` is the MCP server (over stdio) that
+the agent starts; it reaches the window over a local connection with a key of
+its own, only while Settings > Agents > "Let AI agents reach this window" is
+on (or the app was started with `--allow-agents`). The status bar says
+"Agent connected" while one is. Add it to Claude Code once:
+
+```
+claude mcp add ldraw-part-studio --scope user -- "<path to>/ldps-app.exe" --mcp
+```
+
+(Settings > Agents shows the command with this copy's path, and a Copy
+button.) The agent asks before opening or saving a file, every time; it can
+undo only its own steps. Its guides are in `crates/ldps-app/agents/`.
+
+The same server runs the end-to-end tests: `python tests/e2e/run.py` (after
+`cargo build -p ldps-app`) opens a window on a scratch copy of
+`tests/e2e/parts`, plays each scenario in `tests/e2e/scenarios` through the
+MCP server, and checks the window's state after each step.
 
 ## Checks
 

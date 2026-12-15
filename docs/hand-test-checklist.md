@@ -154,3 +154,97 @@ the line says (a screenshot helps), and I fix it.
     clean outlines: no dark specks below its bottom edges. Key 7 (or the
     brick icon next to Face) picks only subfile references; Face mode no
     longer picks them.
+62. Look at a stud on a brick from low down (the brick top at a glancing
+    angle): the edge round the stud's foot is a whole line, not dashes.
+    `ldps-app render part.dat --view front --pitch 10` writes part.png and
+    opens no window. Import a mould from LEGO instructions and turn on BFC
+    view: the outside is green, not red.
+63. A part with a subfile of its own used twice: click the arrow beside the
+    first type 1 line. The subfile's lines appear below it in a blue block
+    with their own numbers; the other line says "same file as unfolded at
+    line N". Change a number in the block: both copies change in 3D, the part's
+    lines stay as they were. Put the cursor on a block line: it lights up in
+    both copies. Ctrl+Z undoes it; Ctrl+S saves the subfile too. Backspace at
+    the block's first character does nothing (status says why). Unfold a
+    primitive: greyed, read-only until "Edit anyway". "In context" opens its
+    tab as Alt+Enter does.
+64. Open 2019.dat (or another file of thousands of lines): the window shows it
+    at once; scroll to the end quickly: lines are coloured as they come in.
+65. Copy text from a browser and paste it into the LEGO import search and the
+    text editor; copy a line from the editor into Notepad.
+66. Click the coloured box of a line's colour number: the picker opens under
+    it. Type "red", press Enter: the line is colour 4, one undo step. Inside
+    an unfolded subfile the change goes to the subfile.
+67. Import a part with studs from LEGO instructions: the studs are still
+    faces; Primitives lists them (and other finds) with Before lit. After
+    shows stud.dat in their place; untick one and it goes back to faces in
+    After. The text is unchanged until Replace.
+68. Symmetry split of 2019.dat (X, middle): the status says some pairs were up
+    to about 0.03 LDU off; no faces are left behind at the ear discs. Set
+    near misses to 0 and they stay, as before.
+69. Ctrl+W with unsaved changes: the dialog has room round its text, Save is
+    filled and on the right, Enter saves, Escape cancels.
+70. Make a change, end the app from Task Manager, start it again: no window
+    pops up; opening the file shows a bar over the text with Restore and
+    Discard. Symmetry split, then end it the same way before Save all: the
+    bar over the part restores the subpart as a tab of it, still unsaved.
+71. After a symmetry split (before saving), Problems shows no "missing-file"
+    error for the new subpart, only an info note that it is not saved yet.
+72. Select everything: the Selection panel shows counts (vertices, triangles,
+    quads, ...), not line numbers.
+73. Panel tabs: only the open one and the one under the mouse show a cross;
+    tabs do not move as the mouse passes. Over the text: one file shows its
+    tab and a +; + opens a new part; with two files the cross is inside the
+    open tab.
+74. Select Everything, drag a small box over the middle of a fan of
+    triangles (2019.dat, inside the helmet): the faces it touches are
+    selected, as in Faces mode.
+75. Select a few faces, H: they vanish and their lines turn grey in the
+    text; Select all skips them; the title shows no unsaved change. Shift+H
+    with one face selected leaves only it; Alt+H brings everything back.
+76. Select lines in the text, Ctrl+/: they get `0 // ` and leave the 3D
+    view; Ctrl+/ again brings them back; Ctrl+Z undoes each in one step.
+77. Ctrl+F, type a word: the first match is outlined; Enter goes on,
+    Shift+Enter goes back; Ctrl+H, Replace all, then Ctrl+Z.
+78. Text bar: Round (untick Z) with a few vertices selected, Alt+C: only X
+    and Y change, on every line sharing them. Sort, Up/Down (Alt+arrows),
+    Insert > History line lands after the cursor with today's date.
+79. Make three changes; the bar's Undo tip names the last one; History
+    lists them with times; a click on the first goes back three steps, a
+    click on an italic one goes forward again.
+80. Tab on, click a face of the split subpart in 3D: you stay in the part,
+    the subfile unfolds in the text at that face's line, lit in 3D.
+    Ctrl+click the face: the subfile opens in its own tab. In the text,
+    Ctrl+click a type 1 line: it opens in a tab, it does not unfold.
+81. Open a file whose gutter shows 2-digit numbers and a subfile with
+    thousands of lines: unfolding it does not move the text sideways; the
+    scroll bars always keep their room.
+82. Select some vertices: orange squares with a dark rim, no numbers; they
+    show clearly on a yellow part.
+83. Tab off, unfold a subfile, click its face in 3D: its type 1 line is
+    selected and the block folds up. Edit a line in an unfolded block: an
+    orange dot by the fold arrow, the note says "changed, not saved", its
+    tab has a star; fold it: the dot stays; Ctrl+S: all gone.
+84. Select a few lines with problems: Problems lists only theirs, "Selected
+    (n)" ticked; untick it: all of them; select nothing and then something
+    again: ticked again.
+85. At 125% or 150% Windows scaling, unfold a big subfile and scroll to its
+    end: every line number sits on its own row, none missing at the top.
+86. Tab on, Vertex mode: click a face of the split subpart. The text still
+    shows 2019.dat with the subfile unfolded; click a corner: it is picked;
+    G moves it, every copy follows; the block's line numbers are blue and the
+    part's grey. Edge and Face modes pick its edges and faces. Click the
+    part's own geometry: back to the part, still unfolded. Ctrl+S saves both.
+87. Tab on, Vertex mode, a part with two copies of a subfile not at the
+    origin: click a corner of the second copy: it is picked at once (the bar
+    above the 3D view appears, the click still lands on that corner). From
+    the part, click a subfile's corner: into it, the corner picked.
+88. Editing a subfile in place, click one of the part's lines in the text:
+    back to the part, that line selected in text and 3D. Arrow keys over the
+    part's lines do not switch. Press Tab: back to the part, still unfolded.
+89. Unfold a subfile, or edit one in place: no new tab appears. Ctrl+click it:
+    its tab appears. Close the part: the hidden subfile tab goes with it.
+90. Settings > Agents: tick "Let AI agents reach this window": the status bar
+    says "Agents allowed". Copy the command, run it in a terminal, start Claude
+    Code and ask it to look at the window: "Agent connected"; its clicks show
+    in the window. Untick: it is shut out.

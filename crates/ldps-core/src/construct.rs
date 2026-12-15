@@ -803,7 +803,12 @@ fn ref_key(r: &SubfileRef, colour: &str, axis: usize, at: f64, mirror: bool) -> 
 /// two references to it (one mirrored), and everything else stays.
 /// Studs and other references whose names start with `stud` stay in the
 /// part, because a mirrored stud would mirror its logo (article 512).
-pub fn symmetry_split(doc: &Document, axis: usize, at: f64, name: &str) -> SymSplit {
+///
+/// `near`: lines left over after exact matching pair up when each corner of
+/// one, mirrored, is within this distance (LDU) of a corner of the other (a
+/// mesh whose two halves were rounded apart); the copy then becomes the exact
+/// mirror image. 0 matches exactly only.
+pub fn symmetry_split(doc: &Document, axis: usize, at: f64, name: &str, near: f64) -> SymSplit {
     let side = |l: &Line| -> Option<bool> {
         let vs = l.kind.vertices();
         if vs.is_empty() {
@@ -854,6 +859,7 @@ pub fn symmetry_split(doc: &Document, axis: usize, at: f64, name: &str) -> SymSp
             remove.insert(j);
         }
     }
+    let (near_pairs, worst) = if near > 0.0 { near_misses(doc, axis, at, near, &side, &mut half, &mut remove) } else { (0, 0.0) };
     let mut edits: Vec<TextEdit> = remove.iter().rev().map(|&i| TextEdit::delete(i)).collect();
     if let Some(&first) = remove.iter().next() {
         let mut m = ["1", "0", "0", "0", "1", "0", "0", "0", "1"];
@@ -866,10 +872,181 @@ pub fn symmetry_split(doc: &Document, axis: usize, at: f64, name: &str) -> SymSp
     }
     let mut summary =
         format!("Symmetry split: {} line(s) moved to {name}, {} mirror copies replaced", half.len(), remove.len() - half.len());
+    if near_pairs > 0 {
+        summary += &format!("; {near_pairs} of the pairs were up to {} LDU off and now mirror exactly", dec(worst, 4));
+    }
     if studs > 0 {
         summary += &format!("; {studs} stud(s) kept in the part");
     }
     SymSplit { half, edits, summary }
+}
+
+/// The corners of a line that count for matching (a conditional line's
+/// control points do not).
+fn match_corners(l: &Line) -> Vec<V3> {
+    let vs = l.kind.vertices();
+    let n = if l.kind.line_type() == Some(5) { 2 } else { vs.len() };
+    vs[..n].iter().map(|v| v.f()).collect()
+}
+
+/// How far apart two sets of corners are when each is paired with a
+/// different one of the other: the largest gap of the best pairing.
+fn corner_gap(a: &[V3], b: &[V3]) -> f64 {
+    fn go(a: &[V3], b: &[V3], used: &mut [bool], worst: f64, best: &mut f64) {
+        if worst >= *best {
+            return;
+        }
+        let Some((p, rest)) = a.split_first() else {
+            *best = worst;
+            return;
+        };
+        for j in 0..b.len() {
+            if !used[j] {
+                used[j] = true;
+                go(rest, b, used, worst.max(len(sub(*p, b[j]))), best);
+                used[j] = false;
+            }
+        }
+    }
+    if a.len() != b.len() {
+        return f64::MAX;
+    }
+    let mut best = f64::MAX;
+    go(a, b, &mut vec![false; b.len()], 0.0, &mut best);
+    best
+}
+
+/// Pair what exact matching left, within `near`; returns how many pairs and
+/// the largest gap.
+fn near_misses(
+    doc: &Document,
+    axis: usize,
+    at: f64,
+    near: f64,
+    side: &dyn Fn(&Line) -> Option<bool>,
+    half: &mut Vec<String>,
+    remove: &mut BTreeSet<usize>,
+) -> (usize, f64) {
+    let cell = (near * 4.0).max(1.0);
+    let key = |p: V3| p.map(|v| (v / cell).floor() as i64);
+    let mid = |c: &[V3]| {
+        let n = c.len() as f64;
+        c.iter().fold([0.0; 3], |m, p| [m[0] + p[0] / n, m[1] + p[1] / n, m[2] + p[2] / n])
+    };
+    let geometry = |l: &Line| matches!(l.kind.line_type(), Some(2..=5));
+    let mut grid: HashMap<[i64; 3], Vec<usize>> = HashMap::new();
+    for (j, l) in doc.lines.iter().enumerate() {
+        if geometry(l) && !remove.contains(&j) && side(l) == Some(false) {
+            grid.entry(key(mid(&match_corners(l)))).or_default().push(j);
+        }
+    }
+    let (mut pairs, mut worst) = (0, 0.0f64);
+    for (i, l) in doc.lines.iter().enumerate() {
+        if !geometry(l) || remove.contains(&i) || side(l) != Some(true) {
+            continue;
+        }
+        let mirrored: Vec<V3> = match_corners(l).into_iter().map(|p| mirror_point(p, axis, at)).collect();
+        let k = key(mid(&mirrored));
+        let mut best: Option<(f64, usize)> = None;
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                for dz in -1..=1 {
+                    for &j in grid.get(&[k[0] + dx, k[1] + dy, k[2] + dz]).into_iter().flatten() {
+                        let o = &doc.lines[j];
+                        if remove.contains(&j) || o.kind.line_type() != l.kind.line_type() || o.colour_raw != l.colour_raw {
+                            continue;
+                        }
+                        let gap = corner_gap(&mirrored, &match_corners(o));
+                        if gap <= near && best.is_none_or(|(g, _)| gap < g) {
+                            best = Some((gap, j));
+                        }
+                    }
+                }
+            }
+        }
+        if let Some((gap, j)) = best {
+            half.push(l.raw.trim().to_string());
+            remove.insert(i);
+            remove.insert(j);
+            pairs += 1;
+            worst = worst.max(gap);
+        }
+    }
+    // A quad on one side, the same face as two triangles on the other.
+    for quads_positive in [false, true] {
+        let pick = |want: u8, positive: bool| -> Vec<usize> {
+            (0..doc.lines.len())
+                .filter(|&i| {
+                    let l = &doc.lines[i];
+                    l.kind.line_type() == Some(want) && !remove.contains(&i) && side(l) == Some(positive)
+                })
+                .collect()
+        };
+        let quads = pick(4, quads_positive);
+        let tris = pick(3, !quads_positive);
+        // Triangles sharing a side, as the four corners they cover.
+        let mut by_corner: HashMap<QKey, Vec<usize>> = HashMap::new();
+        for &t in &tris {
+            for p in match_corners(&doc.lines[t]) {
+                by_corner.entry(qkey(p)).or_default().push(t);
+            }
+        }
+        // By the middle of the four corners: the two triangles and their corners.
+        type Twos = HashMap<[i64; 3], Vec<(usize, usize, Vec<V3>)>>;
+        let mut twos: Twos = HashMap::new();
+        for &a in &tris {
+            let ca = match_corners(&doc.lines[a]);
+            let mut seen = BTreeSet::new();
+            for p in &ca {
+                for &b in by_corner.get(&qkey(*p)).into_iter().flatten() {
+                    if b <= a || !seen.insert(b) || doc.lines[b].colour_raw != doc.lines[a].colour_raw {
+                        continue;
+                    }
+                    let cb = match_corners(&doc.lines[b]);
+                    let ka: BTreeSet<QKey> = ca.iter().map(|p| qkey(*p)).collect();
+                    let mut all = ca.clone();
+                    all.extend(cb.iter().filter(|p| !ka.contains(&qkey(**p))));
+                    if all.len() == 4 {
+                        twos.entry(key(mid(&all))).or_default().push((a, b, all));
+                    }
+                }
+            }
+        }
+        for q in quads {
+            let ql = &doc.lines[q];
+            // The quad mirrored onto the triangles' side.
+            let c: Vec<V3> = match_corners(ql).into_iter().map(|p| mirror_point(p, axis, at)).collect();
+            let k = key(mid(&c));
+            let mut best: Option<(f64, usize, usize)> = None;
+            for dx in -1..=1 {
+                for dy in -1..=1 {
+                    for dz in -1..=1 {
+                        for (a, b, all) in twos.get(&[k[0] + dx, k[1] + dy, k[2] + dz]).into_iter().flatten() {
+                            if remove.contains(a) || remove.contains(b) || doc.lines[*a].colour_raw != ql.colour_raw {
+                                continue;
+                            }
+                            let gap = corner_gap(&c, all);
+                            if gap <= near && best.is_none_or(|(g, _, _)| gap < g) {
+                                best = Some((gap, *a, *b));
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some((gap, a, b)) = best {
+                if quads_positive {
+                    half.push(ql.raw.trim().to_string());
+                } else {
+                    half.push(doc.lines[a].raw.trim().to_string());
+                    half.push(doc.lines[b].raw.trim().to_string());
+                }
+                remove.extend([q, a, b]);
+                pairs += 1;
+                worst = worst.max(gap);
+            }
+        }
+    }
+    (pairs, worst)
 }
 
 #[cfg(test)]
@@ -1002,7 +1179,7 @@ mod tests {
     #[test]
     fn symmetry_split_makes_two_references() {
         let t = "0 part\n3 16 1 0 0 5 0 0 5 0 5\n3 16 -1 0 0 -5 0 5 -5 0 0\n2 24 -2 0 0 2 0 0\n1 16 5 0 0 1 0 0 0 1 0 0 0 1 stud.dat\n1 16 -5 0 0 1 0 0 0 1 0 0 0 1 stud.dat\n";
-        let s = symmetry_split(&Document::parse(t), 0, 0.0, "s\\ps01.dat");
+        let s = symmetry_split(&Document::parse(t), 0, 0.0, "s\\ps01.dat", 0.0);
         let out = run(t, &s.edits);
         assert_eq!(s.half, vec!["3 16 1 0 0 5 0 0 5 0 5"]);
         assert!(out.contains("1 16 0 0 0 1 0 0 0 1 0 0 0 1 s\\ps01.dat"), "{out}");
@@ -1010,6 +1187,44 @@ mod tests {
         assert!(out.contains("2 24 -2 0 0 2 0 0"), "{out}");
         assert_eq!(out.matches("stud.dat").count(), 2, "{out}");
         assert!(s.summary.contains("stud"), "{}", s.summary);
+    }
+
+    #[test]
+    fn near_misses_pair_up_within_the_tolerance() {
+        // The left copy is 0.02 off at one corner; a third pair is 0.3 off.
+        let t = "3 16 1 0 0 5 0 0 5 0 5\n3 16 -1 0 0 -5 0 5.02 -5 0 0\n\
+                 4 16 1 1 0 4 1 0 4 2 0 1 2 0\n4 16 -1 1 0 -4 1 0 -4 2 0 -1 2 0\n\
+                 2 24 1 9 0 3 9 0\n2 24 -1 9 0 -3.3 9 0\n";
+        let exact = symmetry_split(&Document::parse(t), 0, 0.0, "s\\ps01.dat", 0.0);
+        assert_eq!(exact.half.len(), 1, "only the quads match exactly");
+        let s = symmetry_split(&Document::parse(t), 0, 0.0, "s\\ps01.dat", 0.05);
+        assert_eq!(s.half.len(), 2, "{:?}", s.half);
+        assert!(s.half.contains(&"3 16 1 0 0 5 0 0 5 0 5".to_string()));
+        assert!(s.summary.contains("1 of the pairs were up to 0.02 LDU off"), "{}", s.summary);
+        let out = run(t, &s.edits);
+        assert!(out.contains("2 24 -1 9 0 -3.3 9 0") && out.contains("2 24 1 9 0 3 9 0"), "too far: both stay\n{out}");
+        assert!(!out.contains("5.02"), "{out}");
+        // Two triangles on one side, one quad on the other, either way round.
+        for (pos, neg) in [
+            ("3 16 1 0 0 4 0 0 4 3 0\n3 16 1 0 0 4 3 0 1 3 0", "4 16 -1 0 0 -1 3 0 -4 3.01 0 -4 0 0"),
+            ("4 16 1 0 0 4 0 0 4 3.01 0 1 3 0", "3 16 -1 0 0 -4 3 0 -4 0 0\n3 16 -1 0 0 -1 3 0 -4 3 0"),
+        ] {
+            let t = format!("{pos}\n{neg}\n");
+            let s = symmetry_split(&Document::parse(&t), 0, 0.0, "s\\ps01.dat", 0.05);
+            assert_eq!(s.half.len(), pos.lines().count(), "{t}{}", s.summary);
+            let out = run(&t, &s.edits);
+            assert_eq!(out.lines().filter(|l| !l.starts_with("1 ")).count(), 0, "all replaced:\n{out}");
+        }
+        // A different type or colour never pairs.
+        let t = "3 16 1 0 0 5 0 0 5 0 5\n3 4 -1 0 0 -5 0 5.01 -5 0 0\n";
+        assert!(symmetry_split(&Document::parse(t), 0, 0.0, "s\\ps01.dat", 0.05).half.is_empty());
+    }
+
+    #[test]
+    fn corner_gap_takes_the_best_pairing() {
+        let a = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]];
+        assert_eq!(corner_gap(&a, &[[1.0, 0.0, 0.0], [0.0, 0.0, 0.1]]), 0.1);
+        assert_eq!(corner_gap(&a, &[[1.0, 0.0, 0.0]]), f64::MAX);
     }
 }
 
@@ -1020,7 +1235,7 @@ mod library_tests {
     use crate::library::{Library, find_library, ldraw_files};
 
     fn errors(doc: &Document, lib: &Library) -> usize {
-        let ctx = Context { file_name: None, base_dir: None, library: Some(lib) };
+        let ctx = Context { file_name: None, base_dir: None, library: Some(lib), open: &[] };
         // Duplicates are expected after inlining: two subfiles that drew the
         // same edge now draw it twice in one file (the checker offers to delete).
         check(doc, &ctx, &CheckConfig::default())
@@ -1066,7 +1281,7 @@ mod library_tests {
             }
             d.apply(&edits);
             if errors(&d, &lib) > before {
-                let ctx = Context { file_name: None, base_dir: None, library: Some(&lib) };
+                let ctx = Context { file_name: None, base_dir: None, library: Some(&lib), open: &[] };
                 let codes: Vec<String> = check(&d, &ctx, &CheckConfig::default())
                     .iter()
                     .filter(|i| i.severity == crate::check::Severity::Error && i.code != "duplicate")

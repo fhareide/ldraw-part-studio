@@ -193,6 +193,24 @@ fn page_general(ui: &mut Ui, d: &mut Settings, f: &str) {
             ui.add(egui::TextEdit::singleline(&mut d.default_licence).desired_width(260.0));
         });
     });
+    section(ui, "Agents", |ui| {
+        row(
+            ui,
+            f,
+            "Let AI agents reach this window",
+            "An AI agent (Claude Code) started with this app's MCP server can then look at, click in and edit the open window. It asks you before opening or saving files.",
+            |ui| {
+                ui.checkbox(&mut d.allow_agents, "");
+            },
+        );
+        row(ui, f, "Add it to Claude Code", "Run this once in a terminal.", |ui| {
+            let cmd = crate::live::agent_command();
+            ui.label(egui::RichText::new(&cmd).monospace().small());
+            if ui.small_button("Copy").clicked() {
+                ui.ctx().copy_text(cmd);
+            }
+        });
+    });
     section(ui, "Files", |ui| {
         row(ui, f, "Reopen the last file", "At start, open the file you had open last.", |ui| {
             ui.checkbox(&mut d.reopen_last_file, "");
@@ -413,6 +431,7 @@ fn reset_page(page: Page, d: &mut Settings, km: &mut Keymap) {
             d.author_user = def.author_user;
             d.default_licence = def.default_licence;
             d.reopen_last_file = def.reopen_last_file;
+            d.allow_agents = def.allow_agents;
             d.autosave_minutes = def.autosave_minutes;
         }
         Page::Appearance => {
@@ -493,6 +512,7 @@ fn copy_page(page: Page, src: &Settings, dst: &mut Settings) {
             dst.author_user = s.author_user;
             dst.default_licence = s.default_licence;
             dst.reopen_last_file = s.reopen_last_file;
+            dst.allow_agents = s.allow_agents;
             dst.autosave_minutes = s.autosave_minutes;
         }
         Page::Appearance => {
@@ -652,7 +672,7 @@ impl App {
         let mut save = false;
         let mut cancel = false;
         let st = &mut self.settings_ui;
-        egui::Modal::new(egui::Id::unique("settings")).show(ctx, |ui| {
+        egui::Modal::new(egui::Id::unique("settings")).frame(super::shell::dialog_frame(ctx)).show(ctx, |ui| {
             ui.set_width(800.0);
             let height = (ctx.content_rect().height() - 120.0).clamp(300.0, 560.0);
             let size = egui::vec2(ui.available_width(), height);

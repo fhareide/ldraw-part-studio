@@ -15,6 +15,7 @@ use super::*;
 use crate::viewport::Camera;
 use ldps_core::mesh::Focus;
 use ldps_core::model::{Kind, normalize_name};
+use std::collections::HashSet;
 use std::path::Path;
 
 /// Everything the editor keeps per file, for a file that is open but not the
@@ -23,10 +24,10 @@ pub(super) struct Stash {
     pub path: Option<PathBuf>,
     pub text: String,
     pub saved_text: String,
-    eol: Eol,
+    pub eol: Eol,
     pub doc: Document,
     sel: Selection,
-    history: History,
+    pub history: History,
     cursor_line: usize,
     camera: Option<Camera>,
     cursor3d: [f64; 3],
@@ -48,6 +49,13 @@ pub(super) struct Tab {
     pub locked: bool,
     /// Set for every tab except the one being edited.
     pub stash: Option<Box<Stash>>,
+    /// Subfiles unfolded in this file's text.
+    pub inline: Vec<super::inline::Fold>,
+    /// Lines hidden while working (H), known by their text; never saved.
+    pub hidden: HashSet<String>,
+    /// A subfile open only to be edited in its part's text (unfolded, or
+    /// edited in place): not in the tab strip until opened on purpose.
+    pub in_background: bool,
 }
 
 pub(super) struct Tabs {
@@ -63,8 +71,20 @@ impl Default for Tabs {
 }
 
 impl Tab {
-    fn new(id: u64) -> Tab {
-        Tab { id, root: None, ref_name: None, instance: None, root_line: None, instance_xf: None, locked: false, stash: None }
+    pub(super) fn new(id: u64) -> Tab {
+        Tab {
+            id,
+            root: None,
+            ref_name: None,
+            instance: None,
+            root_line: None,
+            instance_xf: None,
+            locked: false,
+            stash: None,
+            inline: Vec::new(),
+            hidden: HashSet::new(),
+            in_background: false,
+        }
     }
 }
 
@@ -105,7 +125,7 @@ pub(super) fn read_ldraw(path: &Path) -> std::io::Result<(String, Eol)> {
     Ok((text, doc.eol))
 }
 
-fn same_file(a: &Path, b: &Path) -> bool {
+pub(super) fn same_file(a: &Path, b: &Path) -> bool {
     a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(x), Ok(y)) if x == y)
 }
 
@@ -143,6 +163,7 @@ impl App {
         self.panes.prims.shape.centre = s.cursor3d;
         self.last_text = self.text.clone();
         self.last_cursor = None;
+        self.inline_focus = None;
         self.highlight_cache = None;
         self.jump = Some((self.cursor_line, self.cursor_line, false));
         match s.camera {
@@ -159,6 +180,9 @@ impl App {
         }
         self.finish_grab(false);
         self.tools.draw.reset();
+        // Switching tabs shows the file's own text (editing in place sets
+        // this again after switching).
+        self.inline_host = None;
         let s = self.stash();
         self.tabs.current_mut().stash = Some(s);
         self.tabs.active = i;
@@ -166,7 +190,14 @@ impl App {
         self.unstash(s);
     }
 
-    fn push_tab(&mut self, mut tab: Tab, path: Option<PathBuf>, text: String, eol: Eol) -> usize {
+    fn push_tab(&mut self, tab: Tab, path: Option<PathBuf>, text: String, eol: Eol) -> usize {
+        let at = self.push_tab_behind(tab, path, text, eol);
+        self.activate(at);
+        at
+    }
+
+    /// Add a tab without switching to it.
+    pub(super) fn push_tab_behind(&mut self, mut tab: Tab, path: Option<PathBuf>, text: String, eol: Eol) -> usize {
         tab.stash = Some(Box::new(Stash {
             path,
             saved_text: text.clone(),
@@ -191,11 +222,10 @@ impl App {
         if at <= self.tabs.active {
             self.tabs.active += 1;
         }
-        self.activate(at);
         at
     }
 
-    fn new_tab_id(&mut self) -> u64 {
+    pub(super) fn new_tab_id(&mut self) -> u64 {
         self.tabs.next_id += 1;
         self.tabs.next_id - 1
     }
@@ -337,11 +367,21 @@ impl App {
         if self.tabs.active > i {
             self.tabs.active -= 1;
         }
-        // Its subfiles stay open, on their own.
+        // Its subfiles stay open, on their own; those open only to be
+        // edited in its text go with it, unless they have changes.
         let mut orphaned = false;
+        let active = self.tabs.list[self.tabs.active].id;
+        let dirty: Vec<bool> = (0..self.tabs.list.len()).map(|k| self.tab_dirty(k)).collect();
+        let mut k = 0;
+        self.tabs.list.retain(|t| {
+            k += 1;
+            !(t.root == Some(id) && t.in_background && !dirty[k - 1] && t.id != active)
+        });
+        self.tabs.active = self.tabs.index_of(active).unwrap_or(0);
         for t in &mut self.tabs.list {
             if t.root == Some(id) {
                 t.root = None;
+                t.in_background = false;
                 orphaned |= t.stash.is_none();
             }
         }
@@ -356,7 +396,15 @@ impl App {
 
     pub(super) fn cycle_tab(&mut self, step: isize) {
         let n = self.tabs.list.len() as isize;
-        self.activate((self.tabs.active as isize + step).rem_euclid(n) as usize);
+        // The tabs in the strip only.
+        let mut i = self.tabs.active as isize;
+        for _ in 0..n {
+            i = (i + step).rem_euclid(n);
+            if !self.tabs.list[i as usize].in_background {
+                break;
+            }
+        }
+        self.activate(i as usize);
     }
 
     /// Open the subfile referenced on a line of the current file, in the
@@ -391,8 +439,10 @@ impl App {
                 }
             },
         };
-        // Already open (on its own or from this part): use that tab.
+        // Already open (on its own or from this part): use that tab, shown
+        // in the strip now that it was opened on purpose.
         if let Some(i) = (0..self.tabs.list.len()).find(|&i| self.tab_path(i).is_some_and(|p| same_file(p, &path))) {
+            self.tabs.list[i].in_background = false;
             if self.tabs.list[i].id != tree {
                 let t = &mut self.tabs.list[i];
                 t.root = Some(tree);
@@ -547,15 +597,20 @@ impl App {
     pub(super) fn tab_strip(&mut self, ui: &mut egui::Ui) {
         let mut activate = None;
         let mut close = None;
+        let mut new = false;
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let closable = self.tabs.list.iter().filter(|t| !t.in_background).count() > 1;
+            // A subfile edited only in its part's text has no tab of its own:
+            // the part's tab shows as the open one.
+            let cur = self.tabs.current();
+            let shown_active = if cur.in_background { cur.root.and_then(|r| self.tabs.index_of(r)) } else { Some(self.tabs.active) };
             for i in 0..self.tabs.list.len() {
                 let t = &self.tabs.list[i];
-                let sub = t.root.is_some();
-                let mut label = self.tab_title(i);
-                if sub {
-                    label = format!("  {label}");
+                if t.in_background {
+                    continue;
                 }
+                let mut label = self.tab_title(i);
                 if t.locked {
                     label.push_str(" (library)");
                 }
@@ -563,18 +618,20 @@ impl App {
                     label.push_str(" *");
                 }
                 let tip = self.tab_path(i).map_or("Not saved yet".into(), |p| p.display().to_string());
-                let r = ui.add(egui::Button::selectable(i == self.tabs.active, label)).on_hover_text(tip);
-                if r.clicked() {
+                let (clicked, closed) = file_tab(ui, Some(i) == shown_active, t.root.is_some(), &label, closable, &tip);
+                if clicked {
                     activate = Some(i);
                 }
-                if r.middle_clicked() {
-                    close = Some(i);
-                }
-                if i == self.tabs.active && self.tabs.list.len() > 1 && ui.small_button("×").on_hover_text("Close (Ctrl+W)").clicked() {
+                if closed {
                     close = Some(i);
                 }
             }
+            let plus = egui::Button::new(egui::RichText::new("+").size(16.0)).frame(false).min_size(egui::vec2(24.0, 22.0));
+            new = ui.add(plus).on_hover_text("New part (Ctrl+N)").clicked();
         });
+        if new {
+            self.new_tab();
+        }
         if self.tabs.current().locked {
             ui.horizontal(|ui| {
                 ui.colored_label(ui.visuals().warn_fg_color, "A file from the LDraw library: changes would change your library.");
@@ -592,10 +649,29 @@ impl App {
         }
     }
 
-    /// The strip above the 3D view while a subfile is drawn inside its part.
-    pub(super) fn context_strip(&mut self, ui: &mut egui::Ui) {
+    /// The bar at the top of the 3D view while a subfile is drawn inside its
+    /// part: floating over the view, so the view does not move when it comes
+    /// and goes.
+    pub(super) fn context_strip(&mut self, ui: &egui::Ui, view: egui::Rect) {
         let Some(part) = self.context_title() else { return };
+        if self.mesh.active_instance.is_none() && !self.viewport.options.context {
+            return;
+        }
         let name = self.tab_title(self.tabs.active);
+        let fill = ui.visuals().panel_fill.gamma_multiply(0.9);
+        let stroke = egui::Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color.gamma_multiply(0.6));
+        egui::Area::new(egui::Id::unique("ldps-context-strip"))
+            .pivot(egui::Align2::CENTER_TOP)
+            .fixed_pos(view.center_top() + egui::vec2(0.0, 6.0))
+            .constrain_to(view)
+            .show(ui.ctx(), |ui| {
+                egui::Frame::new().fill(fill).stroke(stroke).corner_radius(6).inner_margin(egui::Margin::symmetric(8, 3)).show(ui, |ui| {
+                    self.context_strip_row(ui, &name, &part);
+                });
+            });
+    }
+
+    fn context_strip_row(&mut self, ui: &mut egui::Ui, name: &str, part: &str) {
         ui.horizontal(|ui| {
             if let Some(k) = self.mesh.active_instance {
                 ui.label(egui::RichText::new(format!("{name} in {part}")).strong());
@@ -617,4 +693,48 @@ impl App {
             }
         });
     }
+}
+
+/// One file tab: its name and, inside the same tab, a close cross shown on
+/// the open tab and the one under the mouse (room is kept for it on every
+/// tab, so tabs do not move). A subfile's tab has a bar at its left.
+/// Returns (clicked, close asked for: the cross or a middle-click).
+fn file_tab(ui: &mut egui::Ui, active: bool, sub: bool, label: &str, closable: bool, tip: &str) -> (bool, bool) {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let v = ui.visuals().clone();
+    let colour = if active { v.strong_text_color() } else { v.text_color() };
+    let galley = ui.painter().layout_no_wrap(label.to_string(), font, colour);
+    let (pad, cross) = (10.0, if closable { 16.0 } else { 0.0 });
+    let lead = if sub { 8.0 } else { 0.0 };
+    let size = egui::vec2(lead + pad + galley.size().x + if closable { 6.0 + cross } else { 0.0 } + pad, 24.0);
+    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+    let hovered = resp.hovered() || ui.rect_contains_pointer(rect);
+    let fill = if active {
+        v.selection.bg_fill
+    } else if hovered {
+        v.widgets.hovered.weak_bg_fill
+    } else {
+        v.widgets.inactive.weak_bg_fill
+    };
+    ui.painter().rect_filled(rect, 5.0, fill);
+    if sub {
+        let bar = egui::Rect::from_min_size(rect.left_top() + egui::vec2(5.0, 5.0), egui::vec2(2.0, rect.height() - 10.0));
+        ui.painter().rect_filled(bar, 1.0, colour.gamma_multiply(0.6));
+    }
+    ui.painter().galley(egui::pos2(rect.left() + lead + pad, rect.center().y - galley.size().y / 2.0), galley, colour);
+    let mut close = resp.middle_clicked();
+    if closable && (active || hovered) {
+        let c = egui::Rect::from_center_size(egui::pos2(rect.right() - pad - cross / 2.0, rect.center().y), egui::vec2(cross, cross));
+        let b = ui.interact(c, resp.id.with("close"), egui::Sense::click());
+        if b.hovered() {
+            ui.painter().rect_filled(c, 3.0, v.widgets.hovered.bg_fill);
+        }
+        let x = c.shrink(4.5);
+        let stroke = egui::Stroke::new(1.4, if b.hovered() { v.strong_text_color() } else { colour.gamma_multiply(0.7) });
+        ui.painter().line_segment([x.left_top(), x.right_bottom()], stroke);
+        ui.painter().line_segment([x.right_top(), x.left_bottom()], stroke);
+        close |= b.on_hover_text("Close (Ctrl+W)").clicked();
+    }
+    let clicked = resp.on_hover_text(tip).clicked() && !close;
+    (clicked, close)
 }

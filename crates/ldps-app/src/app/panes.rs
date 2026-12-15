@@ -55,10 +55,57 @@ pub struct PaneState {
     /// The editor's colour boxes and vertex highlights, and what they were made from.
     pub(super) marks: Marks,
     /// Laid-out editor lines, kept between frames.
-    line_galleys: crate::editor::LineGalleys,
+    pub(super) line_galleys: crate::editor::LineGalleys,
     marks_key: (u64, u64),
+    /// With subfiles unfolded: the editor row the text cursor is on, and
+    /// the segment of the text it is in.
+    pub(super) inline_cursor: (usize, Option<usize>),
+    /// The colour picker opened from a colour number in the text.
+    pub(super) colour_pop: Option<ColourPop>,
     pub prims: super::prims::PrimState,
     pub header: super::header::HeaderState,
+    /// Problems: every problem shown although something is selected (the
+    /// selection's own is the default); forgotten when nothing is selected.
+    pub(super) problems_all: bool,
+}
+
+/// The colour picker over the text, for the colour number of one row.
+pub(super) struct ColourPop {
+    pub row: usize,
+    /// The line's text when it opened: a pick only applies to that.
+    pub line: String,
+    pub at: egui::Pos2,
+    pub search: String,
+    pub opened: bool,
+}
+
+/// The second token of a line of the text (its colour number), as a char
+/// range, for lines of type 1 to 5.
+pub(super) fn colour_token(line: &str) -> Option<std::ops::Range<usize>> {
+    let chars: Vec<char> = line.chars().collect();
+    let mut k = 0;
+    let tok = |k: &mut usize| {
+        while *k < chars.len() && chars[*k].is_whitespace() {
+            *k += 1;
+        }
+        let s = *k;
+        while *k < chars.len() && !chars[*k].is_whitespace() {
+            *k += 1;
+        }
+        (s < *k).then_some(s..*k)
+    };
+    let ty = tok(&mut k)?;
+    if !matches!(chars[ty.start..ty.end].iter().collect::<String>().as_str(), "1" | "2" | "3" | "4" | "5") {
+        return None;
+    }
+    tok(&mut k)
+}
+
+/// The height of a row of the text box.
+/// The row at height `y` in the galley (rows may differ in height, so it is
+/// looked up, not worked out from the first row's height).
+pub(super) fn row_at_y(g: &egui::Galley, y: f32) -> usize {
+    g.rows.partition_point(|r| r.rect().bottom() <= y)
 }
 
 fn kind_of(root: &Path, path: &Path) -> LibKind {
@@ -123,7 +170,6 @@ impl App {
         };
         egui::Frame::NONE.inner_margin(egui::Margin::symmetric(6, 3)).show(ui, |ui| {
             self.view_header(ui);
-            self.context_strip(ui);
         });
         // Blender-style sidebar: tabs on the right edge, the panel beside them.
         egui::Panel::right("ldps-view-tabs")
@@ -131,7 +177,7 @@ impl App {
             .exact_size(24.0)
             .frame(egui::Frame::NONE.fill(ui.visuals().panel_fill))
             .show(ui, |ui| self.sidebar_tabs(ui));
-        let selected: Vec<usize> = self.sel.lines.iter().copied().collect();
+        let mut selected: Vec<usize> = self.sel.lines.iter().copied().collect();
         // Each select mode shows what it picks more clearly (as Blender does).
         {
             use super::tools::{ALL_TYPES, EditMode, T_CONDS, T_LINES};
@@ -148,9 +194,33 @@ impl App {
             o.force_all_conds = lines_mode && t & T_CONDS != 0;
             o.xray = self.settings.xray;
         }
-        let copies: Vec<u32> = self.copies.iter().map(|c| c.0).collect();
+        let mut copies: Vec<u32> = self.copies.iter().map(|c| c.0).collect();
+        // The cursor in an unfolded subfile: its lines in every copy.
+        self.viewport.copies_only = false;
+        if let Some((owners, lines)) = self.inline_highlight() {
+            self.viewport.copies_only = true;
+            copies = owners;
+            selected = lines;
+        }
+        // Comparing primitive finds: their lines lit, or the part as it would
+        // be after replacing them (only looked at: no editing in it).
+        let compare = self.compare_view();
+        if let Some((after, version, lines)) = &compare {
+            self.viewport.copies_only = false;
+            copies.clear();
+            selected = lines.clone();
+            if *after && let Some(mesh) = self.panes.prims.find.preview.as_ref().map(|p| &p.mesh) {
+                let view = self.viewport.ui(ui, &rs, mesh, *version, &selected, &copies);
+                let r = view.rect;
+                let text = "After: the primitives as they would be. Nothing is replaced until Replace in Primitives.";
+                ui.painter().text(r.left_top() + egui::vec2(10.0, 10.0), egui::Align2::LEFT_TOP, text, egui::FontId::proportional(13.0), ui.visuals().warn_fg_color);
+                return;
+            }
+        }
         let view = self.viewport.ui(ui, &rs, &self.mesh, self.version, &selected, &copies);
+        self.agent.view = Some((view.view_proj, view.rect));
         self.view_interaction(ui, &view);
+        self.context_strip(ui, view.rect);
         self.floating_sidebar(ui, view.rect);
         self.last_tool_box(ui, view.rect);
         self.last_select_box(ui, view.rect);
@@ -200,18 +270,26 @@ impl App {
     }
 
     pub(super) fn editor(&mut self, ui: &mut egui::Ui) {
-        if self.tabs.list.len() > 1 || self.tabs.current().locked {
-            self.tab_strip(ui);
-            ui.separator();
-        }
+        self.recovery_bar(ui);
+        // Always: the open files, and + for a new part.
+        self.tab_strip(ui);
+        self.text_bar(ui);
+        ui.separator();
         let id = egui::Id::unique("ldps-editor");
         let size = self.settings.editor_font_size.clamp(8.0, 32.0);
         let font = FontId::monospace(size);
         let dark = ui.visuals().dark_mode;
 
+        // Subfiles unfolded in the text: the editor shows them in place.
+        let view = self.inline_view();
+        if view.is_none() {
+            self.inline_focus = None;
+        }
+        let to_row = |v: &Option<super::inline::View>, l: usize| v.as_ref().map_or(l, |v| v.row_of_line(l));
         if let Some((a, b, focus)) = self.jump {
-            let (start, _) = line_char_range(&self.text, a);
-            let (_, end) = line_char_range(&self.text, b);
+            let shown = view.as_ref().map_or(self.text.as_str(), |v| v.text.as_str());
+            let (start, _) = line_char_range(shown, to_row(&view, a));
+            let (_, end) = line_char_range(shown, to_row(&view, b));
             let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
             state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(start), CCursor::new(end))));
             state.store(ui.ctx(), id);
@@ -219,21 +297,54 @@ impl App {
                 ui.ctx().memory_mut(|m| m.request_focus(id));
             }
         }
+        // Deselected in 3D: the text keeps only its caret.
+        if std::mem::take(&mut self.text_deselect)
+            && let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), id)
+            && let Some(r) = state.cursor.char_range()
+        {
+            state.cursor.set_char_range(Some(CCursorRange::one(r.primary)));
+            state.store(ui.ctx(), id);
+            // The caret's own line is not selected again.
+            self.last_cursor = Some((r.primary.index.0, r.primary.index.0));
+        }
+        // A find match, or a caret after inserting a line.
+        if let Some((a, b)) = self.text_select.take() {
+            let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+            state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(a), CCursor::new(b))));
+            state.store(ui.ctx(), id);
+            // The cursor moved: the next frame picks the lines up from it.
+            self.last_cursor = None;
+        }
+        let find_hit = self.find_hit_chars();
 
         let version = self.version;
         let sel_key = self.update_editor_marks(dark);
-        let marks = &self.panes.marks;
+        let changed_subs = self.changed_subfiles();
+        let self_dirty = self.dirty();
+        let inline_marks = view.as_ref().map(|v| self.inline_marks(v));
+        let marks = inline_marks.as_ref().unwrap_or(&self.panes.marks);
         let lines = &mut self.panes.line_galleys;
         let cache = &mut self.highlight_cache;
         let tint = self.settings.editor_group_colours;
         let font_for_layout = font.clone();
         let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, _wrap: f32| {
             let text = buf.as_str();
-            if let Some((v, d, s, k, g)) = cache.as_ref()
+            // The lines on screen, and a few screens around them, are laid out
+            // for real; the rest get stand-ins until they come near.
+            let row_h = ui.fonts_mut(|f| f.row_height(&font_for_layout)).max(1.0);
+            let top = ui.cursor().top();
+            let clip = ui.clip_rect();
+            let first = ((clip.top() - top) / row_h).floor().max(0.0) as usize;
+            let last = ((clip.bottom() - top) / row_h).ceil().max(0.0) as usize;
+            let screen = (last - first.min(last)).max(40);
+            let window = (first / screen, last / screen);
+            let real = (first / screen).saturating_sub(2) * screen..(last / screen + 3) * screen;
+            if let Some((v, d, s, k, w, g)) = cache.as_ref()
                 && *v == version
                 && *d == (dark, tint)
                 && *s == size
                 && *k == sel_key
+                && *w == window
                 && g.job.text == text
             {
                 return g.clone();
@@ -244,29 +355,71 @@ impl App {
                 (dark, tint, size.to_bits()).hash(&mut h);
                 h.finish()
             };
-            let galley = layout_lines(ui, lines, text, &font_for_layout, &Palette::new(dark).with_groups(tint), marks, style);
-            *cache = Some((version, (dark, tint), size, sel_key, galley.clone()));
+            let galley = layout_lines(ui, lines, text, &font_for_layout, &Palette::new(dark).with_groups(tint), marks, style, real);
+            *cache = Some((version, (dark, tint), size, sel_key, window, galley.clone()));
             galley
         };
 
         let numbers = self.settings.editor_line_numbers;
-        let line_count = self.text.split('\n').count().max(1);
+        let line_count = view.as_ref().map_or_else(|| self.text.split('\n').count(), |v| v.segs.iter().map(|s| s.first_line + s.rows).max().unwrap_or(1)).max(1);
         let digit = size * 0.62;
-        let gutter_w = if numbers { 12.0 + digit * (line_count.to_string().len() as f32) } else { 0.0 };
+        // A column for the fold arrows of subfile lines.
+        // The part hosting the subfile being edited (its lines are the other
+        // file in the view, and the block is this file).
+        let host = view.as_ref().and_then(|v| v.host);
+        let host_line = view.as_ref().and_then(|v| v.segs.iter().find(|s| s.block)).filter(|_| host.is_some()).map(|s| s.ref_line);
+        let cur_id = self.tabs.current().id;
+        let has_refs = host.is_some() || self.doc.lines.iter().any(|l| matches!(l.kind, ldps_core::model::Kind::Ref(_)));
+        let fold_w = if has_refs { (size * 0.9).max(10.0) } else { 0.0 };
+        // With subfiles to unfold, room for four digits from the start, so
+        // the text does not jump sideways when a long one opens.
+        let digits = line_count.to_string().len().max(if has_refs { 4 } else { 1 });
+        let gutter_w = fold_w + if numbers { 12.0 + digit * digits as f32 } else { 0.0 };
+        let mut buf = view.as_ref().map(|v| v.text.clone());
         let mut changed = false;
         let mut cursor = None;
-        let mut open_line = None;
+        // The mouse is down on the text (a click there, not keys, moved the cursor).
+        let mut pressed = false;
+        let mut fold_line = None;
+        let mut context_line = None;
+        let mut open_line: Option<(Option<u64>, usize)> = None;
+        let mut unlock_tab = None;
+        let mut colour_click: Option<(usize, String, egui::Pos2)> = None;
+        let folds = self.tabs.current().inline.clone();
+        let fold_names: Vec<(usize, String)> = view
+            .as_ref()
+            .map(|v| v.segs.iter().filter(|s| s.block).map(|s| (s.ref_line, s.name.clone())).collect())
+            .unwrap_or_default();
+        let focus_rows: Vec<usize> = match (&view, &self.inline_focus) {
+            (Some(v), Some((t, lines))) => v
+                .segs
+                .iter()
+                .find(|s| s.tab == Some(*t))
+                .map(|s| lines.iter().map(|l| s.first_row + l.saturating_sub(s.first_line)).collect())
+                .unwrap_or_default(),
+            _ => vec![],
+        };
         let locked = self.tabs.current().locked;
         let is_ref =
             |doc: &ldps_core::Document, i: usize| matches!(doc.lines.get(i).map(|l| &l.kind), Some(ldps_core::model::Kind::Ref(_)));
-        egui::ScrollArea::both().auto_shrink([false, false]).id_salt("editor-scroll").show(ui, |ui| {
+        // Scroll bars that always keep their room, so the text never shifts.
+        ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+        egui::ScrollArea::both()
+            .auto_shrink([false, false])
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+            .id_salt("editor-scroll")
+            .show(ui, |ui| {
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 let (gutter, _) = ui.allocate_exact_size(egui::vec2(gutter_w, 0.0), egui::Sense::hover());
                 // Line highlights go behind the text: keep a place for them
                 // now and fill it in once the text is laid out.
                 let behind = ui.painter().add(egui::Shape::Noop);
-                let out = egui::TextEdit::multiline(&mut self.text)
+                let target: &mut String = match buf.as_mut() {
+                    Some(b) => b,
+                    None => &mut self.text,
+                };
+                let out = egui::TextEdit::multiline(target)
                     .id(id)
                     .code_editor()
                     .frame(egui::Frame::NONE)
@@ -277,18 +430,58 @@ impl App {
                     .show(ui);
                 changed = out.response.changed();
                 cursor = out.cursor_range;
-                // Ctrl+click (Cmd+click) a subfile line opens the subfile.
+                pressed = out.response.contains_pointer() && ui.input(|i| i.pointer.any_down() || i.pointer.any_released());
+                // Where the text is, for an agent's clicks on a line.
+                self.agent.text = Some((out.galley.clone(), out.galley_pos, ui.clip_rect()));
+                let shown: &str = buf.as_deref().unwrap_or(&self.text);
+                // A click on a colour number (its coloured box) opens the
+                // colour picker for that line.
+                let (command, pointer) = ui.input(|i| (i.modifiers.command, i.pointer.latest_pos()));
+                if !command
+                    && let Some(pos) = pointer.filter(|p| out.response.rect.contains(*p) && ui.clip_rect().contains(*p))
+                {
+                    let rel = pos - out.galley_pos;
+                    let row = row_at_y(&out.galley, rel.y);
+                    let hit = out.galley.rows.get(row).and_then(|r| {
+                        let text: String = r.glyphs.iter().map(|g| g.chr).collect();
+                        let t = colour_token(&text)?;
+                        let (a, b) = (r.glyphs.get(t.start)?, r.glyphs.get(t.end - 1)?);
+                        let x = rel.x - r.pos.x;
+                        (x >= a.pos.x - 1.0 && x <= b.pos.x + b.advance_width + 1.0).then(|| (text, egui::pos2(out.galley_pos.x + r.pos.x + a.pos.x, out.galley_pos.y + r.pos.y + r.size.y)))
+                    });
+                    if let Some((text, at)) = hit
+                        && marks.swatches.get(row).copied().flatten().is_some()
+                    {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        if out.response.clicked() {
+                            colour_click = Some((row, text, at));
+                        }
+                    }
+                }
+                // The file a row shows (None: this tab's) and its line there.
+                let row_line = |r: usize| view.as_ref().map_or((None, r), |v| v.line_of_row(r));
+                // Ctrl+click (Cmd+click) a subfile line opens the subfile in its
+                // tab (also one inside an unfolded subfile).
                 // Read from the raw pointer, not the text box's own click, which a
                 // modifier key may turn into something else.
                 let (command, released, pointer) =
                     ui.input(|i| (i.modifiers.command, i.pointer.primary_released(), i.pointer.latest_pos()));
                 if command && let Some(pos) = pointer.filter(|p| out.response.rect.contains(*p) && ui.clip_rect().contains(*p)) {
                     let c = out.galley.cursor_from_pos(pos - out.galley_pos);
-                    let line = line_of_char(&self.text, c.index.0);
-                    if is_ref(&self.doc, line) {
+                    let (tab, line) = row_line(line_of_char(shown, c.index.0));
+                    let target = match tab {
+                        None => is_ref(&self.doc, line).then_some((None, line)),
+                        Some(t) => self
+                            .tabs
+                            .index_of(t)
+                            .and_then(|i| self.tabs.list[i].stash.as_ref())
+                            .is_some_and(|s| is_ref(&s.doc, line))
+                            .then_some((Some(t), line)),
+                    };
+                    if let Some(t) = target {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                         if released {
-                            open_line = Some(line);
+                            open_line = Some(t);
                         }
                     }
                 }
@@ -312,19 +505,44 @@ impl App {
                     shapes.push(egui::Shape::rect_filled(bar_rect, 0.0, bar));
                 };
                 let mut shapes = vec![];
+                // Unfolded subfiles: a tinted block with a bar down the gutter.
+                let block = if dark { Color32::from_rgb(90, 150, 255) } else { Color32::from_rgb(40, 100, 220) };
+                let rows_rect = |a: usize, n: usize| {
+                    let r0 = out.galley.rows.get(a)?.rect();
+                    let r1 = out.galley.rows.get(a + n - 1)?.rect();
+                    let r = egui::Rect::from_x_y_ranges(gutter.left()..=clip.right(), r0.top()..=r1.bottom())
+                        .translate(egui::vec2(0.0, out.galley_pos.y));
+                    (r.bottom() >= clip.top() && r.top() <= clip.bottom()).then_some(r)
+                };
+                for seg in view.iter().flat_map(|v| &v.segs).filter(|s| s.block) {
+                    if let Some(r) = rows_rect(seg.first_row, seg.rows) {
+                        shapes.push(egui::Shape::rect_filled(r, 0.0, block.gamma_multiply(if dark { 0.10 } else { 0.08 })));
+                        let bar = egui::Rect::from_x_y_ranges(gutter.left() + fold_w * 0.5 - 1.5..=gutter.left() + fold_w * 0.5 + 1.5, r.y_range());
+                        shapes.push(egui::Shape::rect_filled(bar, 1.0, block.gamma_multiply(0.8)));
+                        let stroke = egui::Stroke::new(1.0, block.gamma_multiply(0.5));
+                        shapes.push(egui::Shape::hline(r.x_range(), r.top(), stroke));
+                        shapes.push(egui::Shape::hline(r.x_range(), r.bottom(), stroke));
+                    }
+                }
                 // Lines selected in 3D or with the text cursor (more than just
                 // the cursor line): the accent colour behind them.
-                let many = self.sel.lines.len() > 1 || self.sel.lines.iter().any(|&l| l != self.cursor_line);
+                let cursor_row = match &view {
+                    Some(v) if self.inline_focus.is_some() => focus_rows.first().copied().unwrap_or(self.panes.inline_cursor.0).min(v.segs.last().map_or(0, |s| s.first_row + s.rows)),
+                    _ => to_row(&view, self.cursor_line),
+                };
+                let sel_rows: Vec<usize> =
+                    if self.inline_focus.is_some() { focus_rows.clone() } else { self.sel.lines.iter().map(|&l| to_row(&view, l)).collect() };
+                let many = sel_rows.len() > 1 || sel_rows.iter().any(|&l| l != cursor_row);
                 if many {
                     let fill = accent.gamma_multiply(if dark { 0.38 } else { 0.30 });
-                    for &l in &self.sel.lines {
+                    for &l in &sel_rows {
                         if let Some(r) = row_rect(l) {
                             band(r, fill, accent, &mut shapes);
                         }
                     }
                 }
                 if self.settings.editor_highlight_line
-                    && let Some(r) = row_rect(self.cursor_line)
+                    && let Some(r) = row_rect(cursor_row)
                 {
                     let fill = if dark { Color32::from_white_alpha(22) } else { Color32::from_black_alpha(20) };
                     let bar = if many { accent } else { accent.gamma_multiply(0.8) };
@@ -335,45 +553,188 @@ impl App {
                     shapes.push(egui::Shape::rect_stroke(full, 0.0, egui::Stroke::new(1.0, edge), egui::StrokeKind::Inside));
                 }
                 painter.set(behind, egui::Shape::Vec(shapes));
-                // Line numbers, one per galley row (no wrapping in a code editor).
-                if numbers {
-                    for (i, row) in out.galley.rows.iter().enumerate() {
-                        let r = row.rect().translate(out.galley_pos.to_vec2());
-                        if r.bottom() < clip.top() || r.top() > clip.bottom() {
-                            continue;
-                        }
-                        let color = match self.marks.get(&i) {
-                            Some(Severity::Error) => p.error,
-                            Some(Severity::Warning) => p.warning,
-                            _ if i == self.cursor_line => p.text,
-                            _ => Color32::GRAY,
+                // Line numbers, one per galley row (no wrapping in a code
+                // editor): a subfile's rows count its own lines. And beside
+                // each subfile line, an arrow that unfolds it.
+                let small = FontId::monospace((size - 2.0).max(7.0));
+                let first_row = row_at_y(&out.galley, clip.top() - out.galley_pos.y).min(out.galley.rows.len());
+                for (i, row) in out.galley.rows.iter().enumerate().skip(first_row) {
+                    let r = row.rect().translate(out.galley_pos.to_vec2());
+                    if r.top() > clip.bottom() {
+                        break;
+                    }
+                    if r.bottom() < clip.top() {
+                        continue;
+                    }
+                    let (tab, line) = row_line(i);
+                    if numbers {
+                        let in_block = view.as_ref().and_then(|v| v.seg_of_row(i)).is_some_and(|s| s.block);
+                        let color = if in_block {
+                            block.gamma_multiply(if i == cursor_row { 1.0 } else { 0.75 })
+                        } else if tab.is_some() {
+                            if i == cursor_row { p.text } else { Color32::GRAY }
+                        } else {
+                            match self.marks.get(&line) {
+                                Some(Severity::Error) => p.error,
+                                Some(Severity::Warning) => p.warning,
+                                _ if i == cursor_row => p.text,
+                                _ => Color32::GRAY,
+                            }
                         };
-                        painter.text(
-                            egui::pos2(gutter.right() - 4.0, r.center().y),
-                            egui::Align2::RIGHT_CENTER,
-                            (i + 1).to_string(),
-                            FontId::monospace((size - 2.0).max(7.0)),
-                            color,
-                        );
+                        painter.text(egui::pos2(gutter.right() - 4.0, r.center().y), egui::Align2::RIGHT_CENTER, (line + 1).to_string(), small.clone(), color);
+                    }
+                    let arrow = match host {
+                        None => tab.is_none() && is_ref(&self.doc, line),
+                        Some(h) => tab == Some(h) && host_line == Some(line),
+                    };
+                    if arrow && fold_w > 0.0 {
+                        let open = host.is_some() || folds.iter().any(|f| f.line == line);
+                        let c = egui::pos2(gutter.left() + fold_w * 0.5, r.center().y);
+                        let hit = egui::Rect::from_center_size(c, egui::vec2(fold_w, r.height()));
+                        let resp = ui.interact(hit, id.with(("fold", line)), egui::Sense::click());
+                        let k = (size * 0.28).max(3.0);
+                        let col = if resp.hovered() { p.text } else if open { block } else { Color32::GRAY };
+                        let pts = if open {
+                            vec![c + egui::vec2(-k, -k * 0.6), c + egui::vec2(k, -k * 0.6), c + egui::vec2(0.0, k * 0.7)]
+                        } else {
+                            vec![c + egui::vec2(-k * 0.6, -k), c + egui::vec2(k * 0.7, 0.0), c + egui::vec2(-k * 0.6, k)]
+                        };
+                        painter.add(egui::Shape::convex_polygon(pts, col, egui::Stroke::NONE));
+                        // Changed and not saved: a dot by the arrow.
+                        let name = match (host, &self.doc.lines.get(line).map(|l| &l.kind)) {
+                            (Some(_), _) => fold_names.first().map(|(_, n)| n.clone()).unwrap_or_default(),
+                            (None, Some(ldps_core::model::Kind::Ref(x))) => ldps_core::model::normalize_name(&x.file),
+                            _ => String::new(),
+                        };
+                        let changed = if host.is_some() { self_dirty } else { changed_subs.contains(&name) };
+                        if changed {
+                            painter.circle_filled(c + egui::vec2(k * 1.1, -k * 0.9), (k * 0.45).max(2.0), ui.visuals().warn_fg_color);
+                        }
+                        if resp.clicked() {
+                            fold_line = Some(line);
+                        }
+                        resp.on_hover_text(match (open, changed) {
+                            (true, false) => "Fold the subfile away",
+                            (true, true) => "Fold the subfile away (it has changes not saved yet)",
+                            (false, false) => "Unfold the subfile here to edit it (Ctrl+click the line opens it in its tab)",
+                            (false, true) => "Unfold the subfile here: it has changes not saved yet (Ctrl+click the line opens it in its tab)",
+                        });
+                        // After the line: what is unfolded, or that another
+                        // line shows this file.
+                        let at = egui::pos2(r.right() + 3.0 * digit, r.center().y);
+                        if open {
+                            let seg = view.as_ref().and_then(|v| v.segs.iter().find(|s| s.block && s.ref_line == line));
+                            let locked = seg.is_some_and(|s| s.locked);
+                            let note = if locked {
+                                format!("{name}: library file, read-only")
+                            } else if changed {
+                                format!("{name}: changed, not saved (Ctrl+S saves it with the part)")
+                            } else {
+                                format!("{name}: edits here go to this file")
+                            };
+                            let tone = if changed { ui.visuals().warn_fg_color } else { block };
+                            let rect = painter.text(at, egui::Align2::LEFT_CENTER, note, small.clone(), tone);
+                            let mut x = rect.right() + 2.0 * digit;
+                            let mut link = |label: &str, tip: &str, key: &str| {
+                                let r2 = painter.text(egui::pos2(x, r.center().y), egui::Align2::LEFT_CENTER, label, small.clone(), p.text);
+                                let resp = ui.interact(r2.expand(2.0), id.with((key, line)), egui::Sense::click());
+                                if resp.hovered() {
+                                    painter.hline(r2.x_range(), r2.bottom(), egui::Stroke::new(1.0, p.text));
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                }
+                                x = r2.right() + 2.0 * digit;
+                                resp.on_hover_text(tip).clicked()
+                            };
+                            if locked && link("[Edit anyway]", "Unlock this library file for editing", "unlock") {
+                                unlock_tab = seg.map(|s| s.tab.unwrap_or(cur_id));
+                            }
+                            if link("[In context]", "Open it in its own tab, drawn in the part with the rest faded (Alt+Enter)", "context") {
+                                context_line = Some(line);
+                            }
+                        } else if let Some((at_line, _)) = fold_names.iter().find(|(_, n)| *n == name) {
+                            painter.text(at, egui::Align2::LEFT_CENTER, format!("same file as unfolded at line {}", at_line + 1), small.clone(), Color32::GRAY);
+                        }
                     }
                 }
+                // A library file's rows, greyed.
+                for seg in view.iter().flat_map(|v| &v.segs).filter(|s| s.block && s.locked) {
+                    if let Some(r) = rows_rect(seg.first_row, seg.rows) {
+                        painter.rect_filled(r, 0.0, ui.visuals().panel_fill.gamma_multiply(0.45));
+                    }
+                }
+                // The find match, outlined (the editor may not have the keyboard).
+                if let Some((a, b)) = find_hit {
+                    let (ra, rb) = (out.galley.pos_from_cursor(CCursor::new(a)), out.galley.pos_from_cursor(CCursor::new(b)));
+                    let r = egui::Rect::from_min_max(ra.left_top(), egui::pos2(rb.right().max(ra.left() + 2.0), ra.bottom())).translate(out.galley_pos.to_vec2());
+                    let c = ui.visuals().warn_fg_color;
+                    ui.painter().rect(r.expand(1.0), 2.0, c.gamma_multiply(0.25), egui::Stroke::new(1.5, c), egui::StrokeKind::Outside);
+                }
                 if let Some((a, _, _)) = self.jump.take()
-                    && let Some(row) = out.galley.rows.get(a)
+                    && let Some(row) = out.galley.rows.get(to_row(&view, a))
                 {
                     let r = row.rect().translate(out.galley_pos.to_vec2());
                     ui.scroll_to_rect(r, Some(egui::Align::Center));
                 }
+                // A row of the shown text (one inside an unfolded subfile).
+                if let Some(row) = self.scroll_row.take().and_then(|r| out.galley.rows.get(r)) {
+                    ui.scroll_to_rect(row.rect().translate(out.galley_pos.to_vec2()), Some(egui::Align::Center));
+                }
             });
         });
 
-        if let Some(l) = open_line {
+        if let Some((row, line, at)) = colour_click {
+            self.panes.colour_pop = Some(ColourPop { row, line, at, search: String::new(), opened: false });
+        }
+        if let Some((row, code)) = self.colour_popover(ui.ctx(), buf.as_deref()) {
+            self.set_row_colour(view.as_ref(), buf.as_deref(), row, code);
+            return;
+        }
+        if let Some(t) = unlock_tab
+            && let Some(i) = self.tabs.index_of(t)
+        {
+            self.tabs.list[i].locked = false;
+            self.highlight_cache = None;
+        }
+        if let Some(l) = context_line {
+            if host.is_some() {
+                // Already the file edited: show its own text, in its tab.
+                self.inline_host = None;
+                self.tabs.current_mut().in_background = false;
+            } else {
+                self.open_subfile(l);
+            }
+            return;
+        }
+        if let Some((tab, l)) = open_line {
+            // A line of an unfolded subfile: open what it refers to from there.
+            if let Some(i) = tab.and_then(|t| self.tabs.index_of(t)) {
+                self.activate(i);
+            }
             self.open_subfile(l);
             return;
         }
+        if let Some(l) = fold_line {
+            if host.is_some() {
+                self.fold_hosted();
+            } else {
+                self.toggle_fold(l);
+            }
+            return;
+        }
         if changed {
-            self.history.record(&self.last_text, "Typing");
-            self.rebuild();
-            self.last_text = self.text.clone();
+            match (&view, &buf) {
+                (Some(v), Some(new)) => {
+                    if let super::inline::Applied::Refused(why) = self.apply_inline_edit(v, new, self.panes.inline_cursor.1) {
+                        self.set_status(format!("Not changed: {why}"));
+                        self.highlight_cache = None;
+                    }
+                }
+                _ => {
+                    self.history.record(&self.last_text, "Typing");
+                    self.rebuild();
+                    self.last_text = self.text.clone();
+                }
+            }
         }
         // The text cursor selects lines, but only when it moves, so a
         // selection made in 3D is not overwritten.
@@ -381,10 +742,66 @@ impl App {
             let key = (range.primary.index.0, range.secondary.index.0);
             if self.last_cursor != Some(key) {
                 self.last_cursor = Some(key);
-                let a = line_of_char(&self.text, key.0);
-                let b = line_of_char(&self.text, key.1);
-                self.cursor_line = a;
-                self.sel.lines = (a.min(b)..=a.max(b)).collect();
+                let shown: &str = buf.as_deref().unwrap_or(&self.text);
+                let a = line_of_char(shown, key.0);
+                let b = line_of_char(shown, key.1);
+                match &view {
+                    None => {
+                        self.cursor_line = a;
+                        self.sel.lines = (a.min(b)..=a.max(b)).collect();
+                    }
+                    Some(v) => {
+                        self.panes.inline_cursor = (a, v.segs.iter().position(|s| a >= s.first_row && a < s.first_row + s.rows));
+                        let rows = a.min(b)..=a.max(b);
+                        match v.line_of_row(a) {
+                            // Editing a subfile in place, a click on a line of
+                            // the part: back to the part (as a click on its
+                            // geometry in 3D), the line selected there. The
+                            // text stays as it is: the part with the subfile
+                            // unfolded.
+                            (Some(t), l) if v.host == Some(t) && pressed => {
+                                let lines: std::collections::BTreeSet<usize> = rows
+                                    .filter_map(|r| match v.line_of_row(r) {
+                                        (Some(u), l) if u == t => Some(l),
+                                        _ => None,
+                                    })
+                                    .collect();
+                                if let Some(i) = self.tabs.index_of(t) {
+                                    let camera = self.viewport.camera;
+                                    self.activate(i);
+                                    self.viewport.keep_camera(camera);
+                                    self.cursor_line = l;
+                                    self.sel = super::Selection { lines, ..Default::default() };
+                                    self.inline_focus = None;
+                                    self.panes.inline_cursor = (a, None);
+                                    // The same text: the cursor stays where it was clicked.
+                                    self.text_select = Some((key.1, key.0));
+                                    self.set_status(format!("Editing {}", self.tab_title(i)));
+                                }
+                            }
+                            (None, l) => {
+                                self.cursor_line = l;
+                                self.inline_focus = None;
+                                self.sel.lines = rows.filter_map(|r| match v.line_of_row(r) {
+                                    (None, l) => Some(l),
+                                    _ => None,
+                                })
+                                .collect();
+                            }
+                            (Some(t), _) => {
+                                self.cursor_line = v.seg_of_row(a).map_or(self.cursor_line, |s| s.ref_line);
+                                let lines = rows
+                                    .filter_map(|r| match v.line_of_row(r) {
+                                        (Some(u), l) if u == t => Some(l),
+                                        _ => None,
+                                    })
+                                    .collect();
+                                self.inline_focus = Some((t, lines));
+                                self.sel.lines.clear();
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -392,7 +809,6 @@ impl App {
     /// Bring the editor's marks up to date; returns a key that changes
     /// whenever the selection highlights do.
     fn update_editor_marks(&mut self, dark: bool) -> u64 {
-        use ldps_core::model::{Colour, Kind};
         use std::hash::{Hash, Hasher};
         // Every vertex a move would touch: the selected ones, and with "move
         // adjacent data" those of the selected lines, wherever they are used.
@@ -420,6 +836,7 @@ impl App {
         self.panes.marks_key = key;
         let m = &mut self.panes.marks;
         m.issues = self.marks.clone();
+        m.hidden = self.hidden_idx.clone();
         m.vert_bg = if dark { Color32::from_rgba_unmultiplied(255, 190, 40, 70) } else { Color32::from_rgba_unmultiplied(255, 170, 0, 90) };
         m.verts.clear();
         for (i, l) in self.doc.lines.iter().enumerate() {
@@ -435,38 +852,67 @@ impl App {
             }
         }
         if rebuilt_text {
-            // 16 and 24 show the colours LDConfig.ldr gives them (Main_Colour
-            // #FFFF80, Edge_Colour #7F7F7F), as other LDraw editors do, not
-            // the main colour the 3D view uses.
-            let own = |code: u32, fallback: [u8; 3]| self.colours.get(code).map_or(fallback, |d| [d.value[0], d.value[1], d.value[2]]);
-            let (c16, c24) = (own(16, [0xFF, 0xFF, 0x80]), own(24, [0x7F, 0x7F, 0x7F]));
-            m.swatches = self
-                .doc
-                .lines
-                .iter()
-                .map(|l| {
-                    if !matches!(l.kind, Kind::Ref(_) | Kind::Line(_) | Kind::Tri(_) | Kind::Quad(_) | Kind::Cond(_)) {
-                        return None;
-                    }
-                    let c = match l.colour? {
-                        Colour::Code(16) => c16,
-                        Colour::Code(24) => c24,
-                        c => {
-                            let v = self.colours.face_rgba(c);
-                            [v[0], v[1], v[2]]
-                        }
-                    };
-                    Some(Color32::from_rgb(c[0], c[1], c[2]))
-                })
-                .collect();
+            m.swatches = Self::swatches(&self.colours, &self.doc);
         }
         key.1
     }
 
+    /// Per line, the colour its colour number stands for.
+    pub(super) fn swatches(colours: &ldps_core::colours::Colours, doc: &ldps_core::Document) -> Vec<Option<Color32>> {
+        use ldps_core::model::{Colour, Kind};
+        // 16 and 24 show the colours LDConfig.ldr gives them (Main_Colour
+        // #FFFF80, Edge_Colour #7F7F7F), as other LDraw editors do, not
+        // the main colour the 3D view uses.
+        let own = |code: u32, fallback: [u8; 3]| colours.get(code).map_or(fallback, |d| [d.value[0], d.value[1], d.value[2]]);
+        let (c16, c24) = (own(16, [0xFF, 0xFF, 0x80]), own(24, [0x7F, 0x7F, 0x7F]));
+        doc.lines
+            .iter()
+            .map(|l| {
+                if !matches!(l.kind, Kind::Ref(_) | Kind::Line(_) | Kind::Tri(_) | Kind::Quad(_) | Kind::Cond(_)) {
+                    return None;
+                }
+                let c = match l.colour? {
+                    Colour::Code(16) => c16,
+                    Colour::Code(24) => c24,
+                    c => {
+                        let v = colours.face_rgba(c);
+                        [v[0], v[1], v[2]]
+                    }
+                };
+                Some(Color32::from_rgb(c[0], c[1], c[2]))
+            })
+            .collect()
+    }
+
+    /// The problems to list, and the selection filter: whether something is
+    /// selected, whether only its problems show, and how many it has.
+    pub(super) fn problem_rows(&mut self) -> (Vec<usize>, bool, bool, usize) {
+        let show_info = self.settings.show_info_issues;
+        // With something selected, its own problems by default: the lines
+        // selected and the lines using a selected vertex.
+        let has_sel = !self.sel.lines.is_empty() || !self.sel.verts.is_empty();
+        if !has_sel {
+            self.panes.problems_all = false;
+        }
+        let only_sel = has_sel && !self.panes.problems_all;
+        let in_sel = |line: Option<usize>| {
+            line.is_some_and(|l| {
+                self.sel.lines.contains(&l)
+                    || (!self.sel.verts.is_empty()
+                        && self.doc.lines.get(l).is_some_and(|x| x.kind.vertices().iter().any(|v| self.sel.verts.contains(v))))
+            })
+        };
+        let of_sel = if has_sel { (0..self.issues.len()).filter(|&i| in_sel(self.issues[i].line)).count() } else { 0 };
+        let shown: Vec<usize> = (0..self.issues.len())
+            .filter(|&i| show_info || self.issues[i].severity > Severity::Info)
+            .filter(|&i| !only_sel || in_sel(self.issues[i].line))
+            .collect();
+        (shown, has_sel, only_sel, of_sel)
+    }
+
     fn problems(&mut self, ui: &mut egui::Ui) {
         let p = Palette::new(ui.visuals().dark_mode);
-        let show_info = self.settings.show_info_issues;
-        let shown: Vec<usize> = (0..self.issues.len()).filter(|&i| show_info || self.issues[i].severity > Severity::Info).collect();
+        let (shown, has_sel, only_sel, of_sel) = self.problem_rows();
         let errors = self.issues.iter().filter(|i| i.severity == Severity::Error).count();
         let warnings = self.issues.iter().filter(|i| i.severity == Severity::Warning).count();
         let infos = self.issues.len() - errors - warnings;
@@ -476,6 +922,12 @@ impl App {
             ui.label(RichText::new(format!("{warnings} warnings")).color(if warnings > 0 { p.warning } else { Color32::GRAY }));
             if ui.checkbox(&mut self.settings.show_info_issues, format!("{infos} info")).changed() {
                 let _ = self.settings.save();
+            }
+            ui.separator();
+            let mut only = only_sel;
+            let tip = if has_sel { "Only the problems on the selected lines and vertices" } else { "Select lines or vertices to see only their problems" };
+            if ui.add_enabled(has_sel, egui::Checkbox::new(&mut only, format!("Selected ({of_sel})"))).on_hover_text(tip).changed() {
+                self.panes.problems_all = !only;
             }
             if !self.mesh.missing.is_empty() {
                 ui.label(RichText::new(format!("Missing: {}", self.mesh.missing.join(", "))).color(p.error));
@@ -498,7 +950,7 @@ impl App {
         });
         ui.separator();
         if shown.is_empty() {
-            ui.label(RichText::new("No problems found.").weak());
+            ui.label(RichText::new(if only_sel { "No problems in the selection." } else { "No problems found." }).weak());
         }
         egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, 18.0, shown.len(), |ui, rows| {
             for k in rows {
@@ -533,35 +985,90 @@ impl App {
     }
 
     fn history_pane(&mut self, ui: &mut egui::Ui) {
-        // Oldest at the top, the current state in the middle, redo steps below.
-        let undo: Vec<String> = self.history.undo_labels().map(str::to_string).collect();
-        let redo: Vec<String> = self.history.redo_labels().map(str::to_string).collect();
-        let mut go: Option<isize> = None;
         egui::ScrollArea::vertical().auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
-            if ui.selectable_label(false, RichText::new("Opened").weak()).clicked() && !undo.is_empty() {
-                go = Some(-(undo.len() as isize));
-            }
-            for (i, label) in undo.iter().enumerate() {
-                let back = undo.len() - 1 - i;
-                let current = back == 0;
-                let r = ui.selectable_label(current, label.as_str());
-                if r.clicked() && !current {
-                    go = Some(-(back as isize));
-                }
-            }
-            for (i, label) in redo.iter().enumerate() {
-                if ui.selectable_label(false, RichText::new(label.as_str()).weak().italics()).clicked() {
-                    go = Some(i as isize + 1);
-                }
-            }
-            if undo.is_empty() && redo.is_empty() {
-                ui.label(RichText::new("Nothing changed yet.").weak());
+            if let Some(n) = self.history_list(ui) {
+                self.history_go(n);
             }
         });
-        if let Some(n) = go {
-            for _ in 0..n.unsigned_abs() {
-                if n < 0 { self.undo() } else { self.redo() }
+    }
+
+    /// Every step of this file's history, oldest at the top, the current
+    /// state highlighted, the steps that can be redone below it in italics.
+    /// Returns how far to go: negative back, positive forward.
+    pub(super) fn history_list(&self, ui: &mut egui::Ui) -> Option<isize> {
+        let ago = |t: std::time::Instant| {
+            let s = t.elapsed().as_secs();
+            match s {
+                0..=59 => "just now".to_string(),
+                60..=3599 => format!("{} min ago", s / 60),
+                _ => format!("{} h ago", s / 3600),
             }
+        };
+        let undo: Vec<(String, std::time::Instant)> = self.history.undo_steps().map(|(l, t)| (l.to_string(), t)).collect();
+        let redo: Vec<(String, std::time::Instant)> = self.history.redo_steps().map(|(l, t)| (l.to_string(), t)).collect();
+        let mut go: Option<isize> = None;
+        let total = undo.len() + redo.len();
+        let num_w = 12.0 + 8.0 * total.to_string().len() as f32;
+        // One full-width row: its number, what changed, and when; striped,
+        // the current state highlighted with a bar, steps to redo faint.
+        let row = |ui: &mut egui::Ui, k: usize, current: bool, redo: bool, label: &str, when: String| -> bool {
+            let h = 24.0;
+            let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width().max(240.0), h), egui::Sense::click());
+            let v = ui.visuals();
+            let p = ui.painter();
+            if current {
+                p.rect_filled(rect, 3.0, v.selection.bg_fill.gamma_multiply(0.55));
+                p.rect_filled(egui::Rect::from_min_size(rect.min, egui::vec2(3.0, h)), 1.0, v.selection.stroke.color);
+            } else if resp.hovered() {
+                p.rect_filled(rect, 3.0, v.widgets.hovered.weak_bg_fill);
+            } else if k % 2 == 1 {
+                p.rect_filled(rect, 0.0, v.faint_bg_color);
+            }
+            let y = rect.center().y;
+            let weak = v.weak_text_color();
+            let text = if current { v.strong_text_color() } else if redo { weak } else { v.text_color() };
+            p.text(egui::pos2(rect.left() + num_w - 4.0, y), egui::Align2::RIGHT_CENTER, k.to_string(), FontId::monospace(12.0), weak);
+            // Italics for the steps that can be redone.
+            let mut job = egui::text::LayoutJob::default();
+            job.append(label, 0.0, egui::TextFormat { font_id: FontId::proportional(14.0), color: text, italics: redo, ..Default::default() });
+            let g = ui.fonts_mut(|f| f.layout_job(job));
+            p.galley(egui::pos2(rect.left() + num_w + 8.0, y - g.size().y / 2.0), g, text);
+            p.text(egui::pos2(rect.right() - 8.0, y), egui::Align2::RIGHT_CENTER, when, FontId::proportional(12.0), weak);
+            let r = resp.on_hover_text(if current {
+                "This is where you are"
+            } else if redo {
+                "Redo up to here"
+            } else {
+                "Go back to here"
+            });
+            r.clicked() && !current
+        };
+        ui.spacing_mut().item_spacing.y = 0.0;
+        if row(ui, 0, undo.is_empty(), false, "Opened", String::new()) {
+            go = Some(-(undo.len() as isize));
+        }
+        for (i, (label, when)) in undo.iter().enumerate() {
+            let back = undo.len() - 1 - i;
+            if row(ui, i + 1, back == 0, false, label, ago(*when)) {
+                go = Some(-(back as isize));
+            }
+        }
+        for (i, (label, when)) in redo.iter().enumerate() {
+            if row(ui, undo.len() + i + 1, false, true, label, ago(*when)) {
+                go = Some(i as isize + 1);
+            }
+        }
+        if undo.is_empty() && redo.is_empty() {
+            ui.add_space(6.0);
+            ui.label(RichText::new("Nothing changed yet.").weak());
+        }
+        go
+    }
+
+    /// Go back (negative) or forward through the history.
+    pub(super) fn history_go(&mut self, n: isize) {
+        for _ in 0..n.unsigned_abs() {
+            if n < 0 { self.undo() } else { self.redo() }
         }
     }
 
@@ -668,6 +1175,34 @@ impl App {
         ui.add(egui::TextEdit::singleline(&mut self.panes.colour_search).hint_text("Search colours").desired_width(f32::INFINITY));
         ui.add_space(4.0);
         let search = self.panes.colour_search.to_lowercase();
+        let pick = self.colour_grid(ui, &search);
+        match pick {
+            Some((code, true)) => {
+                self.settings.main_colour = code;
+                let _ = self.settings.save();
+                self.main_colour = code;
+                self.rebuild();
+                self.set_status(format!("3D main colour: {code} {}", self.colours.name(code).unwrap_or("")));
+            }
+            Some((code, false)) if self.target_lines().is_empty() => {
+                // Nothing selected: the colour for new faces.
+                self.tools.new_colour = code;
+                self.set_status(format!("New faces: colour {code} {}", self.colours.name(code).unwrap_or("")));
+            }
+            Some((code, false)) => self.recolour_selection(code),
+            None => {}
+        }
+    }
+
+    /// Whether a colour matches a search: by name (any order of words) or code.
+    fn colour_matches(code: u32, name: &str, search: &str) -> bool {
+        let name = name.to_lowercase().replace('_', " ");
+        search.is_empty() || code.to_string() == search.trim() || search.split_whitespace().all(|w| name.contains(w))
+    }
+
+    /// 16, 24 and every colour of the table as boxes; a click (false) or
+    /// right-click (true) on one.
+    fn colour_grid(&self, ui: &mut egui::Ui, search: &str) -> Option<(u32, bool)> {
         let mut pick: Option<(u32, bool)> = None;
         let special = [16u32, 24];
         ui.horizontal(|ui| {
@@ -681,7 +1216,7 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(3.0, 3.0);
             for (code, def) in self.colours.sorted() {
-                if !search.is_empty() && !def.name.to_lowercase().contains(&search) && code.to_string() != search {
+                if !Self::colour_matches(code, &def.name, search) {
                     continue;
                 }
                 let c = Color32::from_rgba_unmultiplied(def.value[0], def.value[1], def.value[2], 255);
@@ -712,21 +1247,162 @@ impl App {
                 }
             }
         });
-        match pick {
-            Some((code, true)) => {
-                self.settings.main_colour = code;
-                let _ = self.settings.save();
-                self.main_colour = code;
-                self.rebuild();
-                self.set_status(format!("3D main colour: {code} {}", self.colours.name(code).unwrap_or("")));
-            }
-            Some((code, false)) if self.target_lines().is_empty() => {
-                // Nothing selected: the colour for new faces.
-                self.tools.new_colour = code;
-                self.set_status(format!("New faces: colour {code} {}", self.colours.name(code).unwrap_or("")));
-            }
-            Some((code, false)) => self.recolour_selection(code),
-            None => {}
+        pick
+    }
+
+    /// The colour picker opened from the text: a search box and the colours
+    /// as a list with their names. Returns the row and the colour picked.
+    fn colour_popover(&mut self, ctx: &egui::Context, shown: Option<&str>) -> Option<(usize, u32)> {
+        let pop = self.panes.colour_pop.as_mut()?;
+        let shown = shown.unwrap_or(&self.text);
+        // The line changed under it (an edit, an undo): close.
+        if shown.split('\n').nth(pop.row).map(|l| l.trim_end_matches('\r')) != Some(pop.line.as_str()) {
+            self.panes.colour_pop = None;
+            return None;
         }
+        let current = colour_token(&pop.line).map(|r| pop.line.chars().skip(r.start).take(r.len()).collect::<String>()).unwrap_or_default();
+        let mut pick = None;
+        let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let first = !pop.opened;
+        pop.opened = true;
+        let colours = &self.colours;
+        let area = egui::Area::new(egui::Id::unique("ldps-colour-pop")).order(egui::Order::Foreground).fixed_pos(pop.at + egui::vec2(0.0, 2.0)).show(ctx, |ui| {
+            egui::Frame::popup(ui.style()).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+                ui.set_width(280.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("Colour of line {}", pop.row + 1)).strong());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(RichText::new(format!("now {current}")).weak());
+                    });
+                });
+                ui.add_space(4.0);
+                let r = ui.add(egui::TextEdit::singleline(&mut pop.search).hint_text("Search by name or number").desired_width(f32::INFINITY));
+                if first {
+                    r.request_focus();
+                }
+                let search = pop.search.to_lowercase();
+                let mut list: Vec<(u32, String, Color32)> = vec![];
+                for (code, name) in [(16u32, "Main colour"), (24, "Edge colour")] {
+                    if Self::colour_matches(code, name, &search) {
+                        list.push((code, name.into(), Color32::TRANSPARENT));
+                    }
+                }
+                for (code, def) in colours.sorted() {
+                    if code != 16 && code != 24 && Self::colour_matches(code, &def.name, &search) {
+                        list.push((code, def.name.replace('_', " "), Color32::from_rgb(def.value[0], def.value[1], def.value[2])));
+                    }
+                }
+                // Enter takes the first.
+                if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    pick = list.first().map(|x| x.0);
+                }
+                ui.add_space(4.0);
+                egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                    if list.is_empty() {
+                        ui.label(RichText::new("No colour of that name").weak());
+                    }
+                    for (code, name, c) in list {
+                        let h = 22.0;
+                        let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), h), egui::Sense::click());
+                        if resp.hovered() || code.to_string() == current {
+                            ui.painter().rect_filled(rect, 4.0, ui.visuals().widgets.hovered.weak_bg_fill);
+                        }
+                        let sw = egui::Rect::from_min_size(rect.min + egui::vec2(4.0, 3.0), egui::vec2(h - 6.0, h - 6.0));
+                        if c == Color32::TRANSPARENT {
+                            ui.painter().rect_stroke(sw, 3.0, egui::Stroke::new(1.0, ui.visuals().text_color()), egui::StrokeKind::Inside);
+                        } else {
+                            ui.painter().rect_filled(sw, 3.0, c);
+                        }
+                        ui.painter().text(egui::pos2(sw.right() + 8.0, rect.center().y), egui::Align2::LEFT_CENTER, format!("{code:>4}  {name}"), egui::FontId::monospace(12.0), ui.visuals().text_color());
+                        if resp.clicked() {
+                            pick = Some(code);
+                        }
+                    }
+                });
+            });
+        });
+        // A click anywhere else closes it (not the click that opened it).
+        if !first && ctx.input(|i| i.pointer.any_pressed()) && ctx.pointer_interact_pos().is_some_and(|p| !area.response.rect.contains(p)) {
+            close = true;
+        }
+        let row = pop.row;
+        if close || pick.is_some() {
+            self.panes.colour_pop = None;
+        }
+        pick.map(|c| (row, c))
+    }
+
+    /// Give a row of the text another colour number.
+    pub(super) fn set_row_colour(&mut self, view: Option<&super::inline::View>, shown: Option<&str>, row: usize, code: u32) {
+        let shown = shown.unwrap_or(&self.text).to_string();
+        let mut lines: Vec<String> = shown.split('\n').map(String::from).collect();
+        let Some(line) = lines.get_mut(row) else { return };
+        let Some(t) = colour_token(line) else { return };
+        let start: usize = line.chars().take(t.start).map(char::len_utf8).sum();
+        let end: usize = line.chars().take(t.end).map(char::len_utf8).sum();
+        line.replace_range(start..end, &code.to_string());
+        let new = lines.join("\n");
+        let name = self.colours.name(code).map(|n| n.replace('_', " ")).unwrap_or_else(|| ["Main colour", "Edge colour"][(code == 24) as usize].into());
+        match view {
+            Some(v) => {
+                if let super::inline::Applied::Refused(why) = self.apply_inline_edit(v, &new, None) {
+                    self.set_status(format!("Not changed: {why}"));
+                    return;
+                }
+            }
+            None => {
+                self.text = new;
+                self.history.record(&self.last_text, "Colour");
+                self.rebuild();
+                self.last_text = self.text.clone();
+            }
+        }
+        self.highlight_cache = None;
+        self.set_status(format!("Line {}: colour {code} {name}", row + 1));
+    }
+}
+
+#[cfg(test)]
+mod colour_pop_tests {
+    use super::*;
+    use crate::actions::Keymap;
+    use crate::dock::Dock;
+    use crate::settings::Settings;
+
+    #[test]
+    fn the_colour_number_is_found_on_lines_of_type_1_to_5_only() {
+        assert_eq!(colour_token("3 16 0 0 0 1 0 0 0 1 0"), Some(2..4));
+        assert_eq!(colour_token("  2   4 0 0 0 1 1 1"), Some(6..7));
+        assert_eq!(colour_token("0 // 16 x"), None);
+        assert_eq!(colour_token("4"), None);
+    }
+
+    fn frame(app: &mut App, ctx: &egui::Context, events: Vec<egui::Event>) {
+        let raw = egui::RawInput { events, ..Default::default() };
+        ctx.run_ui(raw, |ui| app.editor(ui)).drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn searching_the_popover_and_enter_sets_the_lines_colour() {
+        let mut app = App::bare(Settings::default(), Keymap::default(), None, Dock::default(), None);
+        app.set_text("0 Test\n3 16 0 0 0 10 0 0 0 10 0\n2 24 0 0 0 1 1 1".into(), true);
+        let ctx = egui::Context::default();
+        frame(&mut app, &ctx, vec![]);
+        app.panes.colour_pop =
+            Some(ColourPop { row: 1, line: "3 16 0 0 0 10 0 0 0 10 0".into(), at: egui::pos2(40.0, 40.0), search: String::new(), opened: false });
+        frame(&mut app, &ctx, vec![]);
+        frame(&mut app, &ctx, vec![egui::Event::Text("edge".into())]);
+        assert_eq!(app.panes.colour_pop.as_ref().unwrap().search, "edge");
+        let enter = egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+        frame(&mut app, &ctx, vec![enter]);
+        assert!(app.panes.colour_pop.is_none());
+        assert_eq!(app.text.lines().nth(1), Some("3 24 0 0 0 10 0 0 0 10 0"));
+        assert_eq!(app.history.undo_label(), Some("Colour"));
+        // Escape closes it without a change.
+        app.panes.colour_pop = Some(ColourPop { row: 2, line: "2 24 0 0 0 1 1 1".into(), at: egui::pos2(40.0, 40.0), search: String::new(), opened: false });
+        let esc = egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+        frame(&mut app, &ctx, vec![esc]);
+        assert!(app.panes.colour_pop.is_none());
+        assert_eq!(app.text.lines().nth(2), Some("2 24 0 0 0 1 1 1"));
     }
 }

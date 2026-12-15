@@ -194,7 +194,7 @@ fn read_doc(path: &Path) -> Result<Document, String> {
 fn check_file(path: &Path, lib: Option<&Library>, cfg: &CheckConfig) -> Result<(Document, Vec<Issue>), String> {
     let doc = read_doc(path)?;
     let name = path.to_string_lossy();
-    let ctx = Context { file_name: Some(&name), base_dir: path.parent(), library: lib };
+    let ctx = Context { file_name: Some(&name), base_dir: path.parent(), library: lib, open: &[] };
     let issues = check(&doc, &ctx, cfg);
     Ok((doc, issues))
 }
@@ -291,7 +291,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             for file in &files {
                 let mut doc = read_doc(file)?;
                 let name = file.to_string_lossy();
-                let ctx = Context { file_name: Some(&name), base_dir: file.parent(), library: library.as_ref() };
+                let ctx = Context { file_name: Some(&name), base_dir: file.parent(), library: library.as_ref(), open: &[] };
                 let mut n_file = 0;
                 // Fixes can expose new issues (a split quad may need rounding), so repeat.
                 for _ in 0..5 {
@@ -423,7 +423,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                         let lines = bytecount_lines(&bytes);
                         let name = p.to_string_lossy();
                         let doc = Document::from_bytes(&bytes);
-                        let ctx = Context { file_name: Some(&name), base_dir: p.parent(), library: Some(&library) };
+                        let ctx = Context { file_name: Some(&name), base_dir: p.parent(), library: Some(&library), open: &[] };
                         let issues = check(&doc, &ctx, &cfg);
                         // Round-trip: writing back must give the same bytes
                         // (except for BOMs, mixed endings and non-UTF-8 files).

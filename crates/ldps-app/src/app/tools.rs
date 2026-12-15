@@ -22,6 +22,9 @@ use ldps_core::model::{Kind, TextEdit, Vertex};
 use ldps_core::{Dec, Document};
 use std::collections::{BTreeSet, HashSet};
 
+/// The selection colour in 3D: Blender's orange, clear on yellow parts too.
+pub(crate) const SELECTED: Color32 = Color32::from_rgb(255, 140, 20);
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum EditMode {
     Primitives,
@@ -154,8 +157,13 @@ pub struct ToolState {
     /// Moving lines also moves what touches them: other lines' vertices on the
     /// same points (edges, conditional lines, neighbouring faces).
     pub move_adjacent: bool,
-    /// A click to handle on the next frame, after switching files.
-    pub pending_click: Option<(Pos2, bool, bool)>,
+    /// Which of X, Y and Z Round the selection works on.
+    pub round_axes: [bool; 3],
+    /// A click to handle on the next frame, after switching files: the
+    /// point clicked (in the scene, as the view places the mesh), so it
+    /// lands on the same spot however the view moved or the bar above it
+    /// came and went; and Ctrl and Shift.
+    pub pending_click: Option<(DVec3, bool, bool)>,
     /// Vertex positions of the current document, cached per version.
     verts_cache: (u64, Vec<Vertex>),
     /// The edges of the current document: every side of a face, every line.
@@ -234,6 +242,7 @@ impl Default for ToolState {
             rotate_deg: 90.0,
             scale_by: 1.0,
             move_adjacent: true,
+            round_axes: [true; 3],
             verts_cache: (u64::MAX, vec![]),
             select: Default::default(),
             bevel: Default::default(),
@@ -255,7 +264,9 @@ fn dist_to_segment(p: Pos2, a: Pos2, b: Pos2) -> f32 {
 impl App {
     pub(super) fn vertices(&mut self) -> &[Vertex] {
         if self.tools.verts_cache.0 != self.version {
-            let set: rustc_hash::FxHashSet<Vertex> = self.doc.lines.iter().flat_map(|l| l.kind.vertices().iter().copied()).collect();
+            let hidden = &self.hidden_idx;
+            let set: rustc_hash::FxHashSet<Vertex> =
+                self.doc.lines.iter().enumerate().filter(|(i, _)| !hidden.contains(i)).flat_map(|(_, l)| l.kind.vertices().iter().copied()).collect();
             let mut v: Vec<([f64; 3], Vertex)> = set.into_iter().map(|x| (x.f(), x)).collect();
             v.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
             self.tools.verts_cache = (self.version, v.into_iter().map(|(_, x)| x).collect());
@@ -269,7 +280,10 @@ impl App {
         if self.tools.edges_cache.0 != self.version {
             let mut seen: rustc_hash::FxHashSet<(Vertex, Vertex)> = Default::default();
             let mut out = vec![];
-            for l in &self.doc.lines {
+            for (i, l) in self.doc.lines.iter().enumerate() {
+                if self.hidden_idx.contains(&i) {
+                    continue;
+                }
                 let v = l.kind.vertices();
                 let n = match &l.kind {
                     Kind::Tri(_) | Kind::Quad(_) => v.len(),
@@ -848,15 +862,65 @@ impl App {
 
     /// Which editable file is under a screen position (see `Mesh::owners`):
     /// the nearest visible edge or conditional line, else the front face.
-    fn owner_at(&self, v: &ViewResult, pos: Pos2) -> Option<u32> {
+    /// The editable file (and its line) drawn under the pointer, and the
+    /// point of it there (mesh coordinates).
+    fn owner_at(&self, v: &ViewResult, pos: Pos2) -> Option<(ldps_core::mesh::OwnerRef, [f64; 3])> {
         let occ = Occluder::with_context(&self.mesh, v, true);
+        let seen = |p: [f64; 3]| self.settings.xray || occ.visible(p);
+        // In vertex and edge modes, the file whose corner or edge the click
+        // picks (a corner is often off every face); at the same distance, the
+        // file being edited.
+        let own = |o: &ldps_core::mesh::OwnerRef| Some(o.owner) != self.mesh.active_owner;
+        let closest = |mut near: Vec<(f32, ldps_core::mesh::OwnerRef, [f64; 3])>| {
+            near.retain(|(_, _, p)| seen(*p));
+            near.sort_by(|a, b| (a.0, own(&a.1)).partial_cmp(&(b.0, own(&b.1))).unwrap());
+            let first = near.first()?.0;
+            near.iter().filter(|x| x.0 <= first + 1.0).min_by_key(|x| own(&x.1)).map(|x| (x.1, x.2))
+        };
+        let tri_edges = || self.mesh.tris.iter().flat_map(|t| [(t.p[0], t.p[1], t.owner), (t.p[1], t.p[2], t.owner), (t.p[2], t.p[0], t.owner)]);
+        match self.tools.mode {
+            EditMode::Vertices => {
+                let radius = self.tools.pick_radius + 2.0;
+                let near = self
+                    .mesh
+                    .tris
+                    .iter()
+                    .flat_map(|t| t.p.iter().map(move |p| (*p, t.owner)))
+                    .chain(self.mesh.lines.iter().flat_map(|l| l.p.iter().map(move |p| (*p, l.owner))))
+                    .filter_map(|(p, o)| {
+                        let d = project(&v.view_proj, v.rect, p)?.distance(pos);
+                        (d < radius).then_some((d, o, p))
+                    })
+                    .collect();
+                if let Some(o) = closest(near) {
+                    return Some(o);
+                }
+            }
+            EditMode::Edges => {
+                let radius = (self.tools.pick_radius * 0.6).max(2.0);
+                let near = tri_edges()
+                    .chain(self.mesh.lines.iter().map(|l| (l.p[0], l.p[1], l.owner)))
+                    .filter_map(|(a3, b3, o)| {
+                        let (a, b) = (project(&v.view_proj, v.rect, a3)?, project(&v.view_proj, v.rect, b3)?);
+                        let ab = b - a;
+                        let k = if ab.length_sq() > 0.0 { ((pos - a).dot(ab) / ab.length_sq()).clamp(0.0, 1.0) } else { 0.0 };
+                        let d = dist_to_segment(pos, a, b);
+                        (d < radius).then_some((d, o, lerp(a3, b3, k as f64)))
+                    })
+                    .collect();
+                if let Some(o) = closest(near) {
+                    return Some(o);
+                }
+            }
+            EditMode::Primitives => {}
+        }
         let radius = (self.tools.pick_radius * 0.6).max(2.0);
-        let mut near: Vec<(f32, u32, [f64; 3])> = self
+        let mut near: Vec<(f32, ldps_core::mesh::OwnerRef, [f64; 3])> = self
             .mesh
             .lines
             .iter()
-            .map(|l| (l.p[0], l.p[1], l.owner.owner))
-            .chain(self.mesh.conds.iter().map(|c| (c.p[0], c.p[1], c.owner.owner)))
+            .map(|l| (l.p[0], l.p[1], l.owner))
+            .chain(self.mesh.conds.iter().map(|c| (c.p[0], c.p[1], c.owner)))
             .filter_map(|(a3, b3, owner)| {
                 let (a, b) = (project(&v.view_proj, v.rect, a3)?, project(&v.view_proj, v.rect, b3)?);
                 let d = dist_to_segment(pos, a, b);
@@ -866,16 +930,16 @@ impl App {
             })
             .collect();
         near.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
-        if let Some((_, k, _)) = near.into_iter().find(|(_, _, p)| occ.visible(*p)) {
-            return Some(k);
+        if let Some((_, k, p)) = near.into_iter().find(|(_, _, p)| occ.visible(*p)) {
+            return Some((k, p));
         }
         let (o, d) = ray(&v.view_proj, v.rect, pos);
         self.mesh
             .tris
             .iter()
-            .filter_map(|t| ray_triangle(o.into(), d.into(), &t.p).map(|dist| (dist, t.owner.owner)))
+            .filter_map(|t| ray_triangle(o.into(), d.into(), &t.p).map(|dist| (dist, t.owner)))
             .min_by(|a, b| a.0.partial_cmp(&b.0).unwrap())
-            .map(|(_, k)| k)
+            .map(|(dist, k)| (k, (o + d * dist).into()))
     }
 
     /// Select what is inside a screen rectangle. Dragged left to right, a
@@ -944,10 +1008,12 @@ impl App {
                         drawn.entry(l.source).or_default().push(lerp(l.p[0], l.p[1], 0.5));
                     }
                 }
-                let face_mode = self.tools.types == T_FACES;
+                // Faces are picked where they show in the box, in Faces mode and in
+                // Everything (a fan of triangles reaching past the box still counts).
+                let face_mode = self.tools.types & T_FACES != 0;
                 let seen_faces = if face_mode { occ.as_ref().map(|o| o.front_in(r)) } else { None };
                 for (i, l) in self.doc.lines.iter().enumerate() {
-                    if type_mask(&l.kind) & self.tools.types == 0 {
+                    if type_mask(&l.kind) & self.tools.types == 0 || self.hidden_idx.contains(&i) {
                         continue;
                     }
                     let pts: Vec<[f64; 3]> = match &l.kind {
@@ -1118,7 +1184,7 @@ impl App {
             {
                 let r = egui::Rect::from_two_pos(start, now);
                 let touching = now.x < start.x;
-                let col = if touching { Color32::from_rgb(80, 200, 120) } else { Color32::from_rgb(255, 200, 40) };
+                let col = if touching { Color32::from_rgb(80, 200, 120) } else { SELECTED };
                 let painter = ui.painter_at(v.rect);
                 painter.rect_filled(r, 0.0, col.gamma_multiply(0.08));
                 if touching {
@@ -1144,21 +1210,58 @@ impl App {
             }
             // A click, or one carried over from the last frame after switching
             // files to edit in place.
-            let carried = self.tools.pending_click.take();
+            // The carried point, where it is drawn now.
+            let carried = self.tools.pending_click.take().and_then(|(p, c, s)| {
+                let local = self.viewport.model.inverse().transform_point3(p);
+                project(&v.view_proj, v.rect, local.into()).map(|pos| (pos, c, s))
+            });
             let click = resp.clicked().then(|| resp.interact_pointer_pos()).flatten().map(|p| (p, ctrl, shift));
-            // Editing in place: a click on another file's geometry switches to
-            // it (a click carried over from a switch never switches again).
+            let model = self.viewport.model;
+            let carry = |p: [f64; 3]| model.transform_point3(DVec3::from(p));
+            // A click on another file's geometry: Ctrl+click opens that file
+            // in its tab (always); editing in place (Tab), a plain click
+            // unfolds it in this part's text, or goes back up to the part.
+            // A click carried over from a switch never switches again.
             let click = match click {
                 _ if carried.is_some() => carried,
-                Some((pos, c, s)) if self.settings.inline_edit => match self.owner_at(v, pos) {
-                    Some(k) if Some(k) != self.mesh.active_owner => {
-                        self.edit_owner(k);
-                        self.tools.pending_click = Some((pos, c, s));
+                Some((pos, c, s)) => match self.owner_at(v, pos) {
+                    // Ctrl+click: the subfile in its own tab.
+                    Some((o, at)) if Some(o.owner) != self.mesh.active_owner && c => {
+                        self.edit_owner(o.owner);
+                        self.tabs.current_mut().in_background = false;
+                        self.tools.pending_click = Some((carry(at), false, s));
                         None
+                    }
+                    // Editing in place: the subfile becomes the file edited,
+                    // its text unfolded in the part's; the part itself, back
+                    // to it. A subfile inside the one being edited is picked
+                    // whole there.
+                    Some((o, at)) if Some(o.owner) != self.mesh.active_owner && self.settings.inline_edit => match self.inline_target(o) {
+                        Some(t) if Some(t) == self.mesh.active_owner => Some((pos, c, s)),
+                        // A fresh start in the other file: what was selected
+                        // there before does not come back with the click.
+                        Some(t) => {
+                            self.edit_inline(t);
+                            self.sel = Selection::default();
+                            self.tools.pending_click = Some((carry(at), false, s));
+                            None
+                        }
+                        None => {
+                            self.edit_owner(o.owner);
+                            self.sel = Selection::default();
+                            self.tools.pending_click = Some((carry(at), false, s));
+                            None
+                        }
+                    },
+                    // Not editing in place: a subfile is picked whole, like a
+                    // library part, and folds back up if it was unfolded.
+                    Some((o, _)) if Some(o.owner) != self.mesh.active_owner => {
+                        self.fold_up(o);
+                        Some((pos, c, s))
                     }
                     _ => Some((pos, c, s)),
                 },
-                c => c,
+                None => None,
             };
             let over_gizmo = self.tools.hot.is_some() || on_pill;
             // L: what is joined to the part under the mouse.
@@ -1241,7 +1344,12 @@ impl App {
                         self.cursor_line = l;
                         self.status = format!("Line {}", l + 1);
                     }
-                    None if !(ctrl || shift) => self.sel = Selection::default(),
+                    None if !(ctrl || shift) => {
+                        // Nothing hit: the text lets go of its selection too.
+                        self.sel = Selection::default();
+                        self.inline_focus = None;
+                        self.text_deselect = true;
+                    }
                     None => {}
                 }
             }
@@ -1255,7 +1363,7 @@ impl App {
     fn overlay(&mut self, ui: &egui::Ui, v: &ViewResult) {
         let painter = ui.painter_at(v.rect);
         self.draw_cursor3d(&painter, v);
-        let hl = Color32::from_rgb(255, 200, 40);
+        let hl = SELECTED;
         let (vp, rect) = (v.view_proj, v.rect);
         let vert_mode = self.tools.mode == EditMode::Vertices;
         let face_mode = self.tools.mode == EditMode::Primitives && self.tools.types == T_FACES;
@@ -1308,11 +1416,11 @@ impl App {
         // light ring. Hidden ones are not drawn (X-ray shows them). Otherwise
         // (dots switched on in Overlays) smaller.
         if !all.is_empty() {
-            let r = if vert_mode { (self.tools.marker_size * 0.75).max(2.5) } else { (self.tools.marker_size * 0.5).max(1.5) };
+            let r = if vert_mode { (self.tools.marker_size * 0.55).max(1.8) } else { (self.tools.marker_size * 0.38).max(1.2) };
             let fill = Color32::from_gray(18);
             let ring = Color32::from_white_alpha(if vert_mode { 200 } else { 140 });
             for &p in own_dots {
-                painter.circle(p, r, fill, Stroke::new(1.0, ring));
+                painter.circle(p, r, fill, Stroke::new(0.9, ring));
             }
             // Vertices drawn by subfiles: hollow rings (they can be picked, not moved).
             if vert_mode {
@@ -1357,7 +1465,7 @@ impl App {
             for x in &self.sel.verts {
                 let y = xf.apply(x.f());
                 if let Some(p) = project(&vp, rect, y).filter(|_| seen(y)) {
-                    let m = self.tools.marker_size * 2.0;
+                    let m = self.tools.marker_size * 1.5;
                     painter.rect_stroke(
                         egui::Rect::from_center_size(p, egui::vec2(m, m)),
                         1.0,
@@ -1379,20 +1487,13 @@ impl App {
         let edge_mode = self.tools.mode == EditMode::Edges;
         // While moving, the selection is drawn where it is going.
         let now = self.tools.grab.as_ref().map_or(Affine::IDENTITY, |g| Affine(g.xf.0));
-        for (k, x) in self.sel.verts.iter().enumerate() {
+        // Selected vertices: orange squares with a dark rim, clear on any colour.
+        for x in &self.sel.verts {
             if let Some(p) = project(&v.view_proj, v.rect, now.apply(x.f())) {
-                let m = self.tools.marker_size * if edge_mode { 1.4 } else { 2.0 };
-                painter.rect_filled(egui::Rect::from_center_size(p, egui::vec2(m, m)), 1.0, hl);
-                if edge_mode {
-                    continue; // the order picked matters for vertices, not for edges
-                }
-                painter.text(
-                    p + egui::vec2(7.0, -7.0),
-                    egui::Align2::LEFT_BOTTOM,
-                    (k + 1).to_string(),
-                    egui::FontId::proportional(11.0),
-                    hl,
-                );
+                let m = self.tools.marker_size * if edge_mode { 1.1 } else { 1.5 };
+                let r = egui::Rect::from_center_size(p, egui::vec2(m, m));
+                painter.rect_filled(r.expand(1.2), 1.5, Color32::from_gray(15));
+                painter.rect_filled(r, 1.0, hl);
             }
         }
         if let Some(g) = &self.tools.grab {
@@ -1510,24 +1611,46 @@ impl App {
             });
             ui.end_row();
         });
-        if !self.sel.lines.is_empty() {
+        let counts = self.selection_counts();
+        if !counts.is_empty() {
             ui.separator();
-            ui.strong("Selected lines");
-            // Line numbers only: a click goes to the line in the text.
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                for &i in self.sel.lines.iter().take(200) {
-                    if let Some(l) = self.doc.lines.get(i)
-                        && ui.link(egui::RichText::new(format!("{}", i + 1)).monospace()).on_hover_text(&l.raw).clicked()
-                    {
-                        self.jump = Some((i, i, false));
-                    }
-                }
-                if self.sel.lines.len() > 200 {
-                    ui.label(egui::RichText::new(format!("… and {} more", self.sel.lines.len() - 200)).weak());
+            ui.strong("Selected");
+            egui::Grid::new("sel-counts").num_columns(2).spacing([16.0, 4.0]).show(ui, |ui| {
+                for (what, n) in counts {
+                    ui.label(what);
+                    ui.label(egui::RichText::new(n.to_string()).monospace());
+                    ui.end_row();
                 }
             });
         }
+    }
+
+    /// How many vertices, edges, faces and subfiles are selected (only the
+    /// kinds there are), for the Selection panel.
+    pub(super) fn selection_counts(&self) -> Vec<(&'static str, usize)> {
+        use ldps_core::model::Kind;
+        let mut verts: std::collections::HashSet<ldps_core::model::Vertex> = self.sel.verts.iter().copied().collect();
+        let mut n = [0usize; 5];
+        for &i in &self.sel.lines {
+            let Some(l) = self.doc.lines.get(i) else { continue };
+            let k = match l.kind {
+                Kind::Line(_) => 0,
+                Kind::Cond(_) => 1,
+                Kind::Tri(_) => 2,
+                Kind::Quad(_) => 3,
+                Kind::Ref(_) => 4,
+                _ => continue,
+            };
+            n[k] += 1;
+            let vs = l.kind.vertices();
+            let corners = if k == 1 { 2 } else { vs.len() };
+            verts.extend(vs[..corners].iter().copied());
+        }
+        let names = ["Edge lines", "Conditional lines", "Triangles", "Quads", "Subfiles"];
+        std::iter::once(("Vertices", verts.len()))
+            .chain(names.into_iter().zip(n))
+            .filter(|(_, c)| *c > 0)
+            .collect()
     }
 
     pub(super) fn mirror_selection(&mut self, a: Axis) {
@@ -1555,7 +1678,7 @@ impl App {
             EditMode::Vertices | EditMode::Edges => self.sel.verts = self.vertices().to_vec(),
             EditMode::Primitives => {
                 let t = self.tools.types;
-                self.sel.lines = (0..self.doc.lines.len()).filter(|&i| type_mask(&self.doc.lines[i].kind) & t != 0).collect()
+                self.sel.lines = (0..self.doc.lines.len()).filter(|&i| type_mask(&self.doc.lines[i].kind) & t != 0 && !self.hidden_idx.contains(&i)).collect()
             }
         }
     }
@@ -1569,7 +1692,7 @@ impl App {
             EditMode::Primitives => {
                 let t = self.tools.types;
                 self.sel.lines = (0..self.doc.lines.len())
-                    .filter(|&i| type_mask(&self.doc.lines[i].kind) & t != 0 && !self.sel.lines.contains(&i))
+                    .filter(|&i| type_mask(&self.doc.lines[i].kind) & t != 0 && !self.sel.lines.contains(&i) && !self.hidden_idx.contains(&i))
                     .collect()
             }
         }

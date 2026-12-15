@@ -289,6 +289,56 @@ impl egui_tiles::Behavior<Pane> for Behavior<'_> {
         !matches!(tiles.get(tile_id), Some(Tile::Pane(Pane::View3D)))
     }
 
+    /// egui_tiles' tab, with the close cross only on the tab that is shown
+    /// and the one under the mouse (as code editors and browsers do), so a
+    /// stray click on a row of tabs does not close one. Room for it is kept
+    /// on every tab, so tabs do not move as the mouse passes. Middle-click
+    /// closes any tab.
+    fn tab_ui(&mut self, tiles: &mut Tiles<Pane>, ui: &mut Ui, id: egui::Id, tile_id: TileId, state: &egui_tiles::TabState) -> egui::Response {
+        use egui::{Align2, Sense, TextStyle, vec2};
+        let text = self.tab_title_for_tile(tiles, tile_id);
+        let close_size = egui::Vec2::splat(self.close_button_outer_size());
+        let font_id = TextStyle::Button.resolve(ui.style());
+        let galley = text.into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, font_id);
+        let x_margin = self.tab_title_spacing(ui.visuals());
+        let width = galley.size().x + 2.0 * x_margin + if state.closable { 4.0 + close_size.x } else { 0.0 };
+        let (_, rect) = ui.allocate_space(vec2(width, ui.available_height()));
+        let sense = if self.is_tile_draggable(tiles, tile_id) { Sense::click_and_drag() } else { Sense::click() };
+        let resp = ui.interact(rect, id, sense);
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), state.active, galley.text()));
+        if !ui.is_rect_visible(rect) || state.is_being_dragged {
+            return self.on_tab_button(tiles, tile_id, resp);
+        }
+        let bg = self.tab_bg_color(ui.visuals(), tiles, tile_id, state);
+        let stroke = self.tab_outline_stroke(ui.visuals(), tiles, tile_id, state);
+        ui.painter().rect(rect.shrink(0.5), 0.0, bg, stroke, egui::StrokeKind::Inside);
+        if state.active {
+            ui.painter().hline(rect.x_range(), rect.bottom(), Stroke::new(stroke.width + 1.0, bg));
+        }
+        let color = self.tab_text_color(ui.visuals(), tiles, tile_id, state);
+        let at = Align2::LEFT_CENTER.align_size_within_rect(galley.size(), rect.shrink(x_margin)).min;
+        ui.painter().galley(at, galley, color);
+        let hovered = ui.rect_contains_pointer(rect);
+        let mut close = state.closable && resp.clicked_by(egui::PointerButton::Middle);
+        if state.closable && (state.active || hovered) {
+            let r = Align2::RIGHT_CENTER.align_size_within_rect(close_size, rect.shrink(x_margin));
+            let b = ui.interact(r, id.with("close"), Sense::click()).on_hover_cursor(egui::CursorIcon::Default);
+            let v = ui.style().interact(&b);
+            let x = r.shrink(self.close_button_inner_margin()).expand(v.expansion);
+            let mut stroke = v.fg_stroke;
+            if !b.hovered() {
+                stroke.color = stroke.color.gamma_multiply(0.6);
+            }
+            ui.painter().line_segment([x.left_top(), x.right_bottom()], stroke);
+            ui.painter().line_segment([x.right_top(), x.left_bottom()], stroke);
+            close |= b.on_hover_text("Close").clicked();
+        }
+        if close && self.on_tab_close(tiles, tile_id) {
+            tiles.remove(tile_id);
+        }
+        self.on_tab_button(tiles, tile_id, resp)
+    }
+
     fn on_tab_close(&mut self, _tiles: &mut Tiles<Pane>, _tile_id: TileId) -> bool {
         self.edited = true;
         true

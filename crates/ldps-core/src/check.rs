@@ -68,6 +68,9 @@ pub struct Context<'a> {
     /// Folder of the file, for references found next to it.
     pub base_dir: Option<&'a Path>,
     pub library: Option<&'a Library>,
+    /// Files open in the editor but maybe not saved yet (normalised names,
+    /// `s/2019s01.dat`): a reference to one is not missing.
+    pub open: &'a [String],
 }
 
 fn vf<const N: usize>(v: &[Vertex; N]) -> [V3; N] {
@@ -208,7 +211,16 @@ pub fn check(doc: &Document, ctx: &Context, cfg: &CheckConfig) -> Vec<Issue> {
                 } else if let Some(lib) = ctx.library {
                     let local = || ctx.base_dir.is_some_and(|d| d.join(target.replace('/', std::path::MAIN_SEPARATOR_STR)).is_file());
                     if lib.resolve(&r.file).is_none() && !embedded.contains(&target) && !local() {
-                        out.push(issue(i, Severity::Error, "missing-file", format!("'{}' was not found in the library", r.file)));
+                        if ctx.open.contains(&target) {
+                            out.push(issue(i, Severity::Info, "unsaved-subfile", format!("'{}' is open but not saved yet (File > Save all)", r.file)));
+                        } else {
+                            out.push(issue(
+                                i,
+                                Severity::Error,
+                                "missing-file",
+                                format!("'{}' was not found next to the part or in the library", r.file),
+                            ));
+                        }
                     }
                 }
             }
@@ -457,6 +469,27 @@ pub fn helper_removal(doc: &Document) -> Vec<TextEdit> {
 #[cfg(test)]
 mod tests {
 
+    #[test]
+    fn a_subfile_next_to_the_part_or_open_unsaved_is_not_missing() {
+        use super::*;
+        let root = std::env::temp_dir().join(format!("ldps-check-missing-{}", std::process::id()));
+        let (lib_dir, part_dir) = (root.join("lib"), root.join("part"));
+        std::fs::create_dir_all(lib_dir.join("parts")).unwrap();
+        std::fs::create_dir_all(lib_dir.join("p")).unwrap();
+        std::fs::create_dir_all(part_dir.join("s")).unwrap();
+        std::fs::write(part_dir.join("s").join("xs01.dat"), "0 x\n").unwrap();
+        let lib = Library::open(&lib_dir).unwrap();
+        let doc = Document::parse("0 x\n1 16 0 0 0 1 0 0 0 1 0 0 0 1 s\\xs01.dat\n1 16 0 0 0 1 0 0 0 1 0 0 0 1 s\\xs02.dat\n");
+        let codes = |open: &[String]| {
+            let ctx = Context { file_name: None, base_dir: Some(&part_dir), library: Some(&lib), open };
+            check(&doc, &ctx, &CheckConfig::default()).into_iter().filter(|i| i.line.is_some_and(|l| l > 0)).map(|i| (i.line.unwrap(), i.code, i.severity)).collect::<Vec<_>>()
+        };
+        // s\xs01.dat is on disk next to the part; s\xs02.dat is not.
+        assert_eq!(codes(&[]), vec![(2, "missing-file", Severity::Error)]);
+        // Open in a tab but not saved: a note, not an error.
+        assert_eq!(codes(&["s/xs02.dat".to_string()]), vec![(2, "unsaved-subfile", Severity::Info)]);
+    }
+
     /// `LDPS_PERF=file.dat cargo test --release -p ldps-core check_perf -- --ignored --nocapture`
     #[test]
     #[ignore]
@@ -464,7 +497,7 @@ mod tests {
         use std::time::Instant;
         let Ok(path) = std::env::var("LDPS_PERF") else { return };
         let doc = Document::parse(&std::fs::read_to_string(path).unwrap());
-        let ctx = Context { file_name: None, base_dir: None, library: None };
+        let ctx = Context { file_name: None, base_dir: None, library: None, open: &[] };
         let cfg = CheckConfig::default();
         let ms = |t: Instant| t.elapsed().as_secs_f64() * 1000.0;
         let t = Instant::now();

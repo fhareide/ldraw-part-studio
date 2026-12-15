@@ -1,0 +1,23 @@
+[
+ {"tool": "set_mode", "args": {"mode": "vertices", "inline_edit": true}},
+ {"note": "Move a corner of the subfile in place with G, typed x5, Enter: the subfile changes, not the part."},
+ {"tool": "click", "args": {"at": {"world": [40, 0, 0], "part": true}}, "expect": {"editing": "s/sub.dat", "selection.selected_vertices": [[40.0, 0.0, 0.0]]}},
+ {"tool": "hover", "args": {"at": {"world": [20, 20, 0], "part": true}}},
+ {"tool": "press_key", "args": {"key": "G"}, "expect": {"moving": true}},
+ {"tool": "type_text", "args": {"text": "x5"}},
+ {"tool": "press_key", "args": {"key": "Enter"}, "expect": {"moving": false, "selection.selected_vertices": [[45.0, 0.0, 0.0]]}},
+ {"tool": "live_text", "args": {"from": 11, "to": 11}, "expect": {"text.0.file": "s/sub.dat", "text.0.text": "3 16 0 0 0 45 0 0 0 40 0"}},
+ {"note": "Not the agent's step: undo refuses it; Ctrl+Z (the user's way) undoes it."},
+ {"tool": "undo", "args": {}, "error": true},
+ {"tool": "press_key", "args": {"key": "Z", "ctrl": true}},
+ {"tool": "live_text", "args": {"from": 11, "to": 11}, "expect": {"text.0.text": "3 16 0 0 0 40 0 0 0 40 0"}},
+ {"note": "Edits by line, in the file being edited (the subfile): one undo step, the agent's own."},
+ {"tool": "edit_lines", "args": {"edits": [{"edit": "set", "line": 1, "text": "0 Sub, renamed"}], "label": "rename"}},
+ {"tool": "live_text", "args": {"from": 9, "to": 9}, "expect": {"text.0.text": "0 Sub, renamed"}},
+ {"tool": "live_history", "args": {}, "expect": {"done.0": "Agent: rename"}},
+ {"tool": "undo", "args": {}},
+ {"tool": "live_text", "args": {"from": 9, "to": 9}, "expect": {"text.0.text": "0 Sub"}},
+ {"tool": "edit_lines", "args": {"edits": [{"edit": "delete", "line": 99, "count": 1}], "label": "x"}, "error": true},
+ {"tool": "live_problems", "args": {}},
+ {"tool": "live_picture", "args": {"area": "view", "max_width": 800}}
+]

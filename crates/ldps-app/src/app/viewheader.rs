@@ -22,7 +22,7 @@ pub(super) fn more_menu(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
 
 /// A square icon button, drawn rather than taken from a font so it looks
 /// the same everywhere.
-fn icon_button(ui: &mut egui::Ui, selected: bool, tip: &str, paint: impl FnOnce(&Painter, Rect, Color32, Color32)) -> Response {
+pub(super) fn icon_button(ui: &mut egui::Ui, selected: bool, tip: &str, paint: impl FnOnce(&Painter, Rect, Color32, Color32)) -> Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(26.0, 22.0), Sense::click());
     let v = ui.style().interact_selectable(&resp, selected);
     let p = ui.painter();

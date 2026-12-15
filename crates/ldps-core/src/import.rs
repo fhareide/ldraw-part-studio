@@ -11,7 +11,9 @@
 //!   subpart per colour, referenced in that colour (the main one as 16);
 //! - flat triangle pairs joined into quads;
 //! - edge and conditional lines by fold angle, and edge lines where two
-//!   moulded colours meet (open borders of each colour's subpart).
+//!   moulded colours meet (open borders of each colour's subpart);
+//! - faces wound counter-clockwise seen from outside, whichever way the
+//!   hand-over winds them (`outward`).
 
 use crate::edit::polygon_text;
 use crate::geometry::{V3, cross, len, sub};
@@ -82,7 +84,10 @@ pub struct ImportOptions {
     pub weld: f64,
     /// Join flat triangle pairs into quads.
     pub quads: bool,
-    /// Replace the generated studs with `stud.dat`.
+    /// Replace the generated studs with `stud.dat`. Off: each stud stays as
+    /// geometry, a block of lines of its own at the end of the main file,
+    /// listed in [`ImportStats::stud_blocks`] so it can be offered as a
+    /// replacement.
     pub stud_primitives: bool,
     /// Edge lines where two moulded colours meet.
     pub colour_edges: bool,
@@ -132,6 +137,16 @@ pub struct ImportStats {
     pub conds: usize,
     pub studs: usize,
     pub colours: usize,
+    /// With `stud_primitives` off: where each stud stands (for `stud.dat`),
+    /// its colour as written, and its lines in the main file (0-based).
+    pub stud_blocks: Vec<StudBlock>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StudBlock {
+    pub at: V3,
+    pub colour: String,
+    pub lines: Vec<usize>,
 }
 
 fn apply_xf(m: &[f64; 12], p: V3) -> V3 {
@@ -210,11 +225,14 @@ fn components(tris: &[[V3; 3]]) -> Vec<Vec<usize>> {
     groups.into_values().collect()
 }
 
+/// A stud found in the mesh: where `stud.dat` goes, and its triangles.
+type Stud = (V3, Vec<[V3; 3]>);
+
 /// `stud.dat` placements for the generated studs: each piece about 12 LDU
 /// across and 4 high becomes a stud standing on its lowest point (LDraw's Y
 /// points down, so that is its largest Y). Pieces that do not look like a
 /// stud are returned as triangles.
-fn studs(tris: &[[V3; 3]]) -> (Vec<V3>, Vec<[V3; 3]>) {
+fn studs(tris: &[[V3; 3]]) -> (Vec<Stud>, Vec<[V3; 3]>) {
     let mut at = vec![];
     let mut rest = vec![];
     for g in components(tris) {
@@ -223,7 +241,7 @@ fn studs(tris: &[[V3; 3]]) -> (Vec<V3>, Vec<[V3; 3]>) {
         let hi = (0..3).map(|k| pts.iter().map(|p| p[k]).fold(f64::MIN, f64::max)).collect::<Vec<_>>();
         let (w, h, d) = (hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]);
         if (w - 12.0).abs() < 1.0 && (d - 12.0).abs() < 1.0 && (h - 4.0).abs() < 1.5 {
-            at.push([(lo[0] + hi[0]) / 2.0, hi[1], (lo[2] + hi[2]) / 2.0]);
+            at.push(([(lo[0] + hi[0]) / 2.0, hi[1], (lo[2] + hi[2]) / 2.0], g.iter().map(|&i| tris[i]).collect()));
         } else {
             rest.extend(g.iter().map(|&i| tris[i]));
         }
@@ -285,25 +303,55 @@ fn line_points(lines: &[String]) -> Vec<[V3; 2]> {
 }
 
 /// The part's files (main file first) from the hand-over's objects.
+/// Whether triangles wound as given face outwards (LDraw's CCW: the cross
+/// product of the first two sides points to the visible side): true when the
+/// mesh's signed volume, about its own middle, is positive. A mesh that
+/// encloses next to nothing (a flat sheet) gives no answer and is kept.
+fn outward(tris: &[[V3; 3]]) -> bool {
+    let n = (tris.len() * 3).max(1) as f64;
+    let mid = tris.iter().flatten().fold([0.0; 3], |m, p| [m[0] + p[0] / n, m[1] + p[1] / n, m[2] + p[2] / n]);
+    let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
+    let mut vol = 0.0;
+    for t in tris {
+        let [a, b, c] = t.map(|p| sub(p, mid));
+        let x = cross(b, c);
+        vol += (a[0] * x[0] + a[1] * x[1] + a[2] * x[2]) / 6.0;
+        for p in t {
+            for k in 0..3 {
+                lo[k] = lo[k].min(p[k]);
+                hi[k] = hi[k].max(p[k]);
+            }
+        }
+    }
+    let size = len(sub(hi, lo));
+    vol >= -1e-3 * size * size * size
+}
+
 pub fn build_part(objs: &[ObjObject], info: &PartInfo, o: &ImportOptions) -> (Vec<BuiltFile>, ImportStats) {
     let mut st = ImportStats::default();
+    let shapes: Vec<&ObjObject> = objs.iter().filter(|obj| !obj.name.starts_with("VME_")).collect();
+    let place = |t: &[V3; 3]| t.map(|p| o.transform.map_or(p, |m| apply_xf(&m, p)));
+    // One decision for the whole mesh: its pieces share the hand-over's winding.
+    let all: Vec<[V3; 3]> = shapes.iter().flat_map(|obj| obj.tris.iter().map(place)).collect();
+    let turn = !outward(&all);
     let mut weld = Welder { tol: o.weld.max(1e-6), cells: HashMap::new() };
     let mut by_colour: BTreeMap<u32, Vec<[V3; 3]>> = BTreeMap::new();
     let mut order: Vec<u32> = vec![];
     let mut stud_at = vec![];
-    for obj in objs {
-        if obj.name.starts_with("VME_") {
-            continue; // decoration layers: the print comes separately
-        }
+    // Decoration layers (VME_) are left out: the print comes separately.
+    for obj in shapes {
         st.triangles_in += obj.tris.len();
         let moved: Vec<[V3; 3]> = obj
             .tris
             .iter()
-            .map(|t| t.map(|p| o.transform.map_or(p, |m| apply_xf(&m, p))))
+            .map(|t| {
+                let [a, b, c] = place(t);
+                if turn { [a, c, b] } else { [a, b, c] }
+            })
             .collect();
-        let tris = if obj.name == "Studs" && o.stud_primitives {
+        let tris = if obj.name == "Studs" {
             let (at, rest) = studs(&moved);
-            stud_at.extend(at);
+            stud_at.extend(at.into_iter().map(|(p, t)| (p, obj.colour, t)));
             rest
         } else {
             moved
@@ -351,12 +399,31 @@ pub fn build_part(objs: &[ObjObject], info: &PartInfo, o: &ImportOptions) -> (Ve
             refs.push(format!("1 {c} 0 0 0 1 0 0 0 1 0 0 0 1 {sub}"));
         }
     }
-    for s in &stud_at {
-        let v = new_vertex(*s, o.precision.coords);
-        refs.push(format!("1 16 {} {} {} 1 0 0 0 1 0 0 0 1 stud.dat", v.x, v.y, v.z));
+    let mut blocks = vec![];
+    for (s, c, tris) in &stud_at {
+        if o.stud_primitives {
+            let v = new_vertex(*s, o.precision.coords);
+            refs.push(format!("1 16 {} {} {} 1 0 0 0 1 0 0 0 1 stud.dat", v.x, v.y, v.z));
+            continue;
+        }
+        let welded: Vec<[V3; 3]> = tris.iter().map(|t| t.map(|p| weld.get(p))).filter(|t| area(t) > 1e-6).collect();
+        let colour = if *c == main { "16".to_string() } else { c.to_string() };
+        let mut b = body(&welded, o, &lines, &[]);
+        for l in &mut b {
+            if l.starts_with("3 16 ") || l.starts_with("4 16 ") {
+                l.replace_range(2..4, &colour);
+            }
+        }
+        blocks.push((*s, colour, b));
     }
     let mut text = header(&info.name, &info.title, &info.author, "Unofficial_Part", &info.extra);
     text.extend(refs);
+    for (s, colour, b) in blocks {
+        let first = text.len();
+        text.push("0 // Stud".to_string());
+        text.extend(b);
+        st.stud_blocks.push(StudBlock { at: s, colour, lines: (first..text.len()).collect() });
+    }
     files.insert(0, BuiltFile { name: info.name.clone(), text: text.join("\n") + "\n" });
     (files, st)
 }
@@ -389,6 +456,70 @@ o Exp_ColorChange_1\nusemtl ldraw_4\nv 0 0 0\nv 0 10 0\nv 10 10 0\nv 10 0 0\nf 5
         assert_eq!(border(&files[1].text) + border(&files[2].text), 1, "{}\n{}", files[1].text, files[2].text);
     }
 
+    /// A closed 10 LDU cube, its faces outward (CCW) or inward.
+    fn cube(out: bool) -> ObjObject {
+        let v = |i: usize| [(i & 1) as f64 * 10.0, (i >> 1 & 1) as f64 * 10.0, (i >> 2 & 1) as f64 * 10.0];
+        // Each side's corners counter-clockwise seen from outside, with
+        // y down as in LDraw: the cross product points out.
+        let quads = [[0, 2, 3, 1], [4, 5, 7, 6], [0, 1, 5, 4], [2, 6, 7, 3], [0, 4, 6, 2], [1, 3, 7, 5]];
+        let mut tris = vec![];
+        for q in quads {
+            for t in [[q[0], q[1], q[2]], [q[0], q[2], q[3]]] {
+                let t = t.map(v);
+                tris.push(if out { t } else { [t[0], t[2], t[1]] });
+            }
+        }
+        ObjObject { name: "Shell".into(), colour: 16, tris }
+    }
+
+    /// Signed volume of a part's faces as written (positive: CCW outward).
+    fn written_volume(text: &str) -> f64 {
+        let mut vol = 0.0;
+        for l in text.lines() {
+            let t: Vec<f64> = l.split_whitespace().filter_map(|w| w.parse().ok()).collect();
+            let corners = match t.first() {
+                Some(&k) if k == 3.0 && t.len() == 11 => 3,
+                Some(&k) if k == 4.0 && t.len() == 14 => 4,
+                _ => continue,
+            };
+            let p = |i: usize| [t[2 + 3 * i] - 5.0, t[3 + 3 * i] - 5.0, t[4 + 3 * i] - 5.0];
+            for k in 1..corners - 1 {
+                let x = cross(p(k), p(k + 1));
+                vol += (p(0)[0] * x[0] + p(0)[1] * x[1] + p(0)[2] * x[2]) / 6.0;
+            }
+        }
+        vol
+    }
+
+    #[test]
+    fn the_test_cube_is_wound_as_ldraw_means_ccw() {
+        // LDraw's own disc (p/4-4disc.dat, CCW): its first triangle's cross
+        // product points up (-Y), the side a stud's top shows.
+        let x = cross(sub([1.0, 0.0, 0.0], [0.0; 3]), sub([0.9239, 0.0, 0.3827], [0.0; 3]));
+        assert!(x[1] < 0.0);
+        assert!(outward(&cube(true).tris));
+        assert!(!outward(&cube(false).tris));
+    }
+
+    #[test]
+    fn faces_come_out_counter_clockwise_seen_from_outside_either_way_they_came() {
+        let info = PartInfo { name: "1.dat".into(), title: "T".into(), author: "A".into(), extra: vec![] };
+        for out in [true, false] {
+            let (files, _) = build_part(&[cube(out)], &info, &ImportOptions::default());
+            let vol = written_volume(&files[0].text);
+            assert!((vol - 1000.0).abs() < 1.0, "came {}: volume {vol}\n{}", if out { "outward" } else { "inward" }, files[0].text);
+        }
+    }
+
+    #[test]
+    fn a_flat_sheet_keeps_its_winding() {
+        let sheet = |up: bool| {
+            let (a, b, c) = ([0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 0.0, 10.0]);
+            ObjObject { name: "Shell".into(), colour: 16, tris: vec![if up { [a, b, c] } else { [a, c, b] }] }
+        };
+        assert!(outward(&sheet(true).tris) && outward(&sheet(false).tris));
+    }
+
     #[test]
     fn studs_become_primitives() {
         // A 12 x 4 x 12 box standing on y = 0.
@@ -400,5 +531,28 @@ o Exp_ColorChange_1\nusemtl ldraw_4\nv 0 0 0\nv 0 10 0\nv 10 10 0\nv 10 0 0\nf 5
         let (files, st) = build_part(&[obj], &info, &ImportOptions::default());
         assert_eq!(st.studs, 1);
         assert!(files[0].text.contains("1 16 0 0 0 1 0 0 0 1 0 0 0 1 stud.dat"));
+        // Off: the stud stays as faces, in a block of its own that says where
+        // stud.dat would go.
+        let o = ImportOptions { stud_primitives: false, ..ImportOptions::default() };
+        let mut red = obj_for_test();
+        red.colour = 4;
+        let shell = ObjObject { name: "Shell".into(), colour: 14, tris: vec![[[0.0, 0.0, 0.0], [20.0, 0.0, 0.0], [0.0, 0.0, 20.0]]] };
+        let (files, st) = build_part(&[shell, red], &info, &o);
+        assert!(!files[0].text.contains("stud.dat"));
+        assert_eq!(st.stud_blocks.len(), 1);
+        let b = &st.stud_blocks[0];
+        assert_eq!((b.at, b.colour.as_str()), ([0.0, 0.0, 0.0], "4"));
+        let lines: Vec<&str> = files[0].text.lines().collect();
+        assert_eq!(lines[b.lines[0]], "0 // Stud");
+        assert!(b.lines[1..].iter().any(|&i| lines[i].starts_with("3 4 ") || lines[i].starts_with("4 4 ")), "{lines:?}");
+        assert_eq!(*b.lines.last().unwrap(), lines.len() - 1);
+    }
+
+    fn obj_for_test() -> ObjObject {
+        let mut obj = ObjObject { name: "Studs".into(), colour: 16, tris: vec![] };
+        let (a, b) = ([-6.0, -4.0, -6.0], [6.0, 0.0, 6.0]);
+        obj.tris.push([a, [b[0], a[1], a[2]], [b[0], b[1], b[2]]]);
+        obj.tris.push([a, [b[0], b[1], b[2]], [a[0], b[1], b[2]]]);
+        obj
     }
 }

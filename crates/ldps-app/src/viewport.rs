@@ -180,6 +180,8 @@ struct Targets {
     msaa: wgpu::TextureView,
     depth: wgpu::TextureView,
     resolve: wgpu::TextureView,
+    /// The finished picture, also for copying out (`Viewport::read_pixels`).
+    resolve_tex: wgpu::Texture,
     /// The depth texture, for `fs_line_front`.
     depth_bind: wgpu::BindGroup,
 }
@@ -237,6 +239,8 @@ struct Gpu {
     bind_group: wgpu::BindGroup,
     targets: Option<Targets>,
     texture_id: Option<egui::TextureId>,
+    /// The size the egui texture was last registered at.
+    texture_size: [u32; 2],
     opaque: Buf,
     trans: Buf,
     edge: Buf,
@@ -310,7 +314,7 @@ impl Default for ViewOptions {
             lighting: true,
             faces: true,
             ortho_views: true,
-            cond_own_colour: true,
+            cond_own_colour: false,
             cond_colour: [70, 140, 255],
             edge_own_colour: true,
             edge_colour: [12, 12, 14],
@@ -380,7 +384,10 @@ pub struct Viewport {
     mesh_version: u64,
     /// X-ray as the faces were last built.
     built_xray: bool,
-    selection_key: (u64, Vec<usize>),
+    selection_key: (u64, Vec<usize>, Vec<u32>, bool),
+    /// The selection is of lines in the files of `copies` only (a subfile
+    /// unfolded in the part's text), not of the file the mesh is built from.
+    pub copies_only: bool,
     radius: f64,
     framed: bool,
     /// While orbiting: where the drag has taken the camera, before any Alt
@@ -561,6 +568,7 @@ impl Gpu {
             bind_group,
             targets: None,
             texture_id: None,
+            texture_size: [0, 0],
             opaque: Buf::empty(),
             trans: Buf::empty(),
             edge: Buf::empty(),
@@ -574,45 +582,40 @@ impl Gpu {
         }
     }
 
-    fn ensure_targets(&mut self, rs: &egui_wgpu::RenderState, size: [u32; 2]) {
+    /// Make the render targets for this size; true when new ones were made.
+    fn ensure_targets(&mut self, device: &wgpu::Device, size: [u32; 2]) -> bool {
         if self.targets.as_ref().is_some_and(|t| t.size == size) {
-            return;
+            return false;
         }
-        let device = &rs.device;
-        let tex = |label, format, samples, usage| {
-            device
-                .create_texture(&wgpu::TextureDescriptor {
-                    label: Some(label),
-                    size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
-                    mip_level_count: 1,
-                    sample_count: samples,
-                    dimension: wgpu::TextureDimension::D2,
-                    format,
-                    usage,
-                    view_formats: &[],
-                })
-                .create_view(&Default::default())
+        let make = |label, format, samples, usage| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: samples,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage,
+                view_formats: &[],
+            })
         };
         let attach = wgpu::TextureUsages::RENDER_ATTACHMENT;
-        let depth = tex("ldps depth", DEPTH_FORMAT, SAMPLES, attach | wgpu::TextureUsages::TEXTURE_BINDING);
+        let depth = make("ldps depth", DEPTH_FORMAT, SAMPLES, attach | wgpu::TextureUsages::TEXTURE_BINDING).create_view(&Default::default());
         let depth_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("ldps scene depth"),
             layout: &self.depth_layout,
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&depth) }],
         });
-        let targets = Targets {
+        let resolve_tex = make("ldps view", COLOR_FORMAT, 1, attach | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC);
+        self.targets = Some(Targets {
             size,
-            msaa: tex("ldps msaa", COLOR_FORMAT, SAMPLES, attach),
+            msaa: make("ldps msaa", COLOR_FORMAT, SAMPLES, attach).create_view(&Default::default()),
             depth,
-            resolve: tex("ldps view", COLOR_FORMAT, 1, attach | wgpu::TextureUsages::TEXTURE_BINDING),
+            resolve: resolve_tex.create_view(&Default::default()),
+            resolve_tex,
             depth_bind,
-        };
-        let mut renderer = rs.renderer.write();
-        match self.texture_id {
-            Some(id) => renderer.update_egui_texture_from_wgpu_texture(device, &targets.resolve, wgpu::FilterMode::Linear, id),
-            None => self.texture_id = Some(renderer.register_native_texture(device, &targets.resolve, wgpu::FilterMode::Linear)),
-        }
-        self.targets = Some(targets);
+        });
+        true
     }
 }
 
@@ -745,7 +748,8 @@ impl Default for Viewport {
             gpu: None,
             mesh_version: u64::MAX,
             built_xray: false,
-            selection_key: (u64::MAX, vec![]),
+            selection_key: (u64::MAX, vec![], vec![], false),
+            copies_only: false,
             radius: 100.0,
             framed: false,
             orbit_raw: None,
@@ -852,8 +856,30 @@ impl Viewport {
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
         let ppp = ui.ctx().pixels_per_point();
         let size = [((rect.width() * ppp) as u32).max(1), ((rect.height() * ppp) as u32).max(1)];
-        let gpu = self.gpu.get_or_insert_with(|| Gpu::new(&rs.device));
-        gpu.ensure_targets(rs, size);
+        let dark = ui.visuals().dark_mode;
+        self.prepare(&rs.device, mesh, mesh_version, selection, copies, dark);
+        self.camera_input(ui, &response, rect);
+        let (vp, eye, forward) = self.render(&rs.device, &rs.queue, size, ppp, dark);
+        let gpu = self.gpu.as_mut().unwrap();
+        let targets = gpu.targets.as_ref().unwrap();
+        if gpu.texture_size != size {
+            gpu.texture_size = size;
+            let mut renderer = rs.renderer.write();
+            match gpu.texture_id {
+                Some(id) => renderer.update_egui_texture_from_wgpu_texture(&rs.device, &targets.resolve, wgpu::FilterMode::Linear, id),
+                None => gpu.texture_id = Some(renderer.register_native_texture(&rs.device, &targets.resolve, wgpu::FilterMode::Linear)),
+            }
+        }
+        if let Some(id) = gpu.texture_id {
+            ui.painter().image(id, rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
+        }
+        ViewResult { response, rect, view_proj: vp, eye, forward }
+    }
+
+    /// Upload the mesh, the selection highlight and the floor when they
+    /// changed, and frame the part the first time.
+    pub fn prepare(&mut self, device: &wgpu::Device, mesh: &Mesh, mesh_version: u64, selection: &[usize], copies: &[u32], dark: bool) {
+        let gpu = self.gpu.get_or_insert_with(|| Gpu::new(device));
 
         if self.mesh_version != mesh_version || self.built_xray != self.options.xray {
             self.mesh_version = mesh_version;
@@ -881,13 +907,13 @@ impl Viewport {
                     LineInst { a, b, c: c0, d: c1, color: line_colour(c.source, c.colour, fade), kind: COND }
                 })
                 .collect();
-            gpu.cond.set(&rs.device, &conds, "cond lines");
-            gpu.opaque.set(&rs.device, &opaque, "faces");
-            gpu.trans.set(&rs.device, &trans, "transparent faces");
-            gpu.edge.set(&rs.device, &edges, "edges");
+            gpu.cond.set(device, &conds, "cond lines");
+            gpu.opaque.set(device, &opaque, "faces");
+            gpu.trans.set(device, &trans, "transparent faces");
+            gpu.edge.set(device, &edges, "edges");
             let wire: Vec<LineInst> =
                 mesh.outlines.iter().map(|l| LineInst::new(l.p, line_colour(l.source, l.colour, fade), EDGE)).collect();
-            gpu.wire.set(&rs.device, &wire, "wireframe");
+            gpu.wire.set(device, &wire, "wireframe");
             // Over shaded faces: faint lines, dark on light colours and light
             // on dark ones. The part around a subfile gets none.
             let face_wire: Vec<LineInst> = mesh
@@ -901,7 +927,7 @@ impl Viewport {
                     LineInst::new(l.p, c, FACE_WIRE)
                 })
                 .collect();
-            gpu.face_wire.set(&rs.device, &face_wire, "face wires");
+            gpu.face_wire.set(device, &face_wire, "face wires");
             if let Some((lo, hi)) = mesh.bounds() {
                 let (lo, hi) = (DVec3::from(lo), DVec3::from(hi));
                 // Generous, so the part around a subfile is not clipped when the
@@ -920,17 +946,19 @@ impl Viewport {
         }
 
         // Highlight of the selected text lines.
-        if self.selection_key.0 != mesh_version || self.selection_key.1 != selection {
-            self.selection_key = (mesh_version, selection.to_vec());
+        let key = (mesh_version, selection.to_vec(), copies.to_vec(), self.copies_only);
+        if self.selection_key != key {
+            self.selection_key = key;
+            let only = self.copies_only;
             let selected: HashSet<u32> = selection.iter().map(|&l| l as u32).collect();
             // Selected here, or the same line in another copy of the subfile.
             let copies: HashSet<u32> = copies.iter().copied().collect();
             let hit = |source: u32, o: OwnerRef| {
-                (source != CONTEXT && selected.contains(&source)) || (copies.contains(&o.owner) && selected.contains(&o.line))
+                (!only && source != CONTEXT && selected.contains(&source)) || (copies.contains(&o.owner) && selected.contains(&o.line))
             };
             let flat = corner_normals(mesh, false);
             let tris = tri_vertices(mesh, &flat, false, |i| hit(mesh.tris[i].source, mesh.tris[i].owner));
-            let hl = [255, 200, 40, 255];
+            let hl = [255, 140, 20, 255];
             let lines: Vec<LineInst> = mesh
                 .lines
                 .iter()
@@ -939,10 +967,53 @@ impl Viewport {
                 .chain(mesh.conds.iter().filter(|c| hit(c.source, c.owner)).map(|c| [c.p[0], c.p[1]]))
                 .map(|p| LineInst::new(p, hl, HIGHLIGHT))
                 .collect();
-            gpu.sel_tris.set(&rs.device, &tris, "highlight faces");
-            gpu.sel_lines.set(&rs.device, &lines, "highlight lines");
+            gpu.sel_tris.set(device, &tris, "highlight faces");
+            gpu.sel_lines.set(device, &lines, "highlight lines");
         }
 
+        if gpu.floor_key != (mesh_version, dark) {
+            gpu.floor_key = (mesh_version, dark);
+            gpu.floor.set(device, &floor_lines(mesh, dark), "floor");
+        }
+    }
+
+    /// The last picture `render` drew, as RGBA rows from the top.
+    pub fn read_pixels(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> Option<image::RgbaImage> {
+        let targets = self.gpu.as_ref()?.targets.as_ref()?;
+        let [w, h] = targets.size;
+        let row = (w * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ldps read-back"),
+            size: (row * h) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo { texture: &targets.resolve_tex, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(h) },
+            },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        queue.submit([encoder.finish()]);
+        let slice = buffer.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |_| {});
+        device.poll(wgpu::PollType::wait_indefinitely()).ok()?;
+        let data = slice.get_mapped_range().ok()?;
+        let mut out = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            let start = (y * row) as usize;
+            out.extend_from_slice(&data[start..start + (w * 4) as usize]);
+        }
+        drop(data);
+        buffer.unmap();
+        image::RgbaImage::from_raw(w, h, out)
+    }
+
+    /// Orbit, pan and zoom from the mouse.
+    fn camera_input(&mut self, ui: &egui::Ui, response: &egui::Response, rect: egui::Rect) {
         // Camera controls.
         // Left button is for selecting. Orbit: right-drag or Alt+left-drag.
         // Pan: middle-drag, Shift+right-drag or Alt+Shift+left-drag.
@@ -1017,14 +1088,21 @@ impl Viewport {
             }
         }
 
-        let aspect = rect.width() as f64 / rect.height().max(1.0) as f64;
+    }
+
+    /// Draw the view into its texture, `size` pixels; `ppp` scales line
+    /// widths. Returns the view-projection, the eye and the forward direction
+    /// (in mesh coordinates).
+    pub fn render(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, size: [u32; 2], ppp: f32, dark: bool) -> (DMat4, DVec3, DVec3) {
+        let gpu = self.gpu.get_or_insert_with(|| Gpu::new(device));
+        gpu.ensure_targets(device, size);
+        let aspect = size[0] as f64 / size[1].max(1) as f64;
         // Everything below works in mesh coordinates: picking, the shader.
         let vp = self.camera.view_proj(aspect, scene_radius(&self.model, self.radius)) * self.model;
         let to_mesh = self.model.inverse();
         let eye = to_mesh.transform_point3(self.camera.eye());
         let forward = to_mesh.transform_vector3(self.camera.target - self.camera.eye()).normalize();
         let light = (Vec3::new(-0.4, -1.0, -0.6)).normalize();
-        let dark = ui.visuals().dark_mode;
         let u = Uniforms {
             view_proj: vp.as_mat4().to_cols_array_2d(),
             eye: [eye.x as f32, eye.y as f32, eye.z as f32, 1.0],
@@ -1046,14 +1124,10 @@ impl Viewport {
                 [r, g, b, self.options.edge_own_colour as u32 as f32]
             },
         };
-        if gpu.floor_key != (mesh_version, dark) {
-            gpu.floor_key = (mesh_version, dark);
-            gpu.floor.set(&rs.device, &floor_lines(mesh, dark), "floor");
-        }
-        rs.queue.write_buffer(&gpu.uniforms, 0, bytemuck::bytes_of(&u));
+        queue.write_buffer(&gpu.uniforms, 0, bytemuck::bytes_of(&u));
 
         let targets = gpu.targets.as_ref().unwrap();
-        let mut encoder = rs.device.create_command_encoder(&Default::default());
+        let mut encoder = device.create_command_encoder(&Default::default());
         {
             let c = if dark { self.options.background_dark } else { self.options.background_light };
             // The target is plain Rgba8Unorm, shown as is: bytes map straight across.
@@ -1124,12 +1198,9 @@ impl Viewport {
             gpu.sel_tris.draw(&mut pass, &gpu.overlay_tri);
             gpu.sel_lines.draw_lines(&mut pass, &gpu.overlay_line);
         }
-        rs.queue.submit([encoder.finish()]);
+        queue.submit([encoder.finish()]);
 
-        if let Some(id) = gpu.texture_id {
-            ui.painter().image(id, rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
-        }
-        ViewResult { response, rect, view_proj: vp, eye, forward }
+        (vp, eye, forward)
     }
 }
 

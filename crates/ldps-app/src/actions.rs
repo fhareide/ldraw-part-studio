@@ -62,6 +62,14 @@ actions! {
     Redo: "Redo", "Edit", k(CMD, Key::Y);
     Delete: "Delete", "Edit", k(NONE, Key::Delete);
     Duplicate: "Duplicate lines", "Edit", k(CMD, Key::D);
+    Hide: "Hide selected", "Edit", k(NONE, Key::H);
+    HideOthers: "Hide unselected", "Edit", k(SHIFT, Key::H);
+    ShowAll: "Show hidden", "Edit", k(ALT, Key::H);
+    ToggleComment: "Comment out / back in", "Edit", k(CMD, Key::Slash);
+    FindText: "Find in the text", "Edit", k(CMD, Key::F);
+    ReplaceText: "Replace in the text", "Edit", k(CMD, Key::H);
+    MoveLinesUp: "Move lines up", "Edit", k(ALT, Key::ArrowUp);
+    MoveLinesDown: "Move lines down", "Edit", k(ALT, Key::ArrowDown);
     ToggleMoveAdjacent: "Move adjacent data", "Edit", None;
     ModeVertices: "Select vertices", "Edit", k(NONE, Key::Num1);
     ModeEdges: "Select edges", "Edit", k(NONE, Key::Num2);
@@ -185,6 +193,7 @@ actions! {
     Measure: "Measure selection", "Tools", k(NONE, Key::I);
     FixAll: "Fix all problems", "Tools", None;
     RoundAll: "Round all numbers", "Tools", None;
+    RoundSelection: "Round the selection", "Tools", k(ALT, Key::C);
 
     ResetLayout: "Reset layout", "Window", None;
     FocusText: "Go to text editor", "Window", k(CMD, Key::E);

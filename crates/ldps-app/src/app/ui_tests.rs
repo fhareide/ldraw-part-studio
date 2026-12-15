@@ -69,7 +69,10 @@ impl Harness {
             events: std::iter::once(Event::ModifiersChanged(self.mods)).chain(events).collect(),
             ..Default::default()
         };
-        let (vp, eye, forward, rect) = (self.vp, self.eye, self.forward, self.rect);
+        // As the real view: the mesh placed in the scene (a copy edited in place).
+        let m = self.app.viewport.model;
+        let (vp, rect) = (self.vp * m, self.rect);
+        let (eye, forward) = (m.inverse().transform_point3(self.eye), m.inverse().transform_vector3(self.forward).normalize());
         let app = &mut self.app;
         let out = self.ctx.run_ui(raw, |ui| {
             app.handle_shortcuts(&ui.ctx().clone());
@@ -80,8 +83,9 @@ impl Harness {
         out.drop_without_applying_deltas();
     }
 
+    /// Where a point of the mesh (the file being edited) is on screen.
     fn at(&self, p: [f64; 3]) -> Pos2 {
-        let s = project(&self.vp, self.rect, p).expect("in front of the camera");
+        let s = project(&(self.vp * self.app.viewport.model), self.rect, p).expect("in front of the camera");
         assert!(self.rect.contains(s), "{p:?} is off the screen at {s:?}");
         s
     }
@@ -1152,6 +1156,38 @@ fn perf_profile() {
         }
         ms(t, n)
     };
+    {
+        // Where the first layout of the text goes: egui's glyph layout or our colouring.
+        let font = egui::FontId::monospace(13.0);
+        let fresh = || {
+            let c = egui::Context::default();
+            c.run_ui(Default::default(), |_| {}).drop_without_applying_deltas();
+            c
+        };
+        let c = fresh();
+        let t = Instant::now();
+        for l in h.app.text.split('\n') {
+            let _ = c.fonts_mut(|f| f.layout_job(egui::text::LayoutJob::single_section(l.to_string(), egui::TextFormat::simple(font.clone(), egui::Color32::WHITE))));
+        }
+        println!("  cold, plain per line: {:.2} ms", ms(t, 1));
+        let c = fresh();
+        let p = crate::editor::Palette::new(true);
+        let t = Instant::now();
+        for (i, l) in h.app.text.split('\n').enumerate() {
+            let mut job = egui::text::LayoutJob::default();
+            crate::editor::highlight_line(&mut job, i, l, &font, &p, &h.app.panes.marks);
+            let _ = c.fonts_mut(|f| f.layout_job(job));
+        }
+        println!("  cold, coloured per line: {:.2} ms", ms(t, 1));
+        let c = fresh();
+        let t = Instant::now();
+        let _ = c.fonts_mut(|f| f.layout_job(egui::text::LayoutJob::single_section(h.app.text.clone(), egui::TextFormat::simple(font.clone(), egui::Color32::WHITE))));
+        println!("  cold, whole text plain, one job: {:.2} ms", ms(t, 1));
+    }
+    println!("first whole frame after loading: {:.2} ms", whole(&mut h.app, 1, false));
+    super::panes::PANE_TIMES.with(|m| println!("  by pane: {:?}", m.borrow()));
+    println!("second whole frame: {:.2} ms", whole(&mut h.app, 1, false));
+    println!("  layout calls, real lines, stand-ins so far: {:?}", h.app.panes.line_galleys.counts);
     println!("whole window, idle: {:.2} ms/frame", whole(&mut h.app, 30, false));
     println!("whole window, pointer moving: {:.2} ms/frame", whole(&mut h.app, 30, true));
     for (name, key) in [("vertex", Key::Num1), ("edge", Key::Num2), ("face", Key::Num3), ("lines", Key::Num4), ("all", Key::Num6)] {
@@ -1187,6 +1223,7 @@ fn perf_profile() {
     super::panes::PANE_TIMES.with(|m| m.borrow_mut().clear());
     whole(&mut h.app, 1, false);
     println!("first whole frame after the edit: {:.2} ms", ms(t, 1));
+    println!("  layout calls, real lines, stand-ins so far: {:?}", h.app.panes.line_galleys.counts);
     super::panes::PANE_TIMES.with(|m| println!("  by pane: {:?}", m.borrow()));
     {
         let font = egui::FontId::monospace(13.0);
@@ -1249,3 +1286,302 @@ fn subfile_mode_picks_references_and_face_mode_does_not() {
     h.drag(a - egui::vec2(10.0, 10.0), b + egui::vec2(10.0, 10.0));
     assert_eq!(h.app.sel.lines.iter().copied().collect::<Vec<_>>(), vec![r - 1], "{}", h.app.status);
 }
+
+#[test]
+fn the_selection_panel_counts_what_is_selected() {
+    let h = Harness::new("4 16 0 0 0 40 0 0 40 40 0 0 40 0\n3 16 40 0 0 80 0 0 40 40 0\n2 24 0 0 0 40 0 0\n5 24 0 0 0 0 40 0 9 9 9 -9 -9 -9\n");
+    let mut app = h.app;
+    let first = app.doc.lines.len() - 4;
+    app.sel.lines = (first..first + 4).collect();
+    // Corners shared between lines count once; a conditional line's control points not at all.
+    assert_eq!(
+        app.selection_counts(),
+        vec![("Vertices", 5), ("Edge lines", 1), ("Conditional lines", 1), ("Triangles", 1), ("Quads", 1)]
+    );
+    app.sel.lines.clear();
+    assert!(app.selection_counts().is_empty());
+}
+
+#[test]
+fn everything_mode_box_selects_faces_it_touches_as_faces_mode_does() {
+    // Selecting Everything (the start): a small box inside a big triangle,
+    // touching none of its corners, takes it; an edge line reaching out of
+    // the box still needs both ends inside.
+    let mut h = Harness::new("3 16 0 0 0 80 0 0 0 80 0\n3 16 200 0 0 220 0 0 200 20 0\n2 24 0 0 0 80 0 0\n");
+    assert_eq!(h.app.tools.types, super::tools::ALL_TYPES);
+    let c = h.at([20.0, 20.0, 0.0]);
+    h.drag(c - egui::vec2(6.0, 6.0), c + egui::vec2(6.0, 6.0));
+    let base = h.app.doc.lines.len() - 3;
+    assert_eq!(h.app.sel.lines.iter().copied().collect::<Vec<_>>(), vec![base], "{}", h.app.status);
+}
+
+#[test]
+fn h_hides_the_selection_until_alt_h_and_nothing_is_saved() {
+    let mut h = Harness::new("3 16 0 0 0 80 0 0 0 80 0\n3 16 200 0 0 220 0 0 200 20 0\n2 24 0 0 0 80 0 0\n");
+    let base = h.app.doc.lines.len() - 3;
+    let text = h.app.text.clone();
+    h.app.sel.lines = [base].into_iter().collect();
+    h.key(Key::H);
+    assert_eq!(h.app.mesh.tris.len(), 1, "the hidden triangle is not drawn");
+    assert!(h.app.sel.lines.is_empty());
+    assert_eq!(h.app.text, text, "hiding does not change the file");
+    assert!(!h.app.dirty());
+    // Not picked by Select all, and its corners that only it uses are gone.
+    h.app.select_all();
+    assert!(!h.app.sel.lines.contains(&base));
+    assert_eq!(h.app.vertices().len(), 5, "the edge line still uses (0,0,0) and (80,0,0)");
+    // Editing another line keeps it hidden.
+    let t = h.app.text.replace("2 24 0 0 0 80 0 0", "2 24 0 0 0 80 0 1");
+    h.app.commit(t, "Edit");
+    assert_eq!(h.app.mesh.tris.len(), 1);
+    // The text shows it grey.
+    assert!(h.app.hidden_idx.contains(&base));
+    // Alt+H shows it again, selected.
+    h.key_with(Key::H, Modifiers::ALT);
+    assert_eq!(h.app.mesh.tris.len(), 2);
+    assert!(h.app.sel.lines.contains(&base));
+}
+
+#[test]
+fn shift_h_hides_the_rest_and_editing_a_hidden_line_shows_it() {
+    let mut h = Harness::new("3 16 0 0 0 80 0 0 0 80 0\n3 16 200 0 0 220 0 0 200 20 0\n");
+    let base = h.app.doc.lines.len() - 2;
+    h.app.sel.lines = [base].into_iter().collect();
+    h.key_with(Key::H, Modifiers::SHIFT);
+    assert_eq!(h.app.mesh.tris.len(), 1);
+    assert!(h.app.hidden_idx.contains(&(base + 1)));
+    let t = h.app.text.replace("3 16 200 0 0 220 0 0 200 20 0", "3 16 200 0 0 230 0 0 200 20 0");
+    h.app.commit(t, "Edit");
+    assert!(h.app.hidden_idx.is_empty(), "an edited hidden line shows again");
+    assert_eq!(h.app.mesh.tris.len(), 2);
+}
+
+#[test]
+fn ctrl_slash_comments_lines_out_and_back_in() {
+    let mut h = Harness::new("3 16 0 0 0 80 0 0 0 80 0\n2 24 0 0 0 80 0 0\n");
+    let base = h.app.doc.lines.len() - 2;
+    h.app.sel.lines = [base, base + 1].into_iter().collect();
+    h.key_with(Key::Slash, Modifiers::COMMAND);
+    assert!(h.app.text.contains("0 // 3 16 0 0 0 80 0 0 0 80 0\n0 // 2 24 0 0 0 80 0 0"), "{}", h.app.text);
+    assert!(h.app.mesh.tris.is_empty());
+    h.key_with(Key::Slash, Modifiers::COMMAND);
+    assert!(h.app.text.contains("\n3 16 0 0 0 80 0 0 0 80 0\n2 24 0 0 0 80 0 0"), "{}", h.app.text);
+    assert_eq!(h.app.mesh.tris.len(), 1);
+    // One undo step each way.
+    h.key_with(Key::Z, Modifiers::COMMAND);
+    assert!(h.app.text.contains("0 // 3 16"));
+}
+
+#[test]
+fn ctrl_f_finds_and_replace_all_is_one_undo_step() {
+    let mut h = Harness::new("2 24 0 0 0 80 0 0\n2 24 0 0 0 0 80 0\n3 16 0 0 0 80 0 0 0 80 0\n");
+    h.key_with(Key::F, Modifiers::COMMAND);
+    assert!(h.app.find.open);
+    h.app.find.find = "2 24".into();
+    h.app.find_next(true);
+    assert_eq!(h.app.find.note, "1 of 2");
+    let first = h.app.find.hit.unwrap().0;
+    h.app.find_next(true);
+    assert!(h.app.find.hit.unwrap().0 > first, "the next one");
+    h.app.find.with = "2 4".into();
+    h.app.replace_all();
+    assert!(!h.app.text.contains("2 24 "), "{}", h.app.text);
+    assert!(h.app.text.contains("2 4 0 0 0 80 0 0\n2 4 0 0 0 0 80 0"));
+    h.key_with(Key::Z, Modifiers::COMMAND);
+    assert!(h.app.text.contains("2 24 0 0 0 80 0 0\n2 24 0 0 0 0 80 0"));
+    h.frame(vec![]);
+}
+
+#[test]
+fn alt_arrows_move_lines_and_insert_adds_after_the_cursor() {
+    let mut h = Harness::new("2 24 0 0 0 1 0 0\n2 24 0 0 0 2 0 0\n2 24 0 0 0 3 0 0\n");
+    let base = h.app.doc.lines.len() - 3;
+    h.app.sel.lines = [base + 1, base + 2].into_iter().collect();
+    h.key_with(Key::ArrowUp, Modifiers::ALT);
+    let raw = |h: &Harness, i: usize| h.app.doc.lines[i].raw.clone();
+    assert_eq!(raw(&h, base), "2 24 0 0 0 2 0 0");
+    assert_eq!(raw(&h, base + 1), "2 24 0 0 0 3 0 0");
+    assert_eq!(raw(&h, base + 2), "2 24 0 0 0 1 0 0");
+    h.key_with(Key::ArrowDown, Modifiers::ALT);
+    assert_eq!(raw(&h, base + 2), "2 24 0 0 0 3 0 0");
+    h.app.cursor_line = base;
+    h.app.insert_new_line(super::textbar::Insert::Mirrored);
+    assert_eq!(raw(&h, base + 1).trim_end(), "1 16 0 0 0 -1 0 0 0 1 0 0 0 1", "a space left for the name");
+}
+
+#[test]
+fn alt_c_rounds_the_selection_only() {
+    let mut h = Harness::new("2 24 0.123456 0 0 1 0 0\n2 24 0.123456 0 0 0.987654 0 0\n2 24 5.555555 0 0 1 0 0\n");
+    let base = h.app.doc.lines.len() - 3;
+    h.app.sel.lines = [base].into_iter().collect();
+    h.key_with(Key::C, Modifiers::ALT);
+    let p = h.app.config.precision.coords;
+    assert_eq!(p, 4);
+    assert_eq!(h.app.doc.lines[base].raw, "2 24 0.1235 0 0 1 0 0");
+    // The shared corner moves too; the rest of that line does not.
+    assert_eq!(h.app.doc.lines[base + 1].raw, "2 24 0.1235 0 0 0.987654 0 0");
+    assert_eq!(h.app.doc.lines[base + 2].raw, "2 24 5.555555 0 0 1 0 0");
+}
+
+#[test]
+fn the_text_bar_history_goes_back_several_steps_at_once() {
+    let mut h = Harness::new("2 24 0 0 0 1 0 0\n");
+    let start = h.app.text.clone();
+    for k in 2..5 {
+        let t = h.app.text.replace(&format!("0 0 0 {} 0 0", k - 1), &format!("0 0 0 {k} 0 0"));
+        h.app.commit(t, "Edit");
+    }
+    assert_eq!(h.app.history.undo_steps().count(), 3);
+    h.app.history_go(-3);
+    assert_eq!(h.app.text, start);
+    h.app.history_go(2);
+    assert!(h.app.text.contains("0 0 0 3 0 0"));
+    h.frame(vec![]);
+}
+
+#[test]
+fn a_click_on_nothing_in_3d_lets_go_of_the_text_selection() {
+    let mut h = Harness::new("3 16 0 0 0 40 0 0 0 40 0\n2 24 0 0 0 40 0 0\n");
+    let base = h.app.doc.lines.len() - 2;
+    h.app.sel.lines = [base, base + 1].into_iter().collect();
+    h.click(pos2(10.0, H - 10.0));
+    assert!(h.app.sel.lines.is_empty());
+    assert!(h.app.text_deselect, "the text is told to let go");
+    // The whole window: the editor collapses its selection to the caret.
+    let ctx = egui::Context::default();
+    let id = egui::Id::unique("ldps-editor");
+    let raw = || egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1600.0, 1000.0))), ..Default::default() };
+    ctx.run_ui(raw(), |_| {}).drop_without_applying_deltas();
+    let mut state = egui::TextEdit::load_state(&ctx, id).unwrap_or_default();
+    state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(3), egui::text::CCursor::new(40))));
+    state.store(&ctx, id);
+    ctx.run_ui(raw(), |ui| h.app.frame_ui(ui)).drop_without_applying_deltas();
+    let r = egui::TextEdit::load_state(&ctx, id).and_then(|s| s.cursor.char_range()).unwrap();
+    assert_eq!(r.primary, r.secondary, "only the caret is left");
+    assert!(!h.app.text_deselect);
+    assert!(h.app.sel.lines.is_empty(), "and the caret does not select its line again");
+}
+
+#[test]
+fn line_numbers_find_their_rows_far_down_at_any_display_scaling() {
+    use crate::editor::{LineGalleys, Marks, Palette, layout_lines};
+    let text = vec!["5 24 13.182 8.953 -2.5 12.682 5.122 -2.513 13.145 4.25 -2.5 12.742 8.953 -2.502"; 5000].join("\n");
+    for ppp in [1.0f32, 1.25, 1.5, 1.75] {
+        let ctx = egui::Context::default();
+        let info = egui::ViewportInfo { native_pixels_per_point: Some(ppp), ..Default::default() };
+        let raw = egui::RawInput { viewports: std::iter::once((egui::ViewportId::ROOT, info)).collect(), ..Default::default() };
+        ctx.run_ui(raw.clone(), |_| {}).drop_without_applying_deltas();
+        ctx.run_ui(raw, |ui| {
+            let font = egui::FontId::monospace(13.0);
+            let g = layout_lines(ui, &mut LineGalleys::default(), &text, &font, &Palette::new(true), &Marks::default(), 0, 4900..5000);
+            for k in [0, 1000, 3000, 4950, 4999] {
+                let r = g.rows[k].rect();
+                assert_eq!(super::panes::row_at_y(&g, r.top() + 0.5), k, "scaling {ppp}, row {k}");
+                assert_eq!(super::panes::row_at_y(&g, r.bottom() - 0.5), k, "scaling {ppp}, row {k}");
+            }
+        })
+        .drop_without_applying_deltas();
+    }
+}
+
+#[test]
+fn problems_show_the_selection_s_own_by_default() {
+    // Two bent quads; the second is selected.
+    let mut h = Harness::new("4 16 0 0 0 10 0 0 10 10 0 0 10 5\n4 16 20 0 0 30 0 0 30 10 0 20 10 5\n");
+    let base = h.app.doc.lines.len() - 2;
+    let all = h.app.problem_rows().0;
+    assert!(all.len() >= 2, "{:?}", h.app.issues);
+    h.app.sel.lines = [base + 1].into_iter().collect();
+    let (shown, has, only, n) = h.app.problem_rows();
+    assert!(has && only);
+    assert!(n >= 1 && shown.len() < all.len());
+    assert!(shown.iter().all(|&i| h.app.issues[i].line == Some(base + 1)));
+    // Turned off: all again, until the selection is emptied.
+    h.app.panes.problems_all = true;
+    assert_eq!(h.app.problem_rows().0, all);
+    h.app.sel = Default::default();
+    h.app.problem_rows();
+    assert!(!h.app.panes.problems_all, "on again for the next selection");
+    // A selected vertex picks the lines using it.
+    h.app.sel.verts = h.app.doc.lines[base].kind.vertices().iter().take(1).copied().collect();
+    assert!(h.app.problem_rows().0.iter().all(|&i| h.app.issues[i].line == Some(base)));
+}
+
+#[test]
+fn tab_on_a_click_edits_the_subfile_in_place_and_its_modes_work_there() {
+    let dir = std::env::temp_dir().join(format!("ldps-inplace-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("s")).unwrap();
+    std::fs::write(dir.join("s").join("sub.dat"), "0 Sub\n0 BFC CERTIFY CCW\n3 16 0 0 0 40 0 0 0 40 0").unwrap();
+    let mut h = Harness::new("");
+    h.app.path = Some(dir.join("test.dat"));
+    h.app.set_text(part("1 16 0 0 0 1 0 0 0 1 0 0 0 1 s\\sub.dat\n2 24 50 0 0 60 0 0"), true);
+    let top = h.app.doc.lines.len() - 2;
+    h.app.settings.inline_edit = true;
+    h.app.tools.mode = EditMode::Vertices;
+    h.frame(vec![]);
+    let part_tab = h.app.tabs.current().id;
+    // A click on the subfile's face: it becomes the file edited, shown in the part's text.
+    let face = h.at([10.0, 10.0, 0.0]);
+    h.click(face);
+    assert_eq!(h.app.tabs.current().root, Some(part_tab), "editing the subfile");
+    let v = h.app.inline_view().expect("the part's text, with the subfile in it");
+    assert_eq!(v.host, Some(part_tab));
+    assert!(v.text.contains("s\\sub.dat\n0 Sub\n0 BFC CERTIFY CCW\n3 16 0 0 0 40 0 0 0 40 0\n2 24"), "{}", v.text);
+    let block = v.segs.iter().find(|s| s.block).unwrap();
+    assert_eq!((block.tab, block.ref_line, block.rows), (None, top, 3));
+    // Vertex mode picks the subfile's own corner.
+    let corner = h.at([40.0, 0.0, 0.0]);
+    h.click(corner);
+    assert_eq!(h.app.sel.verts.len(), 1, "{:?}", h.app.sel);
+    assert_eq!(h.app.sel.verts.first().unwrap().f(), [40.0, 0.0, 0.0]);
+    // Moving it edits the subfile.
+    h.key(Key::G);
+    h.typed("x5");
+    h.key(Key::Enter);
+    assert!(h.app.text.contains("3 16 0 0 0 45 0 0 0 40 0"), "{}", h.app.text);
+    // A click on the part's own line: back to the part, the subfile still unfolded.
+    let line = h.at([55.0, 0.0, 0.0]);
+    h.app.tools.mode = EditMode::Primitives;
+    h.click(line);
+    assert_eq!(h.app.tabs.current().id, part_tab);
+    assert!(h.app.inline_view().is_some_and(|v| v.host.is_none() && v.segs.iter().any(|s| s.block)));
+}
+
+#[test]
+fn tab_on_vertex_clicks_go_into_the_copy_whose_corner_they_hit() {
+    let dir = std::env::temp_dir().join(format!("ldps-corners-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("s")).unwrap();
+    std::fs::write(
+        dir.join("s").join("sub.dat"),
+        "0 Sub\n0 BFC CERTIFY CCW\n3 16 0 0 0 40 0 0 0 40 0\n4 16 0 0 0 0 40 0 0 40 40 0 0 40",
+    )
+    .unwrap();
+    let mut h = Harness::new("");
+    h.app.path = Some(dir.join("test.dat"));
+    h.app.set_text(
+        part("1 16 0 0 0 1 0 0 0 1 0 0 0 1 s\\sub.dat\n1 16 80 0 0 1 0 0 0 1 0 0 0 1 s\\sub.dat\n4 16 -60 0 0 -20 0 0 -20 40 0 -60 40 0"),
+        true,
+    );
+    h.app.settings.inline_edit = true;
+    h.app.tools.mode = EditMode::Vertices;
+    h.frame(vec![]);
+    let part_tab = h.app.tabs.current().id;
+    // From the part: a corner of the first copy goes into it, picked.
+    let c = h.at([40.0, 0.0, 0.0]);
+    h.click(c);
+    assert_eq!(h.app.tabs.current().root, Some(part_tab), "editing the subfile");
+    assert_eq!(h.app.mesh.active_instance, Some(0));
+    assert_eq!(h.app.sel.verts.iter().map(|v| v.f()).collect::<Vec<_>>(), vec![[40.0, 0.0, 0.0]], "the corner clicked");
+    // A corner of the second copy: into that copy, picked.
+    let c = h.at([120.0, 0.0, 0.0]);
+    h.click(c);
+    assert_eq!(h.app.mesh.active_instance, Some(1), "the second copy");
+    assert_eq!(h.app.sel.verts.iter().map(|v| v.f()).collect::<Vec<_>>(), vec![[40.0, 0.0, 0.0]], "its corner, in the subfile");
+    // Drawn around the second copy now: the first copy's corner is at -80.
+    let c = h.at([-80.0, 40.0, 0.0]);
+    h.click(c);
+    assert_eq!(h.app.tabs.current().root, Some(part_tab), "still the subfile: {}", h.app.status);
+    assert_eq!(h.app.mesh.active_instance, Some(0), "the first copy again");
+    assert_eq!(h.app.sel.verts.iter().map(|v| v.f()).collect::<Vec<_>>(), vec![[0.0, 40.0, 0.0]]);
+}
+

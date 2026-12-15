@@ -11,6 +11,8 @@ const TYPING_MERGE: Duration = Duration::from_millis(1200);
 struct Step {
     text: String,
     label: String,
+    /// When the change was made.
+    when: Instant,
 }
 
 #[derive(Default)]
@@ -38,9 +40,12 @@ impl History {
         self.last_typing = typing.then(|| (now, label.to_string()));
         self.redo.clear();
         if merge {
+            if let Some(s) = self.undo.last_mut() {
+                s.when = now;
+            }
             return;
         }
-        self.undo.push(Step { text: before.to_string(), label: label.to_string() });
+        self.undo.push(Step { text: before.to_string(), label: label.to_string(), when: now });
         if self.undo.len() > LIMIT {
             self.undo.remove(0);
         }
@@ -49,14 +54,14 @@ impl History {
     /// The text to go back to, given the current text.
     pub fn undo(&mut self, current: &str) -> Option<(String, String)> {
         let step = self.undo.pop()?;
-        self.redo.push(Step { text: current.to_string(), label: step.label.clone() });
+        self.redo.push(Step { text: current.to_string(), label: step.label.clone(), when: step.when });
         self.last_typing = None;
         Some((step.text, step.label))
     }
 
     pub fn redo(&mut self, current: &str) -> Option<(String, String)> {
         let step = self.redo.pop()?;
-        self.undo.push(Step { text: current.to_string(), label: step.label.clone() });
+        self.undo.push(Step { text: current.to_string(), label: step.label.clone(), when: step.when });
         self.last_typing = None;
         Some((step.text, step.label))
     }
@@ -74,9 +79,14 @@ impl History {
         self.undo.iter().map(|s| s.label.as_str())
     }
 
-    /// Labels of the steps that can be redone, next first.
-    pub fn redo_labels(&self) -> impl Iterator<Item = &str> {
-        self.redo.iter().rev().map(|s| s.label.as_str())
+    /// The steps that can be undone, oldest first, with when they were made.
+    pub fn undo_steps(&self) -> impl Iterator<Item = (&str, Instant)> {
+        self.undo.iter().map(|s| (s.label.as_str(), s.when))
+    }
+
+    /// The steps that can be redone, next first, with when they were made.
+    pub fn redo_steps(&self) -> impl Iterator<Item = (&str, Instant)> {
+        self.redo.iter().rev().map(|s| (s.label.as_str(), s.when))
     }
 
     pub fn undo_label(&self) -> Option<&str> {
@@ -116,5 +126,16 @@ mod tests {
         h.record("b", "Typing");
         h.record("c", "Edit header");
         assert_eq!(h.undo_labels().count(), 3);
+    }
+
+    #[test]
+    fn steps_keep_when_they_were_made_through_undo_and_redo() {
+        let mut h = History::default();
+        h.record("a", "Move");
+        let t = h.undo_steps().next().unwrap().1;
+        h.undo("b");
+        assert_eq!(h.redo_steps().next(), Some(("Move", t)));
+        h.redo("a");
+        assert_eq!(h.undo_steps().next(), Some(("Move", t)));
     }
 }

@@ -42,6 +42,8 @@ pub struct Settings {
     #[serde(default)]
     pub version: u32,
     pub reopen_last_file: bool,
+    /// AI agents may reach the open window through `--mcp` (off by default).
+    pub allow_agents: bool,
     pub autosave_minutes: u32,
     pub recent_files: Vec<PathBuf>,
 
@@ -135,6 +137,7 @@ impl Default for Settings {
             main_colour: 16,
             version: SETTINGS_VERSION,
             reopen_last_file: true,
+            allow_agents: false,
             autosave_minutes: 2,
             recent_files: vec![],
             theme: Theme::Dark,
@@ -166,7 +169,7 @@ impl Default for Settings {
             sidebar_width: 250.0,
             line_width: 1.5,
             ortho_views: true,
-            cond_own_colour: true,
+            cond_own_colour: false,
             cond_colour: [70, 140, 255],
             edge_own_colour: true,
             edge_colour: [12, 12, 14],

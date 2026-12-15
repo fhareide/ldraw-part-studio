@@ -16,7 +16,9 @@ pub struct ShellState {
     pub show_about: bool,
     pub show_shortcuts: bool,
     pub close_now: bool,
-    /// Autosaves found at start, offered for recovery.
+    /// Autosaves found at start that differ from their files: offered in a
+    /// bar over the text of the file they belong to (or its part), and under
+    /// File > Recover unsaved work.
     pub recovery: Vec<Autosave>,
 }
 
@@ -72,7 +74,28 @@ pub fn clear_autosave(original: Option<&Path>) {
     let _ = std::fs::remove_file(autosave_dir().join(name + ".path"));
 }
 
+/// The autosaves left by a session that did not close, except those with
+/// nothing to recover (the same text as the file), which are removed.
 pub fn find_autosaves() -> Vec<Autosave> {
+    let mut out = all_autosaves();
+    out.retain(|a| {
+        let keep = worth_keeping(a);
+        if !keep {
+            discard(a);
+        }
+        keep
+    });
+    out
+}
+
+/// Whether an autosave holds anything its file does not.
+fn worth_keeping(a: &Autosave) -> bool {
+    let kept = std::fs::read_to_string(&a.file).unwrap_or_default().replace("\r\n", "\n");
+    let on_disk = a.original.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).map(|t| t.replace("\r\n", "\n"));
+    !kept.trim().is_empty() && on_disk.as_deref() != Some(kept.as_str())
+}
+
+fn all_autosaves() -> Vec<Autosave> {
     let Ok(rd) = std::fs::read_dir(autosave_dir()) else { return vec![] };
     let mut out: Vec<Autosave> = rd
         .flatten()
@@ -177,6 +200,7 @@ impl App {
                         let _ = self.settings.save();
                     }
                 });
+                self.recovery_menu(ui);
                 ui.separator();
                 for a in [Save, SaveAs, SaveAll, Reload, RevealFile] {
                     self.menu_item(ui, a);
@@ -223,7 +247,7 @@ impl App {
                 ui.separator();
                 self.menu_item(ui, Measure);
                 ui.separator();
-                for a in [FixAll, RoundAll] {
+                for a in [FixAll, RoundAll, RoundSelection] {
                     self.menu_item(ui, a);
                 }
             });
@@ -289,6 +313,14 @@ impl App {
                     self.dock.show(Pane::Problems);
                 }
                 ui.separator();
+                if let Some(n) = self.agents_connected() {
+                    let (t, tip) = match n {
+                        0 => (RichText::new("Agents allowed").weak(), "AI agents may reach this window (Settings > Agents); none is connected"),
+                        _ => (RichText::new("Agent connected").color(ui.visuals().warn_fg_color), "An AI agent is connected to this window (Settings > Agents)"),
+                    };
+                    ui.label(t).on_hover_text(tip);
+                    ui.separator();
+                }
                 ui.label(RichText::new(format!("built in {:.1} ms", self.build_ms)).weak());
                 ui.separator();
                 ui.label(format!("{} triangles", self.mesh.tris.len()));
@@ -302,24 +334,25 @@ impl App {
         });
     }
 
-    /// Modal dialogs and floating windows.
+    /// Modal dialogs and floating windows (see [`dialog_frame`]).
     pub(super) fn dialogs(&mut self, ctx: &egui::Context) {
         if let Some(after) = self.confirm.clone() {
             let mut answer = None;
-            egui::Modal::new(egui::Id::unique("confirm-save")).show(ctx, |ui| {
-                ui.set_width(380.0);
+            egui::Modal::new(egui::Id::unique("confirm-save")).frame(dialog_frame(ctx)).show(ctx, |ui| {
+                ui.set_width(400.0);
                 ui.heading("Save changes?");
-                ui.add_space(6.0);
+                ui.add_space(10.0);
                 ui.label(format!("{} has changes that are not saved.", self.file_name()));
-                ui.add_space(12.0);
-                ui.horizontal(|ui| {
-                    if ui.button("Save").clicked() {
+                ui.add_space(20.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    if dialog_button(ui, "Save", true).clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                         answer = Some(0);
                     }
-                    if ui.button("Don't save").clicked() {
+                    if dialog_button(ui, "Don't save", false).clicked() {
                         answer = Some(1);
                     }
-                    if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    if dialog_button(ui, "Cancel", false).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                         answer = Some(2);
                     }
                 });
@@ -345,45 +378,8 @@ impl App {
             }
         }
 
-        if !self.shell.recovery.is_empty() {
-            let mut done: Vec<usize> = vec![];
-            let mut open: Option<usize> = None;
-            egui::Window::new("Recover unsaved work")
-                .collapsible(false)
-                .resizable(false)
-                .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-                .show(ctx, |ui| {
-                    ui.label("These changes were saved automatically but never saved to their file:");
-                    ui.add_space(6.0);
-                    for (i, a) in self.shell.recovery.iter().enumerate() {
-                        ui.horizontal(|ui| {
-                            let name = a.original.as_ref().map_or("untitled".into(), |p| p.display().to_string());
-                            ui.label(format!("{name}  ({})", ago(a.when)));
-                            if ui.button("Recover").clicked() {
-                                open = Some(i);
-                            }
-                            if ui.button("Discard").clicked() {
-                                done.push(i);
-                            }
-                        });
-                    }
-                    ui.add_space(6.0);
-                    if ui.button("Discard all").clicked() {
-                        done = (0..self.shell.recovery.len()).collect();
-                    }
-                });
-            if let Some(i) = open {
-                let a = self.shell.recovery.remove(i);
-                self.recover(&a);
-            }
-            for i in done.into_iter().rev() {
-                let a = self.shell.recovery.remove(i);
-                discard(&a);
-            }
-        }
-
         if self.shell.show_about {
-            egui::Modal::new(egui::Id::unique("about")).show(ctx, |ui| {
+            egui::Modal::new(egui::Id::unique("about")).frame(dialog_frame(ctx)).show(ctx, |ui| {
                 ui.set_width(400.0);
                 ui.heading("LDraw Part Studio");
                 ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
@@ -393,10 +389,12 @@ impl App {
                 );
                 ui.add_space(6.0);
                 ui.label("MIT licence. Inspired by LDPartEditor by Nils Schmidt. LDraw is a trademark of the Estate of James Jessiman.");
-                ui.add_space(10.0);
-                if ui.button("Close").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                    self.shell.show_about = false;
-                }
+                ui.add_space(18.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if dialog_button(ui, "Close", true).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        self.shell.show_about = false;
+                    }
+                });
             });
         }
 
@@ -481,21 +479,156 @@ impl App {
         self.palette(ctx);
     }
 
-    fn recover(&mut self, a: &Autosave) {
-        let Ok(text) = std::fs::read_to_string(&a.file) else { return };
-        match &a.original {
-            Some(p) if p.is_file() => {
-                self.open(p.clone());
-                self.commit(text, "Recovered changes");
-            }
-            _ => {
-                self.path = None;
-                self.set_text(String::new(), true);
-                self.commit(text, "Recovered changes");
+    /// The autosaves for the file being edited, and for subfiles of it next
+    /// to it (`s\name.dat` it refers to), as indices into the list.
+    pub(super) fn recovery_here(&self) -> Vec<usize> {
+        let Some(path) = self.path.as_deref() else { return vec![] };
+        let dir = path.parent();
+        let refs: std::collections::HashSet<String> = self
+            .doc
+            .lines
+            .iter()
+            .filter_map(|l| match &l.kind {
+                ldps_core::model::Kind::Ref(r) => Some(ldps_core::model::normalize_name(&r.file)),
+                _ => None,
+            })
+            .collect();
+        (0..self.shell.recovery.len())
+            .filter(|&i| {
+                let Some(o) = &self.shell.recovery[i].original else { return false };
+                super::tabs::same_file(o, path)
+                    || dir.is_some_and(|d| {
+                        let name = o.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                        let in_s = o.parent().is_some_and(|p| super::tabs::same_file(p, &d.join("s")) || p == d.join("s"));
+                        in_s && refs.contains(&ldps_core::model::normalize_name(&format!("s\\{name}")))
+                    })
+            })
+            .collect()
+    }
+
+    /// A bar over the text: changes kept from a session that did not close.
+    pub(super) fn recovery_bar(&mut self, ui: &mut egui::Ui) {
+        let here = self.recovery_here();
+        if here.is_empty() {
+            return;
+        }
+        let names: Vec<String> = here
+            .iter()
+            .map(|&i| {
+                let a = &self.shell.recovery[i];
+                let o = a.original.as_deref();
+                let name = match (o, self.path.as_deref()) {
+                    (Some(o), Some(p)) if super::tabs::same_file(o, p) => o.file_name().map_or(String::new(), |n| n.to_string_lossy().into()),
+                    (Some(o), _) => format!("s\\{}", o.file_name().map_or(String::new(), |n| n.to_string_lossy().into())),
+                    _ => "untitled".into(),
+                };
+                format!("{name} ({})", ago(a.when))
+            })
+            .collect();
+        let mut restore = false;
+        let mut drop = false;
+        egui::Frame::NONE
+            .fill(ui.visuals().warn_fg_color.gamma_multiply(0.15))
+            .inner_margin(egui::Margin::symmetric(10, 6))
+            .corner_radius(4)
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(format!("Changes not saved when the app last closed: {}", names.join(", ")));
+                    restore = ui.button("Restore").on_hover_text("Put the changes back (not saved until you save)").clicked();
+                    drop = ui.button("Discard").clicked();
+                });
+            });
+        ui.add_space(4.0);
+        for i in here.into_iter().rev() {
+            if restore || drop {
+                let a = self.shell.recovery.remove(i);
+                if restore {
+                    self.recover(&a);
+                } else {
+                    discard(&a);
+                }
             }
         }
+    }
+
+    /// File > Recover unsaved work: every autosave left, each to restore or discard.
+    pub(super) fn recovery_menu(&mut self, ui: &mut egui::Ui) {
+        if self.shell.recovery.is_empty() {
+            return;
+        }
+        let mut restore = None;
+        let mut drop = vec![];
+        ui.menu_button(format!("Recover unsaved work ({})", self.shell.recovery.len()), |ui| {
+            for (i, a) in self.shell.recovery.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    let name = a.original.as_ref().map_or("untitled".into(), |p| p.display().to_string());
+                    ui.label(format!("{name}  ({})", ago(a.when)));
+                    if ui.small_button("Restore").clicked() {
+                        restore = Some(i);
+                    }
+                    if ui.small_button("Discard").clicked() {
+                        drop.push(i);
+                    }
+                });
+            }
+            ui.separator();
+            if ui.button("Discard all").clicked() {
+                drop = (0..self.shell.recovery.len()).collect();
+            }
+        });
+        if let Some(i) = restore {
+            let a = self.shell.recovery.remove(i);
+            self.recover(&a);
+        }
+        for i in drop.into_iter().rev() {
+            let a = self.shell.recovery.remove(i);
+            discard(&a);
+        }
+    }
+
+    /// Put an autosave's text back: into its tab if it is open (the current
+    /// file or a subfile of it, without switching), else into a new tab with
+    /// its own path, saved or not. It stays unsaved until saved.
+    pub(super) fn recover(&mut self, a: &Autosave) {
+        let Ok(text) = std::fs::read_to_string(&a.file) else { return };
+        let text = text.replace("\r\n", "\n");
         discard(a);
-        self.set_status("Recovered unsaved changes: save to keep them");
+        let Some(p) = a.original.clone() else {
+            self.new_tab();
+            self.commit(text, "Recovered changes");
+            return self.set_status("Recovered an untitled file: save it to keep it");
+        };
+        let name = p.file_name().map_or(String::new(), |n| n.to_string_lossy().into());
+        match (0..self.tabs.list.len()).find(|&i| self.tab_path(i).is_some_and(|q| super::tabs::same_file(q, &p))) {
+            Some(i) if i == self.tabs.active => self.commit(text, "Recovered changes"),
+            Some(i) => {
+                let s = self.tabs.list[i].stash.as_mut().expect("inactive tabs are stashed");
+                let before = std::mem::replace(&mut s.text, text);
+                s.history.record(&before, "Recovered changes");
+                s.doc = ldps_core::Document::parse(&s.text);
+                self.rebuild();
+            }
+            None => {
+                // A subfile of this part, drawn in it; or any other file.
+                let sub = self.path.as_deref().and_then(|me| me.parent()).is_some_and(|d| p.parent() == Some(&d.join("s")));
+                let on_disk = std::fs::read_to_string(&p).ok().map(|t| t.replace("\r\n", "\n"));
+                let id = self.new_tab_id();
+                let mut tab = super::tabs::Tab::new(id);
+                if sub {
+                    tab.root = Some(self.tabs.tree_id());
+                    tab.ref_name = Some(ldps_core::model::normalize_name(&format!("s\\{name}")));
+                }
+                let i = self.push_tab_behind(tab, Some(p.clone()), text, ldps_core::model::Eol::CrLf);
+                if let Some(s) = self.tabs.list[i].stash.as_mut() {
+                    s.saved_text = on_disk.unwrap_or_default();
+                }
+                if !sub {
+                    self.activate(i);
+                }
+                self.rebuild();
+            }
+        }
+        self.set_status(format!("Restored the unsaved changes to {name}: save to keep them"));
     }
 
     fn palette(&mut self, ctx: &egui::Context) {
@@ -579,4 +712,87 @@ impl App {
 /// "Don't save": the autosave for this file is no longer wanted either.
 fn shell_discard_current(app: &mut App) {
     clear_autosave(app.path.as_deref());
+}
+
+/// The frame of a modal dialog: more room inside than a menu gets.
+pub(super) fn dialog_frame(ctx: &egui::Context) -> egui::Frame {
+    egui::Frame::popup(&ctx.global_style()).inner_margin(egui::Margin::symmetric(24, 20)).corner_radius(8)
+}
+
+/// A dialog's button, a little larger than others; the main one filled
+/// with the accent colour.
+pub(super) fn dialog_button(ui: &mut egui::Ui, label: &str, main: bool) -> egui::Response {
+    let mut b = egui::Button::new(label).min_size(egui::vec2(88.0, 30.0));
+    if main {
+        b = b.fill(ui.visuals().selection.bg_fill);
+    }
+    ui.add(b)
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+    use crate::actions::Keymap;
+    use crate::dock::Dock;
+    use crate::settings::Settings;
+
+    /// A part on disk that refers to `s\ps01.dat` (not on disk), with
+    /// autosaves of both and one of the part's text as it is on disk.
+    fn setup(tag: &str) -> (App, PathBuf, Vec<Autosave>) {
+        let dir = std::env::temp_dir().join(format!("ldps-recover-{tag}-{}", std::process::id()));
+        let keep = dir.join("autosave");
+        std::fs::create_dir_all(&keep).unwrap();
+        let part = dir.join("p.dat");
+        let text = "0 P\n1 16 0 0 0 1 0 0 0 1 0 0 0 1 s\\ps01.dat\n";
+        std::fs::write(&part, text).unwrap();
+        let save = |name: &str, body: &str, original: PathBuf| {
+            let f = keep.join(name);
+            std::fs::write(&f, body).unwrap();
+            Autosave { file: f, original: Some(original), when: SystemTime::now() }
+        };
+        let list = vec![
+            save("p.dat", "0 P changed\n1 16 0 0 0 1 0 0 0 1 0 0 0 1 s\\ps01.dat\n", part.clone()),
+            save("ps01.dat", "0 Half\n3 16 0 0 0 1 0 0 0 1 0\n", dir.join("s").join("ps01.dat")),
+            save("same.dat", text, part.clone()),
+        ];
+        let mut app = App::bare(Settings::default(), Keymap::default(), None, Dock::default(), None);
+        app.path = Some(part.clone());
+        app.set_text(text.into(), true);
+        app.saved_text = app.text.clone();
+        (app, dir, list)
+    }
+
+    #[test]
+    fn an_autosave_the_same_as_its_file_is_not_offered() {
+        let (_, _, list) = setup("same");
+        assert!(worth_keeping(&list[0]) && worth_keeping(&list[1]));
+        assert!(!worth_keeping(&list[2]));
+    }
+
+    #[test]
+    fn the_bar_offers_the_part_and_its_subfile_and_restores_both_without_switching() {
+        let (mut app, dir, mut list) = setup("bar");
+        list.pop();
+        // An autosave of some other file is not offered here.
+        let other = dir.join("autosave").join("o.dat");
+        std::fs::write(&other, "0 O\n").unwrap();
+        list.push(Autosave { file: other, original: Some(dir.join("other.dat")), when: SystemTime::now() });
+        app.shell.recovery = list;
+        assert_eq!(app.recovery_here(), vec![0, 1]);
+        let here = app.tabs.active;
+        for i in [1, 0] {
+            let a = app.shell.recovery.remove(i);
+            app.recover(&a);
+        }
+        assert_eq!(app.tabs.active, here, "still in the part");
+        assert!(app.text.starts_with("0 P changed"));
+        assert!(app.dirty());
+        // The subfile is a tab of the part, with its own path, not saved yet.
+        let sub = app.tabs.list.iter().position(|t| t.ref_name.as_deref() == Some("s/ps01.dat")).expect("a tab for the subfile");
+        assert_eq!(app.tab_path(sub), Some(dir.join("s").join("ps01.dat").as_path()));
+        assert!(app.tab_dirty(sub));
+        // Drawn and checked with the part: no missing file.
+        assert!(app.mesh.tris.len() == 1, "the subfile's triangle is drawn");
+        assert_eq!(app.shell.recovery.len(), 1, "the other file's autosave stays for File > Recover");
+    }
 }

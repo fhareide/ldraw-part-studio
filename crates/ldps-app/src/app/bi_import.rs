@@ -378,7 +378,9 @@ impl App {
             author: self.settings.author_line(),
             extra,
         };
-        let (files, st) = build_part(&parse_obj(&text), &info, &ImportOptions::default());
+        // Studs stay as they came: they are suggested as stud.dat below.
+        let opts = ImportOptions { stud_primitives: false, ..ImportOptions::default() };
+        let (files, st) = build_part(&parse_obj(&text), &info, &opts);
         let folder = PathBuf::from(self.settings.import_folder.trim()).join("parts");
         let mut paths = vec![];
         for f in &files {
@@ -387,8 +389,9 @@ impl App {
         }
         let exists = paths.iter().filter(|(_, p, _)| p.exists()).count();
         self.open_built_files(paths);
+        self.suggest_after_import(&st.stud_blocks);
         let mut note = format!(
-            "Opened {design}.dat: {} faces, {} edge and {} conditional lines, {} studs, {} colour{}. Not saved yet.",
+            "Opened {design}.dat: {} faces, {} edge and {} conditional lines, {} studs, {} colour{}. Not saved yet. Primitives lists what could be replaced: compare Before and After, then Replace.",
             st.triangles + st.quads,
             st.edges,
             st.conds,

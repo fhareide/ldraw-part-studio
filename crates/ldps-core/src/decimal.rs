@@ -115,6 +115,27 @@ impl Dec {
     pub fn neg(&self) -> Dec {
         Dec { m: -self.m, s: self.s }
     }
+
+    /// Floating-point noise cut off, as LDPE does: in a number with six or
+    /// more decimals, a run of four `0`s or four `9`s with more digits after
+    /// it ends the number there (`1.20000004` -> `1.2`, `0.99999996` -> `1`).
+    /// Anything else is left alone.
+    pub fn denoise(&self) -> Dec {
+        let s = self.s as usize;
+        if s < 6 {
+            return *self;
+        }
+        let digits = self.m.unsigned_abs().to_string();
+        let frac = if digits.len() < s { format!("{}{digits}", "0".repeat(s - digits.len())) } else { digits[digits.len() - s..].to_string() };
+        let b = frac.as_bytes();
+        for k in 0..s - 4 {
+            let run = &b[k..k + 4];
+            if run.iter().all(|&c| c == b'0') || run.iter().all(|&c| c == b'9') {
+                return self.round(k as u32);
+            }
+        }
+        *self
+    }
 }
 
 impl FromStr for Dec {
@@ -266,6 +287,13 @@ mod tests {
         assert_eq!(d("0.0005").round(3), d("0.001"));
         assert_eq!(d("-0.0005").round(3), d("-0.001"));
         assert_eq!(d("0.00049999").round(3), Dec::ZERO);
+        // Float noise.
+        assert_eq!(d("1.20000004").denoise(), d("1.2"));
+        assert_eq!(d("0.99999996").denoise(), d("1"));
+        assert_eq!(d("-0.12399996").denoise(), d("-0.124"));
+        assert_eq!(d("0.70710678").denoise(), d("0.70710678"));
+        assert_eq!(d("10.00005").denoise(), d("10.00005"), "too few decimals to be noise");
+        assert_eq!(d("2.5000001").denoise(), d("2.5"));
         assert_eq!(d("2.675").round(2), d("2.68")); // 2.675 is 2.67499.. as f64
         assert_eq!(d("1.23").round(5), d("1.23"));
         assert_eq!(d("9.9996").round(3), d("10"));
