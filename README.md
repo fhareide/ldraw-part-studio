@@ -48,8 +48,10 @@ cargo run --release -p ldps-app -- path/to/part.dat
   closed. The Window menu reopens them and resets the layout, which is saved
   between sessions.
 - **Menus:** File (with Open recent), Edit, Select, View, Geometry, Tools,
-  Window and Help. Every command has one entry point, so menus, the tool bars,
-  the command palette (Ctrl+Shift+P) and shortcuts all do the same thing.
+  Window and Help. There is no tool bar: the search box at the right of the
+  menu bar opens the command palette (Ctrl+Shift+P). Every command has one
+  entry point, so menus, the palette and shortcuts all do the same thing.
+  Panels keep their own commands in a ⋯ menu.
 - **Settings (Ctrl+,):** library folder, author and licence for new parts,
   autosave, theme, interface scale (Ctrl+Plus / Ctrl+Minus / Ctrl+0), accent
   colour, editor font, mouse scheme, display options, background colours,
@@ -71,9 +73,21 @@ cargo run --release -p ldps-app -- path/to/part.dat
   wireframe (Z: the sides of every face plus edge and conditional lines), every
   conditional line (Shift+C), BFC colours (B), smooth shading (curved where
   conditional lines say so), lighting.
+- **3D view header** (as in Blender): what a click picks (vertices 1, edge
+  lines 2, conditional lines 3, faces and subfiles 4, everything 5;
+  Shift-click combines types), the View, Select and Geometry menus, grid step,
+  Persp/Ortho (O), an **Overlays** popover (edge and conditional lines, wires
+  on faces, BFC colours, dots on all vertices (V), axis gizmo, the part around
+  a subfile, statistics) and shading buttons: wireframe, solid, solid smooth
+  (Unlit is in View > Shading). The normal view is solid with thin wires on
+  every face.
+- **Axis gizmo** in the top-right corner: click an axis to look along it.
+- **Adjust last tool:** after Edger, Unificator, Rectifier, Slice or
+  Intersector runs from a menu, its options float over the bottom left of the
+  3D view; changing one runs the tool again in place of its last step.
 - **Views:** Front, Top, Left, Iso and the others snap to an orthographic view
   (top and bottom look exactly straight down and up); orbiting goes back to
-  perspective. Num 5 switches between the two by hand.
+  perspective. O switches between the two by hand.
 - Settings, the layout and the keymap live in `%APPDATA%\LDraw Part Studio`,
   `~/Library/Application Support/LDraw Part Studio` or
   `~/.config/ldraw-part-studio`.
@@ -153,9 +167,34 @@ It follows the library's rules and checks every file name against your library:
 The lines are shown before they go in, with notes on any split, and are
 inserted after the selection as one undo step.
 
+### Header
+
+The Header panel (Window menu) shows every header line as a field, so the
+header can be written without a separate program. It stays in step with the
+text both ways: change a field and only that line changes (a missing line is
+added where the specification puts it, an emptied one removed); type in the
+text and the fields follow. A burst of typing in a field is one undo step.
+
+- **Description, Name, Author:** *From file* fills `Name:` with the file name
+  and the folder its type belongs in (`s\`, `48\`, `8\`); *Me* fills the author
+  from Settings > General.
+- **Type:** Unofficial, the type, the Alias and Flexible Section qualifiers, and
+  the release (`ORIGINAL` or `UPDATE YYYY-RR`).
+- **Licence, BFC, Category:** chosen from the official lists. Category shows
+  what the description already implies.
+- **Help, Keywords:** one header line per row.
+- **Command line, Preview, History:** history as a table; *Add history line*
+  adds today's date and your user name.
+- **Tidy** puts the header in the standard order with a blank line between
+  groups. Other comments among the header lines keep their order below it.
+- A file with no header gets an **Add a header** button: name and type from
+  the file's folder, author and licence from Settings, `BFC CERTIFY CCW`.
+
+The header's problems are listed under the fields, with their fixes.
+
 ### Geometry tools
 
-In the Geometry window (toolbar or Tools menu), on the whole file or only the
+In the Geometry window (or the Tools menu, with the adjust-last-tool box), on the whole file or only the
 selection. Each run is one undo step; original vertices are never rounded,
 only new points.
 
@@ -226,6 +265,7 @@ target/release/ldps check part.dat                  # problems (warnings and err
 target/release/ldps check parts/ --min info --json  # a whole folder, as JSON
 target/release/ldps fix part.dat --write            # apply all automatic fixes
 target/release/ldps fix part.dat --code bowtie      # only some fixes (prints result)
+target/release/ldps fix parts/ --header --write     # fix the header of every file in a folder
 target/release/ldps round part.dat --coords 3 --matrix 4 --write
 target/release/ldps tool edger part.dat --write      # add missing edge/conditional lines
 target/release/ldps tool unify part.dat --tolerance 0.01
@@ -254,7 +294,17 @@ The library is found from `--library`, `$LDRAWDIR`, or common locations such as
 | `bfc-syntax`, `bfc-invertnext`, `bfc-certify-late` | error | |
 | `bfc-uncertified`, `bfc-certify-repeated` | warning | |
 | `bfc-cw`, `precision`, `mixed-line-endings` | info | round (precision) |
-| `header-*` (title, Name, Author, !LDRAW_ORG, !LICENSE, order, !HISTORY) | error/warning | Name: from file name |
+| `header-title`, `header-name`, `header-author`, `header-license` | error | |
+| `header-name-mismatch` | error | Name: from file name |
+| `header-type`, `header-history` | error/warning | |
+| `header-order` | warning (info for optional lines) | tidy the header |
+| `header-name-folder`, `header-type-folder` | warning | folder or type from the file's place |
+| `header-description` | warning/info | `~` for subparts, `=` for aliases, pad sizes (`Brick  2 x  4`), tabs |
+| `header-category` | warning | |
+| `header-keywords` | info | remove repeats, rewrap at 80 characters |
+| `header-preview` | warning | remove the default `!PREVIEW` |
+| `header-obsolete` | warning | `0 LDRAW_ORG` to `0 !LDRAW_ORG` |
+| `header-help`, `header-needs-work` | info | |
 | `encoding` | warning | |
 
 ## Results on the official library

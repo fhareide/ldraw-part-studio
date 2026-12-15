@@ -25,6 +25,23 @@ pub enum EditMode {
     Vertices,
 }
 
+/// What a click or box picks when selecting lines: edge lines, conditional
+/// lines, faces (triangles, quads and subfile references), or any mix.
+pub const T_LINES: u8 = 1;
+pub const T_CONDS: u8 = 2;
+pub const T_FACES: u8 = 4;
+pub const ALL_TYPES: u8 = T_LINES | T_CONDS | T_FACES;
+
+/// Which select type a line belongs to (0 for comments and the like).
+pub fn type_mask(k: &Kind) -> u8 {
+    match k {
+        Kind::Line(_) => T_LINES,
+        Kind::Cond(_) => T_CONDS,
+        Kind::Tri(_) | Kind::Quad(_) | Kind::Ref(_) => T_FACES,
+        _ => 0,
+    }
+}
+
 #[derive(Default)]
 pub struct Selection {
     /// Selected lines (from the text cursor or a pick in 3D).
@@ -61,6 +78,8 @@ pub struct Grab {
 
 pub struct ToolState {
     pub mode: EditMode,
+    /// In line mode: which kinds of line can be picked.
+    pub types: u8,
     pub grid: f64,
     pub grab: Option<Grab>,
     box_start: Option<Pos2>,
@@ -83,10 +102,34 @@ pub struct ToolState {
     verts_cache: (u64, Vec<Vertex>),
 }
 
+impl ToolState {
+    /// Whether line mode picks exactly this one type.
+    pub fn selects(&self, t: u8) -> bool {
+        self.mode == EditMode::Primitives && self.types == t
+    }
+
+    /// Pick only this type of line (Shift adds it to the others instead).
+    pub fn select_only(&mut self, t: u8) {
+        self.mode = EditMode::Primitives;
+        self.types = t;
+    }
+
+    pub fn toggle_type(&mut self, t: u8) {
+        if self.mode != EditMode::Primitives {
+            self.mode = EditMode::Primitives;
+            self.types = t;
+            return;
+        }
+        let n = self.types ^ t;
+        self.types = if n == 0 { t } else { n };
+    }
+}
+
 impl Default for ToolState {
     fn default() -> Self {
         ToolState {
             mode: EditMode::Primitives,
+            types: ALL_TYPES,
             grid: 1.0,
             grab: None,
             box_start: None,
@@ -120,7 +163,7 @@ fn dist_to_segment(p: Pos2, a: Pos2, b: Pos2) -> f32 {
 }
 
 impl App {
-    fn vertices(&mut self) -> &[Vertex] {
+    pub(super) fn vertices(&mut self) -> &[Vertex] {
         if self.tools.verts_cache.0 != self.version {
             let mut v: Vec<Vertex> = vertex_users(&self.doc).into_keys().collect();
             v.sort_by(|a, b| a.f().partial_cmp(&b.f()).unwrap_or(std::cmp::Ordering::Equal));
@@ -390,13 +433,16 @@ impl App {
             }
             EditMode::Primitives => {
                 let line_radius = (self.tools.pick_radius * 0.6).max(2.0);
+                let types = self.tools.types;
+                let doc = &self.doc;
+                let ok = |src: u32| doc.lines.get(src as usize).is_some_and(|l| type_mask(&l.kind) & types != 0);
                 let near_line = self
                     .mesh
                     .lines
                     .iter()
                     .map(|l| (l.p[0], l.p[1], l.source))
                     .chain(self.mesh.conds.iter().map(|c| (c.p[0], c.p[1], c.source)))
-                    .filter(|l| l.2 != ldps_core::mesh::CONTEXT)
+                    .filter(|l| l.2 != ldps_core::mesh::CONTEXT && ok(l.2))
                     .filter_map(|(a, b, src)| {
                         let (a, b) = (project(&v.view_proj, v.rect, a)?, project(&v.view_proj, v.rect, b)?);
                         let d = dist_to_segment(pos, a, b);
@@ -405,7 +451,7 @@ impl App {
                     .min_by(|a, b| a.0.partial_cmp(&b.0).unwrap())
                     .map(|(_, s)| s);
                 let (o, d) = ray(&v.view_proj, v.rect, pos);
-                let face = self.mesh.pick(o.into(), d.into()).map(|(s, _)| s);
+                let face = self.mesh.pick(o.into(), d.into()).map(|(s, _)| s).filter(|&s| ok(s));
                 near_line.or(face).map(|s| PickHit::Line(s as usize))
             }
         }
@@ -435,6 +481,9 @@ impl App {
             }
             EditMode::Primitives => {
                 for (i, l) in self.doc.lines.iter().enumerate() {
+                    if type_mask(&l.kind) & self.tools.types == 0 {
+                        continue;
+                    }
                     let pts: Vec<[f64; 3]> = match &l.kind {
                         Kind::Ref(rf) => vec![rf.pos.f()],
                         k => k.vertices().iter().map(|x| x.f()).collect(),
@@ -567,12 +616,17 @@ impl App {
     fn overlay(&mut self, ui: &egui::Ui, v: &ViewResult) {
         let painter = ui.painter_at(v.rect);
         let hl = Color32::from_rgb(255, 200, 40);
-        if self.tools.mode == EditMode::Vertices {
+        if self.tools.mode == EditMode::Vertices || self.settings.show_vertex_dots {
             let (vp, rect) = (v.view_proj, v.rect);
             let all: Vec<Pos2> = self.vertices().iter().filter_map(|x| project(&vp, rect, x.f())).collect();
-            let m = self.tools.marker_size;
+            let r = (self.tools.marker_size * 0.5).max(1.5);
+            let (fill, ring) = if ui.visuals().dark_mode {
+                (Color32::from_gray(225), Color32::from_black_alpha(150))
+            } else {
+                (Color32::from_gray(35), Color32::from_white_alpha(170))
+            };
             for p in all {
-                painter.rect_filled(egui::Rect::from_center_size(p, egui::vec2(m, m)), 0.0, Color32::from_gray(140));
+                painter.circle(p, r, fill, Stroke::new(1.0, ring));
             }
         }
         for (k, x) in self.sel.verts.iter().enumerate() {
@@ -605,97 +659,17 @@ impl App {
                 painter.circle_stroke(p, 5.0, Stroke::new(1.5, col));
             }
         }
-        // Mode and selection in the corner.
-        let mode = match self.tools.mode {
-            EditMode::Primitives => "Primitives",
-            EditMode::Vertices => "Vertices",
-        };
-        let weak = ui.visuals().weak_text_color();
-        painter.text(
-            v.rect.left_top() + egui::vec2(8.0, 8.0),
-            egui::Align2::LEFT_TOP,
-            format!("{mode}   {} line(s), {} vertex(es) selected", self.sel.lines.len(), self.sel.verts.len()),
-            egui::FontId::proportional(12.0),
-            weak,
-        );
-        if self.viewport.options.axes {
-            // Which way X, Y and Z point, in the bottom-left corner.
-            let origin = v.rect.left_bottom() + egui::vec2(34.0, -34.0);
-            let base = v.eye + v.forward * 50.0;
-            if let Some(b) = project(&v.view_proj, v.rect, base.to_array()) {
-                for (axis, col, name) in [
-                    (DVec3::X, Color32::from_rgb(230, 70, 70), "X"),
-                    (DVec3::NEG_Y, Color32::from_rgb(80, 200, 80), "-Y"),
-                    (DVec3::Z, Color32::from_rgb(80, 130, 240), "Z"),
-                ] {
-                    if let Some(t) = project(&v.view_proj, v.rect, (base + axis * 5.0).to_array()) {
-                        let d = (t - b).normalized() * 24.0;
-                        if d.is_finite() {
-                            painter.line_segment([origin, origin + d], Stroke::new(2.0, col));
-                            painter.text(origin + d * 1.25, egui::Align2::CENTER_CENTER, name, egui::FontId::proportional(10.0), col);
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    /// Tool bar above the 3D view.
-    pub(super) fn toolbar(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal_wrapped(|ui| {
-            ui.selectable_value(&mut self.tools.mode, EditMode::Primitives, "Primitives")
-                .on_hover_text(format!("Pick and box-select whole lines ({})", self.keymap.text(Action::ModePrimitives)));
-            ui.selectable_value(&mut self.tools.mode, EditMode::Vertices, "Vertices")
-                .on_hover_text(format!("Pick and box-select vertices ({})", self.keymap.text(Action::ModeVertices)));
-            ui.separator();
-            ui.label("Grid");
-            egui::ComboBox::from_id_salt("grid")
-                .selected_text(if self.tools.grid > 0.0 { format!("{}", self.tools.grid) } else { "off".into() })
-                .width(60.0)
-                .show_ui(ui, |ui| {
-                    for g in [0.0, 0.01, 0.1, 0.5, 1.0, 2.0, 4.0, 5.0, 10.0, 20.0] {
-                        let label = if g > 0.0 { format!("{g}") } else { "off".into() };
-                        ui.selectable_value(&mut self.tools.grid, g, label);
-                    }
-                });
-            ui.separator();
-            for a in [Action::Move, Action::Create, Action::CreateCond, Action::Merge, Action::SnapToGrid, Action::Flip, Action::Delete] {
-                let short = match a {
-                    Action::Move => "Move",
-                    Action::Create => "Create",
-                    Action::CreateCond => "Cond",
-                    Action::Merge => "Merge",
-                    Action::SnapToGrid => "Snap",
-                    Action::Flip => "Flip",
-                    _ => "Delete",
-                };
-                let key = self.keymap.text(a);
-                let tip = if key.is_empty() { a.label().to_string() } else { format!("{} ({key})", a.label()) };
-                if ui.button(short).on_hover_text(tip).clicked() {
-                    self.queue(a);
-                }
-            }
-            let adj = ui.add(egui::Button::selectable(self.tools.move_adjacent, "Adjacent")).on_hover_text(
-                "Move adjacent data: moving lines brings along the edges, conditional lines and faces that share their points",
-            );
-            if adj.clicked() {
-                self.queue(Action::ToggleMoveAdjacent);
-            }
-            ui.separator();
-            for (a, short) in [(Action::ViewFront, "Front"), (Action::ViewTop, "Top"), (Action::ViewLeft, "Left"), (Action::ViewIso, "Iso")]
-            {
-                if ui.small_button(short).on_hover_text(format!("{} view ({})", a.label(), self.keymap.text(a))).clicked() {
-                    self.queue(a);
-                }
-            }
-        });
+        self.stats(ui, v);
+        self.gizmo(ui, v);
     }
 
     /// The Selection panel: what is selected, exact vertex coordinates, and
     /// numeric transforms.
     pub(super) fn selection_ui(&mut self, ui: &mut egui::Ui) {
+        // A number field; true when Enter was pressed in it (which applies it).
         let drag = |ui: &mut egui::Ui, v: &mut f64| {
-            ui.add(egui::DragValue::new(v).speed(0.1).max_decimals(4));
+            let r = ui.add(egui::DragValue::new(v).speed(0.1).max_decimals(4));
+            r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
         };
         ui.label(format!("{} line(s), {} vertex(es) selected", self.sel.lines.len(), self.sel.verts.len()));
         if let Some(first) = self.sel.verts.first().copied() {
@@ -703,10 +677,11 @@ impl App {
             ui.strong(if self.sel.verts.len() == 1 { "Vertex".to_string() } else { format!("Vertex 1 of {}", self.sel.verts.len()) });
             ui.label(egui::RichText::new(format!("{} {} {}", first.x, first.y, first.z)).monospace());
             ui.horizontal(|ui| {
+                let mut enter = false;
                 for k in 0..3 {
-                    drag(ui, &mut self.tools.vertex_edit[k]);
+                    enter |= drag(ui, &mut self.tools.vertex_edit[k]);
                 }
-                if ui.button("Set").on_hover_text("Move this vertex everywhere it is used").clicked() {
+                if ui.button("Set").on_hover_text("Move this vertex everywhere it is used (or press Enter)").clicked() || enter {
                     let to = self.tools.vertex_edit;
                     self.set_vertex(to);
                 }
@@ -714,35 +689,43 @@ impl App {
         }
         ui.separator();
         ui.strong("Transform");
-        ui.label(egui::RichText::new("Acts on selected vertices, or else on selected lines. Pivot: centre of the selection.").weak());
+        ui.label(
+            egui::RichText::new("Acts on selected vertices, or else on selected lines. Pivot: centre of the selection. Enter applies.")
+                .weak(),
+        );
         egui::Grid::new("transform").num_columns(3).spacing([6.0, 6.0]).show(ui, |ui| {
             ui.label("Move");
-            ui.horizontal(|ui| {
-                for k in 0..3 {
-                    drag(ui, &mut self.tools.move_by[k]);
-                }
-            });
-            if ui.button("Apply").clicked() {
+            let enter = ui
+                .horizontal(|ui| {
+                    let mut enter = false;
+                    for k in 0..3 {
+                        enter |= drag(ui, &mut self.tools.move_by[k]);
+                    }
+                    enter
+                })
+                .inner;
+            if ui.button("Apply").clicked() || enter {
                 let d = self.tools.move_by;
                 self.apply_transform("Move", |_| Affine::translation(d));
             }
             ui.end_row();
             ui.label("Rotate");
-            ui.horizontal(|ui| {
+            let enter = ui.horizontal(|ui| {
                 for (a, n) in [(Axis::X, "X"), (Axis::Y, "Y"), (Axis::Z, "Z")] {
                     ui.selectable_value(&mut self.tools.rotate_axis, a, n);
                 }
-                drag(ui, &mut self.tools.rotate_deg);
+                let enter = drag(ui, &mut self.tools.rotate_deg);
                 ui.label("°");
+                enter
             });
-            if ui.button("Apply").clicked() {
+            if ui.button("Apply").clicked() || enter.inner {
                 let (a, deg) = (self.tools.rotate_axis, self.tools.rotate_deg);
                 self.apply_transform("Rotate", |c| Affine::rotation(a, deg, c));
             }
             ui.end_row();
             ui.label("Scale");
-            drag(ui, &mut self.tools.scale_by);
-            if ui.button("Apply").clicked() {
+            let enter = drag(ui, &mut self.tools.scale_by);
+            if ui.button("Apply").clicked() || enter {
                 let s = self.tools.scale_by;
                 self.apply_transform("Scale", |c| Affine::scale([s; 3], c));
             }
@@ -792,7 +775,10 @@ impl App {
     pub(super) fn select_all(&mut self) {
         match self.tools.mode {
             EditMode::Vertices => self.sel.verts = self.vertices().to_vec(),
-            EditMode::Primitives => self.sel.lines = (0..self.doc.lines.len()).filter(|&i| self.doc.lines[i].kind.is_geometry()).collect(),
+            EditMode::Primitives => {
+                let t = self.tools.types;
+                self.sel.lines = (0..self.doc.lines.len()).filter(|&i| type_mask(&self.doc.lines[i].kind) & t != 0).collect()
+            }
         }
     }
 
@@ -803,8 +789,10 @@ impl App {
                 self.sel.verts = self.vertices().iter().copied().filter(|v| !had.contains(v)).collect();
             }
             EditMode::Primitives => {
-                self.sel.lines =
-                    (0..self.doc.lines.len()).filter(|&i| self.doc.lines[i].kind.is_geometry() && !self.sel.lines.contains(&i)).collect()
+                let t = self.tools.types;
+                self.sel.lines = (0..self.doc.lines.len())
+                    .filter(|&i| type_mask(&self.doc.lines[i].kind) & t != 0 && !self.sel.lines.contains(&i))
+                    .collect()
             }
         }
     }

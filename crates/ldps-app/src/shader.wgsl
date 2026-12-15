@@ -69,7 +69,7 @@ fn fs_overlay(i: TriOut) -> @location(0) vec4<f32> {
 // Lines are drawn as screen-space quads (6 vertices per line instance), so
 // they can be wider than one pixel on every platform.
 //
-// kind 0: edge line; 1: conditional line, shown only when its two control
+// kind 0: edge line; 3: face wire (thin); 1: conditional line, shown only when its two control
 // points project to the same side of it (as LDraw specifies); 2: highlight.
 struct LineIn {
     @location(0) a: vec3<f32>,
@@ -123,7 +123,8 @@ fn vs_line(v: LineIn, @builtin(vertex_index) vi: u32) -> LineOut {
     let sides = array<f32, 6>(-1.0, -1.0, 1.0, -1.0, 1.0, 1.0);
     let end = ends[vi];
     let side = sides[vi];
-    let width = u.view.z * select(1.0, 1.8, v.kind == 2u);
+    // Highlights are wider; face wires (kind 3) are hairlines.
+    let width = select(u.view.z * select(1.0, 1.8, v.kind == 2u), max(u.view.z * 0.5, 1.0), v.kind == 3u);
     var p = select(ca, cb, end > 0.5);
     // Widen sideways and extend the ends by half the width, so joints close.
     let off = (nrm * side + dir * (end * 2.0 - 1.0)) * width * 0.5;

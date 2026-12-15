@@ -15,6 +15,8 @@ Last updated: 2026-12-15 (commit `eba8205`).
 | 4 | Geometry tools: Edger, Unificator, Rectifier, Slicer, Intersector | `62d4fd9` |
 | 5 | Full editor shell, LDraw-accurate renderer, subfiles drawn in context | `39777c3` |
 | 6 | Primitives panel, Primgen, and the rest of LDPE's tools | `eba8205` |
+| 7 | Header panel, header checks with fixes, `ldps fix --header` | this commit |
+| 8 | Interface redesign: no tool bars, Blender-style 3D view header, Overlays, shading, axis gizmo, adjust last tool, wires on faces, vertex dots | this commit |
 
 Phase 6 in more detail:
 
@@ -40,6 +42,13 @@ These pass their tests but have not been clicked through in the running app:
 - [ ] Primgen: Create opens a new tab with the file
 - [ ] Each new tool from the Tools menu and the Geometry tools panel
 - [ ] Move to new subfile and SymSplitter: the new subfile tab, then Save all
+- [ ] Header panel: editing fields, Tidy, Add a header, fixes
+- [ ] 3D view header: select-type icons (and Shift-click), Overlays popover,
+      shading buttons, grid, Persp/Ortho
+- [ ] Wires on faces (default) and dots on all vertices
+- [ ] Axis gizmo clicks; statistics corner
+- [ ] Adjust last tool box: changing an option re-runs the tool as one step
+- [ ] Enter applies the Selection panel fields
 
 ## To do
 
@@ -68,14 +77,16 @@ These pass their tests but have not been clicked through in the running app:
 
 ### Header panel (everything DATHeader does)
 
-- [ ] One field per header line, kept in sync with the text
-- [ ] `!HISTORY` as a table
-- [ ] Author, username and licence defaults in Settings
-- [ ] Header checks with fixes (order, `Name:` against the file, description
-  rules, type against the folder, categories and keywords, `!HELP`,
-  `!PREVIEW`, `!HISTORY`, obsolete meta commands)
-- [ ] Batch check and fix of a folder, in the app and in `ldps`
+- [x] One field per header line, kept in sync with the text
+- [x] `!HISTORY` as a table
+- [x] Author, username and licence defaults from Settings
+- [x] Header checks with fixes (order, `Name:` against the file and folder,
+  description rules, type against the folder, categories, keywords, `!HELP`,
+  `!PREVIEW`, `!HISTORY` order, old forms of the type line)
+- [x] Batch fix of a folder in `ldps` (`ldps fix <folder> --header --write`)
+- [ ] Batch window in the app
 - [ ] Download the category list and `LDConfig.ldr` when asked
+- [ ] Keyword suggestions, and forbidden keywords (part numbers, description words)
 
 Written from the LDraw specifications only: DATHeader's source is not
 published, so nothing comes from it.

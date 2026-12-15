@@ -17,8 +17,13 @@ struct Step {
 pub struct History {
     undo: Vec<Step>,
     redo: Vec<Step>,
-    last_typing: Option<Instant>,
+    /// When the last mergeable step was recorded, and its label.
+    last_typing: Option<(Instant, String)>,
 }
+
+/// Steps that merge with the one before when they come in a quick burst:
+/// typing in the editor, and typing in the Header panel's fields.
+const MERGED: &[&str] = &["Typing", "Edit header"];
 
 impl History {
     pub fn clear(&mut self) {
@@ -27,10 +32,10 @@ impl History {
 
     /// Record the text as it was before a change.
     pub fn record(&mut self, before: &str, label: &str) {
-        let typing = label == "Typing";
+        let typing = MERGED.contains(&label);
         let now = Instant::now();
-        let merge = typing && self.last_typing.is_some_and(|t| now - t < TYPING_MERGE);
-        self.last_typing = typing.then_some(now);
+        let merge = typing && self.last_typing.as_ref().is_some_and(|(t, l)| l == label && now - *t < TYPING_MERGE);
+        self.last_typing = typing.then(|| (now, label.to_string()));
         self.redo.clear();
         if merge {
             return;
@@ -107,5 +112,9 @@ mod tests {
         h.record("xy", "Typing");
         assert_eq!(h.undo("xyz").unwrap().0, "");
         assert!(!h.can_undo());
+        h.record("a", "Edit header");
+        h.record("b", "Typing");
+        h.record("c", "Edit header");
+        assert_eq!(h.undo_labels().count(), 3);
     }
 }

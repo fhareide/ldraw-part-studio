@@ -175,13 +175,27 @@ pub fn check_header(doc: &Document, file_name: Option<&str>, out: &mut Vec<Issue
         h.license.as_ref().map(|x| x.0),
     ];
     let present: Vec<usize> = order.iter().flatten().copied().collect();
+    let tidy = crate::header_edit::tidy_edits(doc);
+    let fix = (!tidy.is_empty()).then(|| Fix { label: "Tidy the header".into(), edits: tidy });
+    // The optional lines in order too: each field after the ones before it.
+    let fields = crate::header_edit::HeaderFields::read(doc).1;
+    let optional_out = fields.all().windows(2).any(|w| w[0].0 > w[1].0);
     if present.windows(2).any(|w| w[0] > w[1]) {
-        push(
-            present.first().copied(),
-            Severity::Warning,
-            "header-order",
-            "header lines should be: title, Name:, Author:, !LDRAW_ORG, !LICENSE".into(),
-        );
+        with_fix.push(Issue {
+            line: present.first().copied(),
+            severity: Severity::Warning,
+            code: "header-order",
+            message: "header lines should be: title, Name:, Author:, !LDRAW_ORG, !LICENSE".into(),
+            fix,
+        });
+    } else if optional_out {
+        with_fix.push(Issue {
+            line: fields.all().windows(2).find(|w| w[0].0 > w[1].0).map(|w| w[1].1),
+            severity: Severity::Info,
+            code: "header-order",
+            message: "then !HELP, BFC, !CATEGORY, !KEYWORDS, !CMDLINE, !PREVIEW, !HISTORY".into(),
+            fix,
+        });
     }
 
     for (i, v) in &h.history {
@@ -198,6 +212,266 @@ pub fn check_header(doc: &Document, file_name: Option<&str>, out: &mut Vec<Issue
         }
     }
     out.extend(with_fix);
+    check_fields(doc, file_name, out);
+}
+
+/// Pad single-digit sizes in a description: `Brick 2 x 4` becomes
+/// `Brick  2 x  4`. Returns the description unchanged when it has no sizes.
+pub fn pad_sizes(title: &str) -> String {
+    // Tokens with their byte ranges, so spacing elsewhere is kept as written.
+    let mut tokens: Vec<(usize, &str)> = vec![];
+    let mut start = None;
+    for (i, c) in title.char_indices().chain(std::iter::once((title.len(), ' '))) {
+        match (c.is_whitespace(), start) {
+            (true, Some(s)) => {
+                tokens.push((s, &title[s..i]));
+                start = None;
+            }
+            (false, None) => start = Some(i),
+            _ => {}
+        }
+    }
+    let is_num = |t: &str| t.chars().all(|c| c.is_ascii_digit() || c == '.') && t.parse::<f64>().is_ok();
+    let word = |i: usize| tokens.get(i).map_or("", |t| t.1);
+    let size = |i: usize| {
+        is_num(word(i)) && ((i >= 2 && word(i - 1) == "x" && is_num(word(i - 2))) || (word(i + 1) == "x" && is_num(word(i + 2))))
+    };
+    let mut out = String::new();
+    let mut last = 0;
+    for (i, &(at, t)) in tokens.iter().enumerate() {
+        let gap = &title[last..at];
+        out.push_str(gap);
+        if i > 0 && size(i) && t.split('.').next().is_some_and(|w| w.len() == 1) && gap.len() < 2 {
+            out.push(' ');
+        }
+        out.push_str(t);
+        last = at + t.len();
+    }
+    out.push_str(&title[last..]);
+    out
+}
+
+/// Sizes in a description with more than two decimals.
+fn long_decimals(title: &str) -> bool {
+    let tokens: Vec<&str> = title.split_whitespace().collect();
+    tokens.iter().enumerate().any(|(i, t)| {
+        let near_x = (i > 0 && tokens[i - 1] == "x") || tokens.get(i + 1) == Some(&"x");
+        near_x && t.split_once('.').is_some_and(|(w, d)| !w.is_empty() && d.len() > 2 && d.chars().all(|c| c.is_ascii_digit()))
+    })
+}
+
+/// The checks that need the header read as fields: description, type,
+/// folder, category, keywords, help, preview, history order, old forms.
+fn check_fields(doc: &Document, file_name: Option<&str>, out: &mut Vec<Issue>) {
+    use crate::header_edit::{
+        CATEGORIES, Field, HeaderFields, IDENTITY_PREVIEW, OrgLine, first_word, keyword_lines, kind_from_path, name_folder,
+    };
+    let (f, at) = HeaderFields::read(doc);
+    let line_of = |fl: Field| at.of(fl).next();
+    let org = OrgLine::parse(&f.ldraw_org);
+    let kind = org.as_ref().map(|o| o.kind.as_str());
+    let alias = org.as_ref().is_some_and(|o| o.qualifiers.iter().any(|q| q == "Alias"));
+    let mut issue = |line: Option<usize>, severity, code, message: String, fix: Option<(&str, Vec<TextEdit>)>| {
+        out.push(Issue { line, severity, code, message, fix: fix.map(|(l, e)| Fix { label: l.into(), edits: e }) });
+    };
+
+    // Description.
+    if let Some(t) = line_of(Field::Title) {
+        let title = f.title.as_str();
+        if title.contains('\t') {
+            let fixed = title.replace('\t', " ");
+            issue(
+                Some(t),
+                Severity::Warning,
+                "header-description",
+                "the description has a tab".into(),
+                Some(("Replace tabs with spaces", vec![TextEdit::replace(t, format!("0 {fixed}"))])),
+            );
+        }
+        if kind == Some("Subpart") && !title.starts_with('~') {
+            issue(
+                Some(t),
+                Severity::Warning,
+                "header-description",
+                "a subpart's description starts with '~'".into(),
+                Some(("Add '~'", vec![TextEdit::replace(t, format!("0 ~{title}"))])),
+            );
+        }
+        if alias && !title.trim_start_matches(['~', '|']).starts_with('=') {
+            issue(
+                Some(t),
+                Severity::Warning,
+                "header-description",
+                "an alias's description starts with '='".into(),
+                Some(("Add '='", vec![TextEdit::replace(t, format!("0 ={title}"))])),
+            );
+        }
+        // Primitive descriptions follow their own pattern ("Ring 17 x 1.0").
+        let sized = !matches!(kind, Some("Primitive" | "8_Primitive" | "48_Primitive"));
+        let padded = pad_sizes(title);
+        if sized && padded != title {
+            issue(
+                Some(t),
+                Severity::Info,
+                "header-description",
+                "sizes with one digit take a leading space ('Brick  2 x  4')".into(),
+                Some(("Pad the sizes", vec![TextEdit::replace(t, format!("0 {padded}"))])),
+            );
+        }
+        if sized && long_decimals(title) {
+            issue(Some(t), Severity::Info, "header-description", "sizes in the description have two decimals at most".into(), None);
+        }
+        if title.ends_with("(Needs Work)") {
+            let last = at.all().iter().map(|(_, i)| *i).max().unwrap_or(0);
+            let explained = doc.lines.iter().skip(last + 1).any(|l| matches!(&l.kind, Kind::Comment(c) if c.starts_with("//")));
+            if !explained {
+                issue(
+                    Some(t),
+                    Severity::Info,
+                    "header-needs-work",
+                    "'(Needs Work)' needs a '0 //' comment after the header saying what is left".into(),
+                    None,
+                );
+            }
+        }
+    }
+
+    // Name: folder against the type, and the type against the file's folder.
+    // Files that only point to their new name ("~Moved to") keep the old place.
+    let moved = f.title.trim_start_matches('~').starts_with("Moved to");
+    if let (Some(k), Some(n)) = (kind, line_of(Field::Name))
+        && !moved
+    {
+        let want = name_folder(k);
+        let (folder, base) = f.name.trim().rsplit_once('\\').map_or(("", f.name.trim()), |(a, b)| (a, b));
+        let have = if folder.is_empty() { String::new() } else { format!("{folder}\\") };
+        // Some official low-resolution primitives sit in p\ itself.
+        let low_res_in_p = k == "8_Primitive" && have.is_empty();
+        let checked = !matches!(k, "Part" | "Shortcut" | "Primitive") || !have.is_empty();
+        if checked && !low_res_in_p && !have.eq_ignore_ascii_case(want) {
+            {
+                issue(
+                    Some(n),
+                    Severity::Warning,
+                    "header-name-folder",
+                    format!("a {k} has Name: {want}<file>"),
+                    Some(("Fix the folder", vec![TextEdit::replace(n, format!("0 Name: {want}{base}"))])),
+                );
+            }
+        }
+    }
+    if let (Some(k), Some(path), Some(o)) = (kind, file_name, line_of(Field::LdrawOrg))
+        && let Some(want) = kind_from_path(path)
+        && want != k
+        && !moved
+        && !(want == "Part" && k == "Shortcut")
+        && !(want == "Primitive" && k == "8_Primitive")
+    {
+        let mut fixed = org.clone().unwrap_or_default();
+        fixed.kind = want.into();
+        issue(
+            Some(o),
+            Severity::Warning,
+            "header-type-folder",
+            format!("the file is in the {want} folder but !LDRAW_ORG says {k}"),
+            Some(("Use the folder's type", vec![TextEdit::replace(o, format!("0 !LDRAW_ORG {}", fixed.to_value()))])),
+        );
+    }
+    if let Some(o) = &org
+        && o.qualifiers.iter().any(|q| q == "Physical_Colour")
+    {
+        issue(line_of(Field::LdrawOrg), Severity::Info, "header-type", "the Physical_Colour qualifier is deprecated".into(), None);
+    }
+
+    // Category. Only parts have one; primitives and subparts do not.
+    let is_part = matches!(kind, Some("Part" | "Shortcut"));
+    if let Some(c) = line_of(Field::Category) {
+        if !CATEGORIES.contains(&f.category.trim()) {
+            issue(Some(c), Severity::Warning, "header-category", format!("'{}' is not an official category", f.category.trim()), None);
+        }
+    } else if is_part && !f.title.is_empty() && !f.title.starts_with(['~', '=', '_', '|']) && !CATEGORIES.contains(&first_word(&f.title)) {
+        issue(
+            line_of(Field::Title),
+            Severity::Warning,
+            "header-category",
+            format!("'{}' is not a category, so the part needs a '0 !CATEGORY' line", first_word(&f.title)),
+            None,
+        );
+    }
+
+    // Keywords: parts only, no repeats, lines of 80 characters at most.
+    let kw: Vec<usize> = at.of(Field::Keywords).collect();
+    if let Some(&k0) = kw.first() {
+        if matches!(kind, Some("Subpart" | "Primitive" | "8_Primitive" | "48_Primitive")) {
+            issue(Some(k0), Severity::Info, "header-keywords", "!KEYWORDS is for parts, not subparts or primitives".into(), None);
+        }
+        let list = f.keyword_list();
+        let mut seen: Vec<String> = vec![];
+        let mut unique: Vec<String> = vec![];
+        for k in &list {
+            if !seen.contains(&k.to_lowercase()) {
+                seen.push(k.to_lowercase());
+                unique.push(k.clone());
+            }
+        }
+        let too_long = kw.iter().any(|&i| doc.lines[i].raw.trim_end().chars().count() > 80);
+        if unique.len() < list.len() || too_long {
+            let mut edits =
+                vec![TextEdit { line: k0, remove: 1, insert: keyword_lines(&unique).iter().map(|l| format!("0 !KEYWORDS {l}")).collect() }];
+            edits.extend(kw[1..].iter().map(|&i| TextEdit::delete(i)));
+            let what = if unique.len() < list.len() { "a keyword is repeated" } else { "!KEYWORDS lines should be 80 characters at most" };
+            issue(Some(k0), Severity::Info, "header-keywords", what.into(), Some(("Rewrap the keywords", edits)));
+        }
+    }
+
+    // !HELP rows of 50 characters at most.
+    for (i, h) in at.of(Field::Help).zip(f.help.iter()) {
+        if h.chars().count() > 50 {
+            issue(Some(i), Severity::Info, "header-help", "!HELP lines should be 50 characters at most".into(), None);
+        }
+    }
+
+    // !PREVIEW: left out when it is the default.
+    if let Some(p) = line_of(Field::Preview) {
+        let v = f.preview.split_whitespace().collect::<Vec<_>>().join(" ");
+        let numbers_ok =
+            v.split_whitespace().count() == 13 && v.split_whitespace().all(|t| t.parse::<f64>().is_ok() || t.starts_with("0x"));
+        if v == IDENTITY_PREVIEW {
+            issue(
+                Some(p),
+                Severity::Warning,
+                "header-preview",
+                "a !PREVIEW of the default view is left out".into(),
+                Some(("Remove the line", vec![TextEdit::delete(p)])),
+            );
+        } else if !numbers_ok {
+            issue(Some(p), Severity::Warning, "header-preview", "!PREVIEW is '<colour> x y z a b c d e f g h i'".into(), None);
+        }
+    }
+
+    // !HISTORY oldest first.
+    let dates: Vec<(usize, &str)> =
+        at.of(Field::History).zip(f.history.iter()).map(|(i, h)| (i, h.split_whitespace().next().unwrap_or(""))).collect();
+    if let Some(w) = dates.windows(2).find(|w| valid_date(w[0].1) && valid_date(w[1].1) && w[1].1 < w[0].1) {
+        issue(Some(w[1].0), Severity::Info, "header-history", "!HISTORY lines go oldest first".into(), None);
+    }
+
+    // Old forms of the type line.
+    let end = doc.lines.iter().position(|l| l.kind.is_geometry()).unwrap_or(doc.lines.len());
+    for (i, l) in doc.lines[..end].iter().enumerate() {
+        let Kind::Comment(c) = &l.kind else { continue };
+        if let Some(rest) = c.strip_prefix("LDRAW_ORG ") {
+            issue(
+                Some(i),
+                Severity::Warning,
+                "header-obsolete",
+                "'0 LDRAW_ORG' is the old form of '0 !LDRAW_ORG'".into(),
+                Some(("Use !LDRAW_ORG", vec![TextEdit::replace(i, format!("0 !LDRAW_ORG {}", rest.trim()))])),
+            );
+        } else if c.starts_with("Official LCAD ") || c.starts_with("Unofficial ") || c.starts_with("Un-official ") {
+            issue(Some(i), Severity::Warning, "header-obsolete", "an old form of the type line: use '0 !LDRAW_ORG'".into(), None);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -232,6 +506,41 @@ mod tests {
         assert_eq!(c, ["header-history"]);
         let c = codes(&GOOD.replace("CC BY 4.0 :", "MIT :"), "3001.dat");
         assert_eq!(c, ["header-license"]);
+    }
+
+    #[test]
+    fn pads_sizes_and_keeps_other_spacing() {
+        assert_eq!(pad_sizes("Brick 2 x 4"), "Brick  2 x  4");
+        assert_eq!(pad_sizes("Brick  1 x 10"), "Brick  1 x 10");
+        assert_eq!(pad_sizes("Sticker 1.6 x 1.3 with  5 Chevrons"), "Sticker  1.6 x  1.3 with  5 Chevrons");
+        assert_eq!(pad_sizes("Plate  2 x  2 x  0.667"), "Plate  2 x  2 x  0.667");
+        assert_eq!(pad_sizes("Minifig Head"), "Minifig Head");
+    }
+
+    #[test]
+    fn field_checks() {
+        let c = codes(&GOOD.replace("0 Brick  2 x  4", "0 Brick 2 x 4"), "parts/3001.dat");
+        assert_eq!(c, ["header-description"]);
+        let c = codes(&GOOD.replace("0 Brick  2 x  4", "0 Thing"), "parts/3001.dat");
+        assert_eq!(c, ["header-category"]);
+        let c = codes(&GOOD.replace("0 BFC CERTIFY CCW", "0 BFC CERTIFY CCW\n0 !CATEGORY Brick\n0 !KEYWORDS a, b, a"), "parts/3001.dat");
+        assert_eq!(c, ["header-keywords"]);
+        let c = codes(&GOOD.replace("Part UPDATE", "Subpart UPDATE"), "parts/s/3001.dat");
+        assert!(c.contains(&"header-name-folder") && c.contains(&"header-description"), "{c:?}");
+        let c =
+            codes(&GOOD.replace("0 !HISTORY 2002-05-07", "0 !PREVIEW 16 0 0 0 1 0 0 0 1 0 0 0 1\n0 !HISTORY 2002-05-07"), "parts/3001.dat");
+        assert_eq!(c, ["header-preview"]);
+        let c = codes(&GOOD.replace("0 !LDRAW_ORG", "0 LDRAW_ORG"), "parts/3001.dat");
+        assert!(c.contains(&"header-obsolete"), "{c:?}");
+        let c = codes(
+            &GOOD
+                .replace("0 BFC CERTIFY CCW\n", "")
+                .replace("[PTadmin] Official Update 2002-03\n", "[PTadmin] Official Update 2002-03\n0 BFC CERTIFY CCW\n"),
+            "parts/3001.dat",
+        );
+        assert_eq!(c, ["header-order"]);
+        let c = codes(GOOD, "p/3001.dat");
+        assert_eq!(c, ["header-type-folder"]);
     }
 
     #[test]

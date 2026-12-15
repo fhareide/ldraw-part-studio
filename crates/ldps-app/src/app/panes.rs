@@ -56,6 +56,7 @@ pub struct PaneState {
     marks: Marks,
     marks_key: (u64, u64),
     pub prims: super::prims::PrimState,
+    pub header: super::header::HeaderState,
 }
 
 fn kind_of(root: &Path, path: &Path) -> LibKind {
@@ -94,6 +95,7 @@ impl App {
             Pane::Colours => self.colours_pane(ui),
             Pane::Primitives => self.prims_pane(ui),
             Pane::History => self.history_pane(ui),
+            Pane::Header => self.header_pane(ui),
             Pane::Unknown => {}
         }
     }
@@ -104,12 +106,13 @@ impl App {
             return;
         };
         egui::Frame::NONE.inner_margin(egui::Margin::symmetric(6, 3)).show(ui, |ui| {
-            self.toolbar(ui);
+            self.view_header(ui);
             self.context_strip(ui);
         });
         let selected: Vec<usize> = self.sel.lines.iter().copied().collect();
         let view = self.viewport.ui(ui, &rs, &self.mesh, self.version, &selected, true);
         self.view_interaction(ui, &view);
+        self.last_tool_box(ui, view.rect);
         view.response.context_menu(|ui| self.view_context_menu(ui));
     }
 
@@ -172,21 +175,22 @@ impl App {
         let sel_key = self.update_editor_marks(dark);
         let marks = &self.panes.marks;
         let cache = &mut self.highlight_cache;
+        let tint = self.settings.editor_group_colours;
         let font_for_layout = font.clone();
         let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, _wrap: f32| {
             let text = buf.as_str();
             if let Some((v, d, s, k, g)) = cache.as_ref()
                 && *v == version
-                && *d == dark
+                && *d == (dark, tint)
                 && *s == size
                 && *k == sel_key
                 && g.job.text == text
             {
                 return g.clone();
             }
-            let job = highlight(text, font_for_layout.clone(), &Palette::new(dark), marks);
+            let job = highlight(text, font_for_layout.clone(), &Palette::new(dark).with_groups(tint), marks);
             let galley = ui.fonts_mut(|f| f.layout_job(job));
-            *cache = Some((version, dark, size, sel_key, galley.clone()));
+            *cache = Some((version, (dark, tint), size, sel_key, galley.clone()));
             galley
         };
 
@@ -204,6 +208,9 @@ impl App {
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 let (gutter, _) = ui.allocate_exact_size(egui::vec2(gutter_w, 0.0), egui::Sense::hover());
+                // Line highlights go behind the text: keep a place for them
+                // now and fill it in once the text is laid out.
+                let behind = ui.painter().add(egui::Shape::Noop);
                 let out = egui::TextEdit::multiline(&mut self.text)
                     .id(id)
                     .code_editor()
@@ -234,26 +241,45 @@ impl App {
                 let painter = ui.painter();
                 let clip = ui.clip_rect();
                 let p = Palette::new(dark);
-                if self.settings.editor_highlight_line
-                    && let Some(row) = out.galley.rows.get(self.cursor_line)
-                {
-                    let r = row.rect().translate(out.galley_pos.to_vec2());
-                    let full = egui::Rect::from_x_y_ranges(clip.x_range(), r.y_range());
-                    let tint = if dark { Color32::from_white_alpha(8) } else { Color32::from_black_alpha(10) };
-                    painter.rect_filled(full, 0.0, tint);
-                }
-                // Lines selected in 3D (more than just the cursor line) get a tint.
-                if self.sel.lines.len() > 1 || self.sel.lines.iter().any(|&l| l != self.cursor_line) {
-                    let tint = ui.visuals().selection.bg_fill.gamma_multiply(0.25);
+                let accent = ui.visuals().selection.bg_fill;
+                let row_rect = |l: usize| {
+                    out.galley
+                        .rows
+                        .get(l)
+                        .map(|row| row.rect().translate(out.galley_pos.to_vec2()))
+                        .filter(|r| r.bottom() >= clip.top() && r.top() <= clip.bottom())
+                };
+                // A band across the text and gutter, with a bar at the left.
+                let band = |r: egui::Rect, fill: Color32, bar: Color32, shapes: &mut Vec<egui::Shape>| {
+                    let full = egui::Rect::from_x_y_ranges(gutter.left()..=clip.right(), r.y_range());
+                    shapes.push(egui::Shape::rect_filled(full, 0.0, fill));
+                    let bar_rect = egui::Rect::from_x_y_ranges(gutter.left()..=gutter.left() + 3.0, r.y_range());
+                    shapes.push(egui::Shape::rect_filled(bar_rect, 0.0, bar));
+                };
+                let mut shapes = vec![];
+                // Lines selected in 3D or with the text cursor (more than just
+                // the cursor line): the accent colour behind them.
+                let many = self.sel.lines.len() > 1 || self.sel.lines.iter().any(|&l| l != self.cursor_line);
+                if many {
+                    let fill = accent.gamma_multiply(if dark { 0.38 } else { 0.30 });
                     for &l in &self.sel.lines {
-                        if let Some(row) = out.galley.rows.get(l) {
-                            let r = row.rect().translate(out.galley_pos.to_vec2());
-                            if r.bottom() >= clip.top() && r.top() <= clip.bottom() {
-                                painter.rect_filled(egui::Rect::from_x_y_ranges(clip.x_range(), r.y_range()), 0.0, tint);
-                            }
+                        if let Some(r) = row_rect(l) {
+                            band(r, fill, accent, &mut shapes);
                         }
                     }
                 }
+                if self.settings.editor_highlight_line
+                    && let Some(r) = row_rect(self.cursor_line)
+                {
+                    let fill = if dark { Color32::from_white_alpha(22) } else { Color32::from_black_alpha(20) };
+                    let bar = if many { accent } else { accent.gamma_multiply(0.8) };
+                    band(r, fill, bar, &mut shapes);
+                    // A thin outline, so the line stays clear inside a selection.
+                    let full = egui::Rect::from_x_y_ranges(gutter.left()..=clip.right(), r.y_range());
+                    let edge = if dark { Color32::from_white_alpha(40) } else { Color32::from_black_alpha(40) };
+                    shapes.push(egui::Shape::rect_stroke(full, 0.0, egui::Stroke::new(1.0, edge), egui::StrokeKind::Inside));
+                }
+                painter.set(behind, egui::Shape::Vec(shapes));
                 // Line numbers, one per galley row (no wrapping in a code editor).
                 if numbers {
                     for (i, row) in out.galley.rows.iter().enumerate() {
@@ -354,7 +380,11 @@ impl App {
             }
         }
         if rebuilt_text {
-            let main = Colour::Code(self.main_colour);
+            // 16 and 24 show the colours LDConfig.ldr gives them (Main_Colour
+            // #FFFF80, Edge_Colour #7F7F7F), as other LDraw editors do, not
+            // the main colour the 3D view uses.
+            let own = |code: u32, fallback: [u8; 3]| self.colours.get(code).map_or(fallback, |d| [d.value[0], d.value[1], d.value[2]]);
+            let (c16, c24) = (own(16, [0xFF, 0xFF, 0x80]), own(24, [0x7F, 0x7F, 0x7F]));
             m.swatches = self
                 .doc
                 .lines
@@ -364,9 +394,12 @@ impl App {
                         return None;
                     }
                     let c = match l.colour? {
-                        Colour::Code(16) => self.colours.face_rgba(main),
-                        Colour::Code(24) => self.colours.edge_rgba(main),
-                        c => self.colours.face_rgba(c),
+                        Colour::Code(16) => c16,
+                        Colour::Code(24) => c24,
+                        c => {
+                            let v = self.colours.face_rgba(c);
+                            [v[0], v[1], v[2]]
+                        }
                     };
                     Some(Color32::from_rgb(c[0], c[1], c[2]))
                 })
@@ -389,11 +422,23 @@ impl App {
             if ui.checkbox(&mut self.settings.show_info_issues, format!("{infos} info")).changed() {
                 let _ = self.settings.save();
             }
-            if ui.button("Fix all").on_hover_text("Apply every automatic fix (one undo step each pass)").clicked() {
-                self.queue(crate::actions::Action::FixAll);
-            }
             if !self.mesh.missing.is_empty() {
                 ui.label(RichText::new(format!("Missing: {}", self.mesh.missing.join(", "))).color(p.error));
+            }
+            let mut fix_all = false;
+            let mut round = false;
+            super::viewheader::more_menu(ui, |ui| {
+                fix_all = ui.button("Fix all").on_hover_text("Apply every automatic fix").clicked();
+                round = ui.button("Round all numbers").clicked();
+                if fix_all || round {
+                    ui.close();
+                }
+            });
+            if fix_all {
+                self.queue(crate::actions::Action::FixAll);
+            }
+            if round {
+                self.queue(crate::actions::Action::RoundAll);
             }
         });
         ui.separator();

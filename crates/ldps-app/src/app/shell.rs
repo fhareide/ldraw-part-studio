@@ -133,8 +133,10 @@ impl App {
         let enabled = self.enabled(a);
         let r = match self.checked(a) {
             Some(on) => {
-                let mut v = on;
-                ui.add_enabled(enabled, egui::Checkbox::new(&mut v, label))
+                // A check mark (or the same space) before the label, and the shortcut after.
+                let strong = ui.visuals().strong_text_color();
+                let mark = RichText::new("✔").color(if on { strong } else { egui::Color32::TRANSPARENT });
+                ui.add_enabled(enabled, egui::Button::new((mark, label)).shortcut_text(key.clone()))
             }
             None => ui.add_enabled(enabled, egui::Button::new(label).shortcut_text(key.clone())),
         };
@@ -202,62 +204,9 @@ impl App {
                 self.menu_item(ui, CommandPalette);
                 self.menu_item(ui, Settings);
             });
-            ui.menu_button("Select", |ui| {
-                for a in [SelectAll, SelectNone, SelectInverse] {
-                    self.menu_item(ui, a);
-                }
-                ui.separator();
-                for a in [SelectConnected, SelectSameColour, SelectSameType] {
-                    self.menu_item(ui, a);
-                }
-                ui.separator();
-                for a in [ModePrimitives, ModeVertices] {
-                    self.menu_item(ui, a);
-                }
-            });
-            ui.menu_button("View", |ui| {
-                for a in [FrameAll, FrameSelection] {
-                    self.menu_item(ui, a);
-                }
-                ui.menu_button("View from", |ui| {
-                    for a in [ViewFront, ViewBack, ViewLeft, ViewRight, ViewTop, ViewBottom, ViewIso] {
-                        self.menu_item(ui, a);
-                    }
-                });
-                self.menu_item(ui, ToggleOrtho);
-                ui.separator();
-                for a in [
-                    ToggleFaces,
-                    ToggleEdges,
-                    ToggleConds,
-                    ToggleAllConds,
-                    ToggleBfc,
-                    ToggleLighting,
-                    ToggleSmooth,
-                    ToggleAxes,
-                    ToggleContext,
-                    NextCopy,
-                ] {
-                    self.menu_item(ui, a);
-                }
-                ui.separator();
-                for a in [ZoomIn, ZoomOut, ZoomReset] {
-                    self.menu_item(ui, a);
-                }
-            });
-            ui.menu_button("Geometry", |ui| {
-                for a in [Move, Create, CreateCond] {
-                    self.menu_item(ui, a);
-                }
-                ui.separator();
-                for a in [Merge, MergeAverage, SnapToGrid] {
-                    self.menu_item(ui, a);
-                }
-                ui.separator();
-                for a in [Flip, MirrorX, MirrorY, MirrorZ] {
-                    self.menu_item(ui, a);
-                }
-            });
+            ui.menu_button("Select", |ui| self.select_menu(ui));
+            ui.menu_button("View", |ui| self.view_menu(ui));
+            ui.menu_button("Geometry", |ui| self.geometry_menu(ui));
             ui.menu_button("Tools", |ui| {
                 for a in [Edger, Unificator, Rectifier, Slice, Intersector, Isecalc] {
                     self.menu_item(ui, a);
@@ -299,34 +248,16 @@ impl App {
                 ui.separator();
                 self.menu_item(ui, About);
             });
-        });
-    }
-
-    pub(super) fn main_toolbar(&mut self, ui: &mut egui::Ui) {
-        use Action::*;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            let button = |ui: &mut egui::Ui, app: &mut App, a: Action, text: &str| {
-                let key = app.keymap.text(a);
-                let tip = if key.is_empty() { a.label().to_string() } else { format!("{}  ({key})", a.label()) };
-                if ui.add_enabled(app.enabled(a), egui::Button::new(text)).on_hover_text(tip).clicked() {
-                    app.queue(a);
-                }
-            };
-            button(ui, self, New, "New");
-            button(ui, self, Open, "Open");
-            button(ui, self, Save, "Save");
-            ui.separator();
-            button(ui, self, Undo, "Undo");
-            button(ui, self, Redo, "Redo");
-            ui.separator();
-            button(ui, self, FixAll, "Fix all");
-            button(ui, self, RoundAll, "Round");
-            button(ui, self, Edger, "Edger");
-            ui.separator();
-            button(ui, self, CommandPalette, "Commands...");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                button(ui, self, Settings, "Settings");
+                // Looks like a search field; opens the command palette.
+                let key = self.keymap.text(CommandPalette);
+                let text = RichText::new(format!("🔍  Search commands      {key}")).weak();
+                let r = ui
+                    .add(egui::Button::new(text).min_size(egui::vec2(230.0, 0.0)).fill(ui.visuals().extreme_bg_color))
+                    .on_hover_text("Find and run any command");
+                if r.clicked() {
+                    self.queue(CommandPalette);
+                }
             });
         });
     }

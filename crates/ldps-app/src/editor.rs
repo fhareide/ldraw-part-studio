@@ -16,6 +16,10 @@ pub struct Palette {
     pub file: Color32,
     pub error: Color32,
     pub warning: Color32,
+    /// Two soft colours that take turns from one x y z group to the next, so
+    /// the three numbers of a vertex read as one. `None` colours them all as
+    /// numbers.
+    pub groups: Option<[Color32; 2]>,
 }
 
 impl Palette {
@@ -31,6 +35,7 @@ impl Palette {
                 file: Color32::from_rgb(78, 201, 176),
                 error: Color32::from_rgb(244, 71, 71),
                 warning: Color32::from_rgb(220, 180, 60),
+                groups: Some([Color32::from_rgb(222, 178, 190), Color32::from_rgb(168, 212, 168)]),
             }
         } else {
             Palette {
@@ -43,8 +48,17 @@ impl Palette {
                 file: Color32::from_rgb(0, 120, 110),
                 error: Color32::from_rgb(210, 30, 30),
                 warning: Color32::from_rgb(190, 130, 0),
+                groups: Some([Color32::from_rgb(150, 60, 92), Color32::from_rgb(40, 116, 60)]),
             }
         }
+    }
+
+    /// The same palette, with or without the x y z group colours.
+    pub fn with_groups(mut self, on: bool) -> Palette {
+        if !on {
+            self.groups = None;
+        }
+        self
     }
 }
 
@@ -163,6 +177,9 @@ pub fn highlight(text: &str, font: FontId, p: &Palette, marks: &Marks) -> Layout
                     0 => p.line_type,
                     1 => p.colour,
                     _ if ty == Some("1") && n >= 14 => p.file,
+                    // Each x y z group in one colour, taking turns: the
+                    // vertices, or for type 1 the position and the matrix rows.
+                    _ if n < if ty == Some("1") { 14 } else { 2 + nv * 3 } => p.groups.map_or(p.number, |g| g[(n - 2) / 3 % 2]),
                     _ => p.number,
                 },
                 _ => p.error,
@@ -263,5 +280,22 @@ mod tests {
         let c = job.sections.iter().find(|x| x.byte_range.start == egui::text::ByteIndex(t.find("24").unwrap())).unwrap();
         assert_eq!(c.format.background, Color32::from_rgb(250, 250, 250));
         assert_eq!(c.format.color, Color32::BLACK);
+    }
+
+    #[test]
+    fn colours_x_y_z_groups_in_turn() {
+        let t = "3 16 10 20 30 11 21 31 12 22 32\n";
+        let p = Palette::new(true);
+        let g = p.groups.unwrap();
+        let job = highlight(t, FontId::monospace(12.0), &p, &Marks::default());
+        let colour = |s: &str| {
+            let at = t.find(s).unwrap();
+            job.sections.iter().find(|x| x.byte_range.start == egui::text::ByteIndex(at)).unwrap().format.color
+        };
+        assert_eq!([colour("10"), colour("20"), colour("30")], [g[0]; 3]);
+        assert_eq!([colour("11"), colour("21"), colour("31")], [g[1]; 3]);
+        assert_eq!([colour("12"), colour("22"), colour("32")], [g[0]; 3]);
+        let plain = highlight(t, FontId::monospace(12.0), &Palette::new(true).with_groups(false), &Marks::default());
+        assert!(plain.sections.iter().all(|x| !g.contains(&x.format.color)));
     }
 }

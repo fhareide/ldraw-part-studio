@@ -526,10 +526,6 @@ impl App {
             } else if self.viewport.options.context {
                 ui.label(egui::RichText::new(format!("{part} does not use {name}")).weak());
             }
-            let mut on = self.viewport.options.context;
-            if ui.checkbox(&mut on, "Show part").on_hover_text("Draw the part around the subfile").changed() {
-                self.queue(Action::ToggleContext);
-            }
         });
     }
 }

@@ -19,6 +19,11 @@ pub struct GeoState {
     pub intersect: IntersectOptions,
     /// Options of the building tools (Ytruder, PathTruder, ...).
     pub build: super::construct::BuildState,
+    /// The tool run last from a menu or shortcut, and the undo depth its
+    /// step left and whether it made one, for the "adjust last tool" box in
+    /// the 3D view.
+    pub last: Option<(crate::actions::Action, usize, bool)>,
+    pub last_open: bool,
 }
 
 impl Default for GeoState {
@@ -32,6 +37,8 @@ impl Default for GeoState {
             slice_at: 0.0,
             intersect: IntersectOptions::default(),
             build: Default::default(),
+            last: None,
+            last_open: true,
         }
     }
 }
@@ -171,8 +178,126 @@ impl App {
         }
     }
 
-    /// Run a geometry tool from a menu or shortcut, with the current options.
+    /// Run a geometry tool from a menu or shortcut, with the current options,
+    /// and offer its options in the 3D view to adjust it afterwards.
     pub(super) fn run_geo(&mut self, a: crate::actions::Action) {
+        let before = self.history.undo_labels().len();
+        self.run_geo_now(a);
+        let after = self.history.undo_labels().len();
+        self.geo.last = Some((a, after, after > before));
+    }
+
+    /// The "adjust last tool" box: the last tool's options, over the bottom
+    /// left of the 3D view. Changing one runs the tool again in place of
+    /// its last step.
+    pub(super) fn last_tool_box(&mut self, ui: &egui::Ui, view: egui::Rect) {
+        use crate::actions::Action;
+        let Some((a, depth, stepped)) = self.geo.last else { return };
+        if self.history.undo_labels().len() != depth || (stepped && self.history.undo_label() != Some(a.label())) {
+            self.geo.last = None; // something else happened since
+            return;
+        }
+        let mut changed = false;
+        let mut close = false;
+        egui::Area::new(egui::Id::unique("ldps-last-tool"))
+            .pivot(egui::Align2::LEFT_BOTTOM)
+            .fixed_pos(view.left_bottom() + egui::vec2(10.0, -10.0))
+            .constrain_to(view)
+            .show(ui.ctx(), |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.set_max_width(260.0);
+                    ui.horizontal(|ui| {
+                        let arrow = if self.geo.last_open { "⏷" } else { "⏵" };
+                        if ui.add(egui::Button::new(egui::RichText::new(format!("{arrow} {}", a.label())).strong()).frame(false)).clicked()
+                        {
+                            self.geo.last_open ^= true;
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            close = ui.add(egui::Button::new("✕").frame(false)).on_hover_text("Done").clicked();
+                        });
+                    });
+                    if !self.geo.last_open {
+                        return;
+                    }
+                    let g = &mut self.geo;
+                    let deg = |ui: &mut egui::Ui, v: &mut f64, r: std::ops::RangeInclusive<f64>| {
+                        ui.add(egui::DragValue::new(v).range(r).speed(0.1).suffix("°")).changed()
+                    };
+                    egui::Grid::new("last-tool").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
+                        match a {
+                            Action::Edger => {
+                                ui.label("Hard edge above");
+                                changed |= deg(ui, &mut g.edger.hard_deg, 1.0..=179.0);
+                                ui.end_row();
+                                ui.label("Flat below");
+                                changed |= deg(ui, &mut g.edger.flat_deg, 0.0..=30.0);
+                                ui.end_row();
+                                ui.label("");
+                                changed |= ui.checkbox(&mut g.edger.conditional, "Conditional lines").changed();
+                                ui.end_row();
+                                ui.label("");
+                                changed |= ui.checkbox(&mut g.edger.boundary, "Border lines").changed();
+                                ui.end_row();
+                            }
+                            Action::Unificator => {
+                                ui.label("Merge closer than");
+                                changed |= ui
+                                    .add(egui::DragValue::new(&mut g.unify_tolerance).range(0.0001..=1.0).speed(0.001).max_decimals(4))
+                                    .changed();
+                                ui.end_row();
+                            }
+                            Action::Rectifier => {
+                                ui.label("Flat within");
+                                changed |= deg(ui, &mut g.rectifier.coplanar_deg, 0.0..=10.0);
+                                ui.end_row();
+                            }
+                            Action::Slice => {
+                                ui.label("Axis");
+                                ui.horizontal(|ui| {
+                                    for (k, n) in ["X", "Y", "Z"].iter().enumerate() {
+                                        changed |= ui.selectable_value(&mut g.slice_axis, k, *n).changed();
+                                    }
+                                });
+                                ui.end_row();
+                                ui.label("At");
+                                changed |= ui.add(egui::DragValue::new(&mut g.slice_at).speed(0.1).max_decimals(4)).changed();
+                                ui.end_row();
+                            }
+                            Action::Intersector => {
+                                ui.label("");
+                                changed |= ui.checkbox(&mut g.intersect.both_ways, "Cut the other faces too").changed();
+                                ui.end_row();
+                                ui.label("");
+                                changed |= ui.checkbox(&mut g.intersect.edge_lines, "Edge line along cuts").changed();
+                                ui.end_row();
+                            }
+                            _ => {}
+                        }
+                        ui.label("Scope");
+                        changed |= egui::ComboBox::from_id_salt("last-scope")
+                            .selected_text(if g.selection_only { "Selection" } else { "Whole file" })
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut g.selection_only, false, "Whole file").changed()
+                                    | ui.selectable_value(&mut g.selection_only, true, "Selection").changed()
+                            })
+                            .inner
+                            .unwrap_or(false);
+                        ui.end_row();
+                    });
+                });
+            });
+        if close {
+            self.geo.last = None;
+        } else if changed {
+            // Run it again in place of its last step.
+            if stepped {
+                self.undo();
+            }
+            self.run_geo(a);
+        }
+    }
+
+    fn run_geo_now(&mut self, a: crate::actions::Action) {
         use crate::actions::Action;
         match a {
             Action::Edger => {

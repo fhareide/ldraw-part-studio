@@ -68,8 +68,11 @@ actions! {
     SelectConnected: "Select connected", "Edit", k(ALT, Key::C);
     SelectSameColour: "Select same colour", "Edit", k(ALT, Key::S);
     SelectSameType: "Select same type", "Edit", None;
-    ModePrimitives: "Select primitives", "Edit", k(NONE, Key::Num1);
-    ModeVertices: "Select vertices", "Edit", k(NONE, Key::Num2);
+    ModeVertices: "Select vertices", "Edit", k(NONE, Key::Num1);
+    SelectLines: "Select edge lines", "Edit", k(NONE, Key::Num2);
+    SelectConds: "Select conditional lines", "Edit", k(NONE, Key::Num3);
+    SelectFaces: "Select faces and subfiles", "Edit", k(NONE, Key::Num4);
+    ModePrimitives: "Select everything", "Edit", k(NONE, Key::Num5);
     CommandPalette: "Command palette...", "Edit", k(CMD_SHIFT, Key::P);
 
     FrameAll: "Frame all", "View", k(NONE, Key::F);
@@ -85,8 +88,15 @@ actions! {
     ToggleConds: "Conditional lines", "View", None;
     ToggleBfc: "BFC colours", "View", k(NONE, Key::B);
     ToggleAxes: "Axes indicator", "View", None;
-    ToggleFaces: "Wireframe", "View", k(NONE, Key::Z);
-    ToggleOrtho: "Orthographic", "View", k(NONE, Key::Num5);
+    ToggleFaces: "Toggle wireframe", "View", k(NONE, Key::Z);
+    ToggleOrtho: "Orthographic", "View", k(NONE, Key::O);
+    ToggleFaceWires: "Wires on faces", "View", k(SHIFT, Key::W);
+    ToggleVertexDots: "Dots on all vertices", "View", k(NONE, Key::V);
+    ToggleStats: "Statistics", "View", None;
+    ShadeWireframe: "Wireframe", "View", None;
+    ShadeSolid: "Solid", "View", None;
+    ShadeSmooth: "Solid, smooth", "View", None;
+    ShadeUnlit: "Unlit (flat colours)", "View", None;
     ToggleAllConds: "Show every conditional line", "View", k(SHIFT, Key::C);
     ToggleLighting: "Lighting", "View", None;
     ToggleSmooth: "Smooth shading", "View", None;

@@ -210,6 +210,9 @@ fn page_editor(ui: &mut Ui, d: &mut Settings, f: &str) {
         row(ui, f, "Highlight the current line", "", |ui| {
             ui.checkbox(&mut d.editor_highlight_line, "");
         });
+        row(ui, f, "Colour x y z groups", "Two soft colours in turn, so the three numbers of a vertex read as one.", |ui| {
+            ui.checkbox(&mut d.editor_group_colours, "");
+        });
     });
 }
 
@@ -246,8 +249,17 @@ fn page_view(ui: &mut Ui, d: &mut Settings, f: &str) {
         row(ui, f, "BFC colours", "Green front, red back, blue uncertified.", |ui| {
             ui.checkbox(&mut d.show_bfc, "");
         });
-        row(ui, f, "Axes indicator", "", |ui| {
+        row(ui, f, "Axis gizmo", "", |ui| {
             ui.checkbox(&mut d.show_axes, "");
+        });
+        row(ui, f, "Wires on faces", "Thin outlines of every triangle and quad over the shaded faces.", |ui| {
+            ui.checkbox(&mut d.show_face_wires, "");
+        });
+        row(ui, f, "Dots on all vertices", "Otherwise only in vertex mode.", |ui| {
+            ui.checkbox(&mut d.show_vertex_dots, "");
+        });
+        row(ui, f, "Statistics", "View, file and selection in the 3D view's corner.", |ui| {
+            ui.checkbox(&mut d.show_stats, "");
         });
         row(ui, f, "Line width", "Edge and conditional lines.", |ui| {
             num(ui, &mut d.line_width, 0.5..=6.0, 0.02, " pt");
@@ -268,9 +280,15 @@ fn page_view(ui: &mut Ui, d: &mut Settings, f: &str) {
         row(ui, f, "Vertex marker size", "", |ui| {
             num(ui, &mut d.vertex_marker_size, 2.0..=12.0, 0.05, " px");
         });
-        row(ui, f, "Main colour", "Colour 16 in the 3D view. Right-click a colour in the Colours panel to set it.", |ui| {
-            num(ui, &mut d.main_colour, 0..=511, 0.2, "");
-        });
+        row(
+            ui,
+            f,
+            "Main colour",
+            "Colour 16 in the 3D view. 16 is LDraw's own yellow. Right-click a colour in the Colours panel to set it.",
+            |ui| {
+                num(ui, &mut d.main_colour, 0..=511, 0.2, "");
+            },
+        );
         row(ui, f, "Background (dark theme)", "", |ui| {
             ui.color_edit_button_srgb(&mut d.background_dark);
         });
@@ -358,6 +376,7 @@ fn reset_page(page: Page, d: &mut Settings, km: &mut Keymap) {
             d.editor_font_size = def.editor_font_size;
             d.editor_line_numbers = def.editor_line_numbers;
             d.editor_highlight_line = def.editor_highlight_line;
+            d.editor_group_colours = def.editor_group_colours;
         }
         Page::View3D => {
             d.mouse = def.mouse;
@@ -368,6 +387,9 @@ fn reset_page(page: Page, d: &mut Settings, km: &mut Keymap) {
             d.show_conds = def.show_conds;
             d.show_bfc = def.show_bfc;
             d.show_axes = def.show_axes;
+            d.show_face_wires = def.show_face_wires;
+            d.show_vertex_dots = def.show_vertex_dots;
+            d.show_stats = def.show_stats;
             d.line_width = def.line_width;
             d.ortho_views = def.ortho_views;
             d.cond_own_colour = def.cond_own_colour;
@@ -428,6 +450,7 @@ fn copy_page(page: Page, src: &Settings, dst: &mut Settings) {
             dst.editor_font_size = s.editor_font_size;
             dst.editor_line_numbers = s.editor_line_numbers;
             dst.editor_highlight_line = s.editor_highlight_line;
+            dst.editor_group_colours = s.editor_group_colours;
         }
         Page::View3D => {
             dst.mouse = s.mouse;
@@ -438,6 +461,9 @@ fn copy_page(page: Page, src: &Settings, dst: &mut Settings) {
             dst.show_conds = s.show_conds;
             dst.show_bfc = s.show_bfc;
             dst.show_axes = s.show_axes;
+            dst.show_face_wires = s.show_face_wires;
+            dst.show_vertex_dots = s.show_vertex_dots;
+            dst.show_stats = s.show_stats;
             dst.line_width = s.line_width;
             dst.ortho_views = s.ortho_views;
             dst.cond_own_colour = s.cond_own_colour;

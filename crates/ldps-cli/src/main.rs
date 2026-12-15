@@ -98,9 +98,9 @@ enum Cmd {
         #[arg(long)]
         write: bool,
     },
-    /// Apply the automatic fixes
+    /// Apply the automatic fixes to files or folders
     Fix {
-        file: PathBuf,
+        paths: Vec<PathBuf>,
         #[command(flatten)]
         lib: LibArgs,
         #[command(flatten)]
@@ -108,7 +108,11 @@ enum Cmd {
         /// Only fix these issue codes (repeatable); default: all with a fix
         #[arg(long = "code")]
         codes: Vec<String>,
-        /// Write the result back to the file (otherwise print it)
+        /// Only fix the header (codes starting with "header")
+        #[arg(long)]
+        header: bool,
+        /// Write the results back to the files (otherwise print one file, or
+        /// list what would change in several)
         #[arg(long)]
         write: bool,
     },
@@ -258,28 +262,45 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             }
             Ok(ExitCode::SUCCESS)
         }
-        Cmd::Fix { file, lib, precision, codes, write } => {
+        Cmd::Fix { paths, lib, precision, codes, header, write } => {
             let library = open_library(&lib)?;
             let cfg = CheckConfig { precision: precision.get(), ..Default::default() };
-            let mut doc = read_doc(&file)?;
-            let name = file.to_string_lossy();
-            let ctx = Context { file_name: Some(&name), base_dir: file.parent(), library: library.as_ref() };
-            let mut total = 0;
-            // Fixes can expose new issues (a split quad may need rounding), so repeat.
-            for _ in 0..5 {
-                let issues = check(&doc, &ctx, &cfg);
-                let n = apply_fixes(&mut doc, &issues, |i| codes.is_empty() || codes.iter().any(|c| c == i.code));
-                total += n;
-                if n == 0 {
-                    break;
+            let files = expand(&paths);
+            let wanted = |code: &str| (codes.is_empty() || codes.iter().any(|c| c == code)) && (!header || code.starts_with("header"));
+            let (mut total, mut changed) = (0, 0);
+            for file in &files {
+                let mut doc = read_doc(file)?;
+                let name = file.to_string_lossy();
+                let ctx = Context { file_name: Some(&name), base_dir: file.parent(), library: library.as_ref() };
+                let mut n_file = 0;
+                // Fixes can expose new issues (a split quad may need rounding), so repeat.
+                for _ in 0..5 {
+                    let issues = check(&doc, &ctx, &cfg);
+                    let n = apply_fixes(&mut doc, &issues, |i| wanted(i.code));
+                    n_file += n;
+                    if n == 0 {
+                        break;
+                    }
+                }
+                total += n_file;
+                if n_file > 0 {
+                    changed += 1;
+                }
+                if write {
+                    if n_file > 0 {
+                        write_text(file, &doc)?;
+                    }
+                } else if files.len() == 1 {
+                    print!("{}", doc.to_text());
+                } else if n_file > 0 {
+                    println!("{}: {n_file} fix(es)", file.display());
                 }
             }
-            if write {
-                write_text(&file, &doc)?;
-            } else {
-                print!("{}", doc.to_text());
-            }
-            eprintln!("{total} fix(es) applied");
+            eprintln!(
+                "{total} fix(es) in {changed} of {} file(s){}",
+                files.len(),
+                if write || files.len() == 1 { "" } else { " (not written: add --write)" }
+            );
             Ok(ExitCode::SUCCESS)
         }
         Cmd::Tool { tool, file, lib, precision, hard, no_boundary, tolerance, plane, write } => {

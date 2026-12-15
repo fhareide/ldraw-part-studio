@@ -38,6 +38,8 @@ struct LineInst {
 const EDGE: u32 = 0;
 const COND: u32 = 1;
 const HIGHLIGHT: u32 = 2;
+/// A thin outline of a face, drawn over shaded faces.
+const FACE_WIRE: u32 = 3;
 
 impl LineInst {
     fn new(p: [[f64; 3]; 2], color: [u8; 4], kind: u32) -> LineInst {
@@ -227,6 +229,8 @@ struct Gpu {
     cond: Buf,
     sel_tris: Buf,
     sel_lines: Buf,
+    /// Face outlines drawn over shaded faces.
+    face_wire: Buf,
 }
 
 pub struct ViewOptions {
@@ -247,6 +251,8 @@ pub struct ViewOptions {
     pub context: bool,
     /// Smooth shading where conditional lines mark a curved surface.
     pub smooth: bool,
+    /// Thin outlines of every triangle and quad over the shaded faces.
+    pub face_wires: bool,
     /// Show every conditional line, not only those LDraw would draw from here.
     pub all_conds: bool,
     /// Line width in points (scaled for high-DPI screens).
@@ -276,6 +282,7 @@ impl Default for ViewOptions {
             cond_colour: [70, 140, 255],
             context: true,
             smooth: true,
+            face_wires: true,
             all_conds: false,
             line_width: 1.5,
             axes: true,
@@ -472,6 +479,7 @@ impl Gpu {
             cond: Buf::empty(),
             sel_tris: Buf::empty(),
             sel_lines: Buf::empty(),
+            face_wire: Buf::empty(),
         }
     }
 
@@ -681,6 +689,20 @@ impl Viewport {
             gpu.edge.set(&rs.device, &edges, "edges");
             let wire: Vec<LineInst> = mesh.outlines.iter().map(|l| LineInst::new(l.p, line_colour(l.source, l.colour), EDGE)).collect();
             gpu.wire.set(&rs.device, &wire, "wireframe");
+            // Over shaded faces: faint lines, dark on light colours and light
+            // on dark ones. The part around a subfile gets none.
+            let face_wire: Vec<LineInst> = mesh
+                .outlines
+                .iter()
+                .filter(|l| l.source != CONTEXT)
+                .map(|l| {
+                    let [r, g, b, _] = l.colour;
+                    let lum = 0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32;
+                    let c = if lum > 90.0 { [0, 0, 0, 70] } else { [255, 255, 255, 60] };
+                    LineInst::new(l.p, c, FACE_WIRE)
+                })
+                .collect();
+            gpu.face_wire.set(&rs.device, &face_wire, "face wires");
             if let Some((lo, hi)) = mesh.bounds() {
                 let (lo, hi) = (DVec3::from(lo), DVec3::from(hi));
                 // Generous, so the part around a subfile is not clipped when the
@@ -817,6 +839,9 @@ impl Viewport {
             pass.set_bind_group(0, &gpu.bind_group, &[]);
             if self.options.faces {
                 gpu.opaque.draw(&mut pass, &gpu.tri_opaque);
+                if self.options.face_wires {
+                    gpu.face_wire.draw_lines(&mut pass, &gpu.lines);
+                }
             }
             if !self.options.faces {
                 gpu.wire.draw_lines(&mut pass, &gpu.lines);

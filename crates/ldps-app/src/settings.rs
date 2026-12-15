@@ -22,6 +22,9 @@ pub enum MouseScheme {
     MiddleOrbit,
 }
 
+/// The current settings version, for `Settings::migrate`.
+const SETTINGS_VERSION: u32 = 1;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -31,8 +34,13 @@ pub struct Settings {
     pub author_name: String,
     pub author_user: String,
     pub default_licence: String,
-    /// Colour used for colour 16 in the 3D view.
+    /// Colour used for colour 16 in the 3D view. 16 itself means LDraw's own
+    /// Main_Colour from LDConfig.ldr (yellow).
     pub main_colour: u32,
+    /// Which changes to old settings files have been made (see `migrate`).
+    /// A file without it is from before migrations, so it reads as 0.
+    #[serde(default)]
+    pub version: u32,
     pub reopen_last_file: bool,
     pub autosave_minutes: u32,
     pub recent_files: Vec<PathBuf>,
@@ -46,6 +54,8 @@ pub struct Settings {
     pub editor_font_size: f32,
     pub editor_line_numbers: bool,
     pub editor_highlight_line: bool,
+    /// Colour each x y z group, two soft colours in turn.
+    pub editor_group_colours: bool,
 
     // 3D view
     pub mouse: MouseScheme,
@@ -58,6 +68,12 @@ pub struct Settings {
     pub show_conds: bool,
     pub show_bfc: bool,
     pub show_axes: bool,
+    /// Thin outlines of every face over the shaded view.
+    pub show_face_wires: bool,
+    /// A dot on every vertex, not only in vertex mode.
+    pub show_vertex_dots: bool,
+    /// Statistics (view, file, counts) in the 3D view's corner.
+    pub show_stats: bool,
     pub line_width: f32,
     pub ortho_views: bool,
     pub cond_own_colour: bool,
@@ -88,7 +104,8 @@ impl Default for Settings {
             author_name: String::new(),
             author_user: String::new(),
             default_licence: "Licensed under CC BY 4.0 : see CAreadme.txt".into(),
-            main_colour: 71,
+            main_colour: 16,
+            version: SETTINGS_VERSION,
             reopen_last_file: true,
             autosave_minutes: 2,
             recent_files: vec![],
@@ -98,6 +115,7 @@ impl Default for Settings {
             editor_font_size: 13.0,
             editor_line_numbers: true,
             editor_highlight_line: true,
+            editor_group_colours: true,
             mouse: MouseScheme::RightOrbit,
             invert_zoom: false,
             zoom_to_mouse: true,
@@ -108,6 +126,9 @@ impl Default for Settings {
             show_conds: true,
             show_bfc: false,
             show_axes: true,
+            show_face_wires: true,
+            show_vertex_dots: false,
+            show_stats: true,
             line_width: 1.5,
             ortho_views: true,
             cond_own_colour: true,
@@ -156,7 +177,18 @@ impl Settings {
     }
 
     pub fn load() -> Settings {
-        std::fs::read_to_string(Self::path()).ok().and_then(|t| ron::from_str(&t).ok()).unwrap_or_default()
+        let mut s: Settings = std::fs::read_to_string(Self::path()).ok().and_then(|t| ron::from_str(&t).ok()).unwrap_or_default();
+        s.migrate();
+        s
+    }
+
+    /// Bring settings from an older version up to date.
+    fn migrate(&mut self) {
+        if self.version < 1 && self.main_colour == 71 {
+            // 71 was the old default; colour 16 now shows LDraw's own yellow.
+            self.main_colour = 16;
+        }
+        self.version = SETTINGS_VERSION;
     }
 
     pub fn save(&self) -> Result<(), String> {
@@ -195,6 +227,14 @@ mod tests {
         // A file with one field and one unknown field loads with defaults.
         let s: Settings = ron::from_str("(main_colour: 4, something_removed: 1)").unwrap();
         assert_eq!(s.main_colour, 4);
+        // The old default grey becomes LDraw's yellow once, and stays a
+        // choice after that.
+        let mut old: Settings = ron::from_str("(main_colour: 71)").unwrap();
+        old.migrate();
+        assert_eq!(old.main_colour, 16);
+        let mut chosen: Settings = ron::from_str("(main_colour: 71, version: 1)").unwrap();
+        chosen.migrate();
+        assert_eq!(chosen.main_colour, 71);
         assert_eq!(s.coord_decimals, 4);
     }
 

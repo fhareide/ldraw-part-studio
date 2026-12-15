@@ -11,12 +11,14 @@
 
 mod construct;
 mod geo;
+mod header;
 mod panes;
 mod prims;
 mod settings_ui;
 mod shell;
 mod tabs;
 mod tools;
+mod viewheader;
 
 use crate::actions::{Action, Keymap};
 use crate::dock::{Dock, Pane};
@@ -45,6 +47,10 @@ enum AfterSave {
     CloseTab,
     Quit,
 }
+
+/// The editor's last layout: version, (dark, x y z group colours), font size,
+/// marks key, and the laid-out text.
+type HighlightCache = (u64, (bool, bool), f32, u64, Arc<egui::Galley>);
 
 pub struct App {
     // Document
@@ -78,7 +84,7 @@ pub struct App {
     cursor_line: usize,
     /// Select this line range in the editor; `true` also moves keyboard focus there.
     jump: Option<(usize, usize, bool)>,
-    highlight_cache: Option<(u64, bool, f32, u64, Arc<egui::Galley>)>,
+    highlight_cache: Option<HighlightCache>,
 
     // Shell
     render_state: Option<egui_wgpu::RenderState>,
@@ -138,7 +144,7 @@ impl App {
             colours,
             cache: SubfileCache::default(),
             config: CheckConfig::default(),
-            main_colour: 71,
+            main_colour: 16,
             sel: Selection::default(),
             tools: ToolState::default(),
             geo: geo::GeoState::default(),
@@ -228,6 +234,7 @@ impl App {
         o.conds = s.show_conds;
         o.bfc = s.show_bfc;
         o.axes = s.show_axes;
+        o.face_wires = s.show_face_wires;
         o.line_width = s.line_width;
         self.tools.move_adjacent = s.move_adjacent;
         o.ortho_views = s.ortho_views;
@@ -400,7 +407,7 @@ impl App {
         self.last_text = self.text.clone();
     }
 
-    fn undo(&mut self) {
+    pub(super) fn undo(&mut self) {
         if let Some((text, label)) = self.history.undo(&self.text) {
             self.text = text;
             self.rebuild();
@@ -523,8 +530,18 @@ impl App {
             Action::ToggleLighting => o.lighting,
             Action::ToggleSmooth => o.smooth,
             Action::ToggleContext => o.context,
-            Action::ModePrimitives => self.tools.mode == EditMode::Primitives,
+            Action::ModePrimitives => self.tools.mode == EditMode::Primitives && self.tools.types == tools::ALL_TYPES,
             Action::ModeVertices => self.tools.mode == EditMode::Vertices,
+            Action::SelectLines => self.tools.selects(tools::T_LINES),
+            Action::SelectConds => self.tools.selects(tools::T_CONDS),
+            Action::SelectFaces => self.tools.selects(tools::T_FACES),
+            Action::ToggleFaceWires => o.face_wires,
+            Action::ToggleVertexDots => self.settings.show_vertex_dots,
+            Action::ToggleStats => self.settings.show_stats,
+            Action::ShadeWireframe => !o.faces,
+            Action::ShadeSolid => o.faces && o.lighting && !o.smooth,
+            Action::ShadeSmooth => o.faces && o.lighting && o.smooth,
+            Action::ShadeUnlit => o.faces && !o.lighting,
             _ => return None,
         })
     }
@@ -588,8 +605,38 @@ impl App {
             Action::SelectConnected => self.select_connected(),
             Action::SelectSameColour => self.select_similar(true),
             Action::SelectSameType => self.select_similar(false),
-            Action::ModePrimitives => self.tools.mode = EditMode::Primitives,
+            Action::ModePrimitives => {
+                self.tools.mode = EditMode::Primitives;
+                self.tools.types = tools::ALL_TYPES;
+            }
             Action::ModeVertices => self.tools.mode = EditMode::Vertices,
+            Action::SelectLines => self.tools.select_only(tools::T_LINES),
+            Action::SelectConds => self.tools.select_only(tools::T_CONDS),
+            Action::SelectFaces => self.tools.select_only(tools::T_FACES),
+            Action::ToggleFaceWires => {
+                self.settings.show_face_wires ^= true;
+                self.viewport.options.face_wires = self.settings.show_face_wires;
+                self.save_settings();
+            }
+            Action::ToggleVertexDots => {
+                self.settings.show_vertex_dots ^= true;
+                self.save_settings();
+            }
+            Action::ToggleStats => {
+                self.settings.show_stats ^= true;
+                self.save_settings();
+            }
+            Action::ShadeWireframe => self.viewport.options.faces = false,
+            Action::ShadeSolid | Action::ShadeSmooth | Action::ShadeUnlit => {
+                let o = &mut self.viewport.options;
+                let smooth = a == Action::ShadeSmooth;
+                o.faces = true;
+                o.lighting = a != Action::ShadeUnlit;
+                if a != Action::ShadeUnlit && o.smooth != smooth {
+                    o.smooth = smooth;
+                    self.version += 1; // normals are made with the mesh
+                }
+            }
             Action::CommandPalette => self.shell.palette_open(),
 
             Action::FrameAll => {
@@ -678,10 +725,7 @@ impl App {
                 self.dock.show(Pane::Primitives);
                 self.panes.prims.show_primgen = true;
             }
-            Action::Edger | Action::Unificator | Action::Rectifier | Action::Slice | Action::Intersector => {
-                self.dock.show(Pane::Tools);
-                self.run_geo(a);
-            }
+            Action::Edger | Action::Unificator | Action::Rectifier | Action::Slice | Action::Intersector => self.run_geo(a),
             Action::FixAll => self.fix_all(),
             Action::RoundAll => {
                 let p = self.config.precision;
@@ -824,7 +868,6 @@ impl eframe::App for App {
         self.handle_shortcuts(&ctx);
 
         egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
-        egui::Panel::top("toolbar").show(ui, |ui| self.main_toolbar(ui));
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
             let mut dock = std::mem::take(&mut self.dock);

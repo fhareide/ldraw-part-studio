@@ -26,37 +26,17 @@ Done: the Primitives panel (see the README). Next:
 
 ## Header editor (everything DATHeader does)
 
-A Header panel with one field per line, kept in sync with the text:
+Done: the Header panel, the header checks and `ldps fix --header` (see the
+README). Next:
 
-- Fields: description, `Name:`, `Author:` (real name, `[username]`),
-  `!LDRAW_ORG` (type, qualifiers `Alias`, `Physical_Colour`, `Flexible_Section`,
-  `ORIGINAL` or `UPDATE YYYY-RR`, `Unofficial_` types), `!LICENSE`, `!HELP`,
-  `BFC`, `!CATEGORY`, `!KEYWORDS`, `!CMDLINE`, `!PREVIEW`, `!HISTORY` (a table:
-  date, `[user]` or `{name}`, text).
-- Defaults from Settings: author name, username, licence.
-- Checks, each with a fix where one is safe:
-  - order of the header lines; missing `Name:`, `Author:`, `!LDRAW_ORG`,
-    `!LICENSE`, `BFC CERTIFY CCW`;
-  - `Name:` against the file name and folder (`s\`, `48\`, `8\`);
-  - description: `~` for subparts, `=` for aliases, `_` for physical colours,
-    `|` for third-party parts, `(Needs Work)` needs a comment after the header,
-    numbers with two decimals at most and a leading space for one digit,
-    no tabs, no "new"/"old";
-  - type against the description and folder (Part, Subpart, Primitive,
-    8_Primitive, 48_Primitive, Shortcut);
-  - `!CATEGORY` required when the first word is not a category; categories and
-    keywords against the official list; keywords only in parts, no duplicates,
-    no line too long;
-  - `!HELP` length; `!PREVIEW` left out when it is the identity;
-  - `!HISTORY` date format, brackets, order;
-  - obsolete meta commands (`0 WRITE`, `0 COLOR`, `0 ROTATION`).
-- Batch: check or fix a whole folder, with a report (also in the `ldps` command).
-- Download the category list and `LDConfig.ldr` from ldraw.org when asked.
-
-Already done in the checker: syntax, colours, identical and collinear vertices,
-bow-tie, concave and non-planar quads, duplicates, singular matrices, missing
-files, self references, BFC, precision, line endings, and the basic header
-lines.
+- Check categories and keywords against a list downloaded from ldraw.org, so
+  new categories need no new release; also `LDConfig.ldr` for `!PREVIEW`
+  colours.
+- A Batch window in the app: check or fix the headers of a folder, with a
+  report, as `ldps fix --header` does.
+- Suggest keywords (set numbers, BrickLink and Rebrickable ids) and catch part
+  numbers and description words used as keywords, which the spec forbids.
+- Settings for the default type of new files and a history text template.
 
 ## Tools menu (LDPE's tools)
 
