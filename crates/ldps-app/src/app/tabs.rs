@@ -56,6 +56,8 @@ pub(super) struct Tab {
     /// A subfile open only to be edited in its part's text (unfolded, or
     /// edited in place): not in the tab strip until opened on purpose.
     pub in_background: bool,
+    /// Drawn on its own, without the part around it (opened by Ctrl+click).
+    pub alone: bool,
 }
 
 pub(super) struct Tabs {
@@ -84,6 +86,7 @@ impl Tab {
             inline: Vec::new(),
             hidden: HashSet::new(),
             in_background: false,
+            alone: false,
         }
     }
 }
@@ -509,6 +512,7 @@ impl App {
             t.instance = None;
             t.instance_xf = Some(xf);
             t.root_line = root_line;
+            t.alone = false;
         };
         if let Some(i) = found {
             place(&mut self.tabs.list[i]);
@@ -566,7 +570,7 @@ impl App {
         }
         let root = cur
             .root
-            .filter(|_| self.viewport.options.context)
+            .filter(|_| self.viewport.options.context && !cur.alone)
             .and_then(|id| self.tabs.list.iter().find(|t| t.id == id))
             .and_then(|t| t.stash.as_deref());
         let focus =
@@ -654,7 +658,7 @@ impl App {
     /// and goes.
     pub(super) fn context_strip(&mut self, ui: &egui::Ui, view: egui::Rect) {
         let Some(part) = self.context_title() else { return };
-        if self.mesh.active_instance.is_none() && !self.viewport.options.context {
+        if self.mesh.active_instance.is_none() && !(self.viewport.options.context && !self.tabs.current().alone) {
             return;
         }
         let name = self.tab_title(self.tabs.active);

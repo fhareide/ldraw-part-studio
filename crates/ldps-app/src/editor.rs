@@ -243,6 +243,26 @@ pub struct LineGalleys {
     template: Option<((u64, u32), egui::Galley, egui::epaint::text::Glyph)>,
     /// Calls, real layouts and stand-ins made, for the perf profile.
     pub counts: [usize; 3],
+    /// How full egui's glyph atlas was last time. It only grows until egui
+    /// starts the atlas again (when it is full, or the text options change,
+    /// as a theme switch can do), and then every glyph moves: laid-out lines
+    /// kept from before would paint the wrong pieces of it.
+    atlas_fill: f32,
+}
+
+impl LineGalleys {
+    /// Forget every laid-out line when egui has started its glyph atlas
+    /// again since the last call; true when it has.
+    pub fn atlas_restarted(&mut self, ui: &egui::Ui) -> bool {
+        let fill = ui.fonts(|f| f.font_atlas_fill_ratio());
+        let restarted = fill < self.atlas_fill;
+        if restarted {
+            self.map.clear();
+            self.template = None;
+        }
+        self.atlas_fill = fill;
+        restarted
+    }
 }
 
 /// A line not on screen, without laying it out: the monospace font puts
@@ -298,6 +318,7 @@ pub fn layout_lines(
     real: std::ops::Range<usize>,
 ) -> std::sync::Arc<egui::Galley> {
     use std::hash::{Hash, Hasher};
+    cache.atlas_restarted(ui);
     cache.generation += 1;
     cache.counts[0] += 1;
     let generation = cache.generation;

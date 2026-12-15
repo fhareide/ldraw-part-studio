@@ -219,7 +219,7 @@ impl App {
             ui.separator();
             // Draw: the poly tool, faces only; while on, where it draws.
             let tip = format!(
-                "Draw{}\nFaces only. Click from an open edge to add a triangle (the next one beside it makes a quad when flat); away from edges, three clicks are a triangle's corners. Drag an edge to extrude it. F fills along a hole, B bridges two edges, Shift+click deletes. Snaps to vertices, edges, then the grid; Ctrl: no snapping; X/Y/Z lock; type a length",
+                "Draw{}\nFaces only. Click from an open edge to add a triangle (the next one beside it makes a quad when flat); away from edges, three clicks are a triangle's corners. Drag an edge to extrude it. F fills along a hole, B bridges two edges, Shift+click deletes. Snaps to vertices, edges, then the grid; Ctrl flips snapping; X/Y/Z lock; type a length",
                 key(self, Action::ToggleDraw)
             );
             let drawing = self.tools.draw.on && self.tools.draw.add.is_none();
@@ -373,8 +373,68 @@ impl App {
                     })
                     .response
                     .on_hover_text("Grid step for moving and snapping");
+                ui.add_space(2.0);
+                self.snap_buttons(ui);
             });
         });
+    }
+
+    /// Blender's magnet and its "Snap to" menu (right to left: menu, then magnet).
+    fn snap_buttons(&mut self, ui: &mut egui::Ui) {
+        use crate::settings::SnapWith;
+        let to = self.settings.snap_to;
+        let names: Vec<&str> = [(to.increment, "Grid"), (to.vertex, "Vertex"), (to.edge, "Edge"), (to.face, "Face")]
+            .into_iter()
+            .filter_map(|(on, n)| on.then_some(n))
+            .collect();
+        let label = match names.len() {
+            0 => "Nothing".to_string(),
+            1 => names[0].to_string(),
+            _ => format!("{} +{}", names[0], names.len() - 1),
+        };
+        let mut changed = false;
+        ui.menu_button(RichText::new(label).small(), |ui| {
+            ui.label(RichText::new("Snap to").strong());
+            let s = &mut self.settings.snap_to;
+            changed |= ui.checkbox(&mut s.increment, "Grid steps (increment)").changed();
+            changed |= ui.checkbox(&mut s.vertex, "Vertex").changed();
+            changed |= ui.checkbox(&mut s.edge, "Edge and edge middle").changed();
+            changed |= ui.checkbox(&mut s.face, "Face").changed();
+            ui.separator();
+            ui.label(RichText::new("Snap with").strong());
+            for (w, name, tip) in [
+                (SnapWith::Closest, "Closest", "The moving vertex nearest the target"),
+                (SnapWith::Center, "Center", "The middle of what moves"),
+                (SnapWith::Median, "Median", "The average of what moves"),
+                (SnapWith::Active, "Active", "The vertex selected last"),
+            ] {
+                changed |= ui.radio_value(&mut self.settings.snap_with, w, name).on_hover_text(tip).changed();
+            }
+        })
+        .response
+        .on_hover_text("What moves, Draw and the 3D cursor snap to");
+        if changed {
+            self.save_settings();
+        }
+        let k = self.keymap.text(Action::ToggleSnap);
+        let tip = if k.is_empty() { "Snapping (Ctrl flips it while held)".to_string() } else { format!("Snapping  ({k}); Ctrl flips it while held") };
+        if icon_button(ui, self.settings.snap, &tip, |p, r, fg, _| {
+            // A horseshoe magnet: an arc with two legs.
+            let c = r.center() + vec2(0.0, -1.0);
+            let rad = r.height() * 0.32;
+            let arc: Vec<Pos2> = (0..=12).map(|i| {
+                let a = std::f32::consts::PI * (i as f32 / 12.0);
+                c + vec2(-rad * a.cos(), rad * a.sin())
+            }).collect();
+            p.add(egui::Shape::line(arc, Stroke::new(2.2, fg)));
+            for x in [-rad, rad] {
+                p.line_segment([c + vec2(x, 0.0), c + vec2(x, -rad * 1.1)], Stroke::new(2.2, fg));
+            }
+        })
+        .clicked()
+        {
+            self.queue(Action::ToggleSnap);
+        }
     }
 
     fn shading_buttons(&mut self, ui: &mut egui::Ui) {
@@ -817,7 +877,7 @@ impl App {
         });
         egui::CollapsingHeader::new("Display").default_open(true).show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label("Line width");
+                ui.label("Edge thickness");
                 if ui.add(egui::Slider::new(&mut self.settings.line_width, 0.5..=6.0).suffix(" pt")).changed() {
                     self.viewport.options.line_width = self.settings.line_width;
                 }

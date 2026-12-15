@@ -14,6 +14,39 @@ pub enum Theme {
     System,
 }
 
+/// Which point of what moves goes onto the snap target (Blender's "Snap With").
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SnapWith {
+    /// The moving vertex nearest the target.
+    #[default]
+    Closest,
+    /// The middle of the moving vertices' bounding box.
+    Center,
+    /// The average of the moving vertices.
+    Median,
+    /// The vertex selected last.
+    Active,
+}
+
+/// What moves snap to (Blender's "Snap To"), any mix.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SnapTo {
+    /// Grid steps (and 15° and 0.1 steps for rotate and scale).
+    pub increment: bool,
+    pub vertex: bool,
+    /// The nearest point of an edge, or its middle.
+    pub edge: bool,
+    /// The surface under the pointer.
+    pub face: bool,
+}
+
+impl Default for SnapTo {
+    fn default() -> Self {
+        SnapTo { increment: true, vertex: true, edge: true, face: false }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MouseScheme {
     /// Right-drag orbits, middle-drag pans (LDPartEditor, most CAD).
@@ -87,6 +120,10 @@ pub struct Settings {
     /// Edit in place: a click on a subfile of your own (not a library file)
     /// switches to editing it, inside the part.
     pub inline_edit: bool,
+    /// Snapping (the magnet, Shift+Tab); Ctrl flips it while held.
+    pub snap: bool,
+    pub snap_to: SnapTo,
+    pub snap_with: SnapWith,
     /// The 3D view's sidebar (as in Blender), and its tab: 0 Item, 1 Tool, 2 View.
     pub sidebar: bool,
     pub sidebar_tab: u8,
@@ -164,6 +201,9 @@ impl Default for Settings {
             show_stats: true,
             xray: false,
             inline_edit: true,
+            snap: true,
+            snap_to: SnapTo::default(),
+            snap_with: SnapWith::default(),
             sidebar: true,
             sidebar_tab: 0,
             sidebar_width: 250.0,

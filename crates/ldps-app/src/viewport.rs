@@ -234,6 +234,7 @@ struct Gpu {
     lines_front: wgpu::RenderPipeline,
     depth_layout: wgpu::BindGroupLayout,
     overlay_tri: wgpu::RenderPipeline,
+    overlay_tri_hidden: wgpu::RenderPipeline,
     overlay_line: wgpu::RenderPipeline,
     uniforms: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
@@ -254,6 +255,9 @@ struct Gpu {
     floor: Buf,
     floor_key: (u64, bool),
 }
+
+/// Width in points of every line but the edge lines.
+pub const BASE_LINE_WIDTH: f32 = 1.5;
 
 pub struct ViewOptions {
     pub bfc: bool,
@@ -286,7 +290,8 @@ pub struct ViewOptions {
     pub face_wires: bool,
     /// Show every conditional line, not only those LDraw would draw from here.
     pub all_conds: bool,
-    /// Line width in points (scaled for high-DPI screens).
+    /// Edge line (type 2) thickness in points (scaled for high-DPI
+    /// screens). Other lines keep [`BASE_LINE_WIDTH`].
     pub line_width: f32,
     /// Set per frame by the select mode: wider edge or conditional lines,
     /// and every conditional line while picking them.
@@ -548,7 +553,7 @@ impl Gpu {
                     depth_write: bool,
                     depth_compare: wgpu::CompareFunction,
                     bias: wgpu::DepthBiasState| make_in(&layout, label, vs, fs, vbuf, topology, depth_write, depth_compare, bias);
-        use wgpu::CompareFunction::{Always, LessEqual};
+        use wgpu::CompareFunction::{Always, Greater, LessEqual};
         use wgpu::PrimitiveTopology::TriangleList;
         // Lines are lifted towards the eye in the shader (`lifted_z`) so they
         // win over the faces they lie on. Faces get only a tiny constant push:
@@ -562,7 +567,10 @@ impl Gpu {
             lines: make("lines", "vs_line", "fs_line", &line_layout, TriangleList, true, LessEqual, none),
             lines_front: make_in(&front_layout, "lines in front", "vs_line", "fs_line_front", &line_layout, TriangleList, false, Always, none),
             depth_layout,
-            overlay_tri: make("highlight faces", "vs_tri", "fs_overlay", &tri_layout, TriangleList, false, Always, none),
+            // The selected faces: in view where they are the front surface
+            // (the same depth as drawn), faint where something is in front.
+            overlay_tri: make("highlight faces", "vs_tri", "fs_overlay", &tri_layout, TriangleList, false, LessEqual, face_bias),
+            overlay_tri_hidden: make("highlight hidden faces", "vs_tri", "fs_overlay_hidden", &tri_layout, TriangleList, false, Greater, face_bias),
             overlay_line: make("highlight lines", "vs_line", "fs_line", &line_layout, TriangleList, false, Always, none),
             uniforms,
             bind_group,
@@ -1107,12 +1115,19 @@ impl Viewport {
             view_proj: vp.as_mat4().to_cols_array_2d(),
             eye: [eye.x as f32, eye.y as f32, eye.z as f32, 1.0],
             light: [light.x, light.y, light.z, 0.0],
-            params: [self.options.bfc as u32 as f32, self.options.edge_scale, self.options.lighting as u32 as f32, self.options.cond_scale],
-            highlight: [1.0, 0.75, 0.1, 0.45],
+            // Edge thickness only widens type 2 lines: the shader scales its
+            // base width by `params.y` for them alone.
+            params: [
+                self.options.bfc as u32 as f32,
+                self.options.edge_scale * self.options.line_width / BASE_LINE_WIDTH,
+                self.options.lighting as u32 as f32,
+                self.options.cond_scale,
+            ],
+            highlight: [1.0, 0.62, 0.08, 0.55],
             view: [
                 size[0] as f32,
                 size[1] as f32,
-                (self.options.line_width * ppp).max(1.0),
+                (BASE_LINE_WIDTH * ppp).max(1.0),
                 (self.options.all_conds || self.options.force_all_conds) as u32 as f32,
             ],
             cond: {
@@ -1195,6 +1210,7 @@ impl Viewport {
             if self.options.faces {
                 gpu.trans.draw(&mut pass, &gpu.tri_trans);
             }
+            gpu.sel_tris.draw(&mut pass, &gpu.overlay_tri_hidden);
             gpu.sel_tris.draw(&mut pass, &gpu.overlay_tri);
             gpu.sel_lines.draw_lines(&mut pass, &gpu.overlay_line);
         }

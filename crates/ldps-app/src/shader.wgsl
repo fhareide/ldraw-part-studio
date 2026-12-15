@@ -60,10 +60,12 @@ fn fs_tri(i: TriOut) -> @location(0) vec4<f32> {
     }
     var base = i.color;
     if (u.params.x > 0.5) {
+        // BFC colours keep the face's own alpha: a dimmed or X-ray face
+        // stays see-through, as it is drawn without writing depth.
         if ((i.flags & 1u) == 1u) {
-            base = select(vec4<f32>(0.85, 0.2, 0.2, 1.0), vec4<f32>(0.25, 0.75, 0.3, 1.0), front);
+            base = vec4<f32>(select(vec3<f32>(0.85, 0.2, 0.2), vec3<f32>(0.25, 0.75, 0.3), front), i.color.a);
         } else {
-            base = vec4<f32>(0.35, 0.45, 0.85, 1.0);
+            base = vec4<f32>(0.35, 0.45, 0.85, i.color.a);
         }
     }
     let key = max(dot(n, normalize(u.light.xyz)), 0.0);
@@ -72,9 +74,26 @@ fn fs_tri(i: TriOut) -> @location(0) vec4<f32> {
     return vec4<f32>(min(base.rgb * shade, vec3<f32>(1.0)), base.a);
 }
 
+// Selected faces where they can be seen: the highlight, shaded by how the
+// face turns to the eye so the shape still reads through it.
 @fragment
 fn fs_overlay(i: TriOut) -> @location(0) vec4<f32> {
-    return u.highlight;
+    let to_eye = normalize(u.eye.xyz - i.world);
+    let g = cross(dpdx(i.world), dpdy(i.world));
+    let gl = length(g);
+    var facing = 1.0;
+    if (gl > 1e-12) {
+        facing = abs(dot(g / gl, to_eye));
+    }
+    let shade = 0.55 + 0.45 * facing;
+    return vec4<f32>(u.highlight.rgb * shade, u.highlight.a);
+}
+
+// Selected faces behind others: a faint tint, so what is in front is not
+// taken for part of the selection.
+@fragment
+fn fs_overlay_hidden(i: TriOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(u.highlight.rgb, u.highlight.a * 0.22);
 }
 
 // Lines are drawn as screen-space quads (6 vertices per line instance), so

@@ -340,7 +340,11 @@ mod tests {
 
     /// A library with just the 16-segment cylinder.
     fn library() -> Arc<Library> {
-        let root = std::env::temp_dir().join(format!("ldps-findprims-{}", std::process::id()));
+        // A folder of its own for each test: tests run at once, and one
+        // rewriting a shared file could be read half written by another's search.
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!("ldps-findprims-{}-{n}", std::process::id()));
         std::fs::create_dir_all(root.join("parts")).unwrap();
         std::fs::create_dir_all(root.join("p")).unwrap();
         let (name, text) = generate(Family::Cylinder, 16, Resolution::Standard, 0, "t", "t").unwrap();

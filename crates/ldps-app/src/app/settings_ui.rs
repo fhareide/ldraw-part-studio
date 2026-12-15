@@ -51,7 +51,7 @@ const ITEMS: &[(Page, &str, &str)] = &[
     (Page::View3D, "Conditional lines", "type 5 optional"),
     (Page::View3D, "BFC colours", "winding back face culling certify green red"),
     (Page::View3D, "Axes indicator", "xyz gizmo orientation"),
-    (Page::View3D, "Line width", "edge thickness thick thin"),
+    (Page::View3D, "Edge thickness", "line width thick thin edges"),
     (Page::View3D, "Standard views are orthographic", "front top left iso ortho perspective snap"),
     (Page::View3D, "Conditional line colour", "condline optional line colour color"),
     (Page::View3D, "Vertex marker size", "dot point"),
@@ -323,7 +323,7 @@ fn page_view(ui: &mut Ui, d: &mut Settings, f: &str) {
         row(ui, f, "Edit in place", "A click on a subfile of your own (not a library file) edits it inside the part.", |ui| {
             ui.checkbox(&mut d.inline_edit, "");
         });
-        row(ui, f, "Line width", "Edge and conditional lines.", |ui| {
+        row(ui, f, "Edge thickness", "Edge lines (type 2). Other lines keep their width.", |ui| {
             num(ui, &mut d.line_width, 0.5..=6.0, 0.02, " pt");
         });
         row(

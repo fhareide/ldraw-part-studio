@@ -2,7 +2,10 @@
 //!
 //! Snapshots of the whole text are simple and robust; LDraw parts are small
 //! enough that this costs little. Bursts of typing are merged into one step.
+//! Hiding lines (H) changes no text, so its steps keep the hidden lines as
+//! they were instead.
 
+use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 const LIMIT: usize = 500;
@@ -10,6 +13,9 @@ const TYPING_MERGE: Duration = Duration::from_millis(1200);
 
 struct Step {
     text: String,
+    /// For a hide step: the hidden lines before it. Text steps leave the
+    /// hidden lines alone.
+    hidden: Option<HashSet<String>>,
     label: String,
     /// When the change was made.
     when: Instant,
@@ -45,7 +51,18 @@ impl History {
             }
             return;
         }
-        self.undo.push(Step { text: before.to_string(), label: label.to_string(), when: now });
+        self.push(Step { text: before.to_string(), hidden: None, label: label.to_string(), when: now });
+    }
+
+    /// Record the hidden lines as they were before hiding or showing some.
+    pub fn record_hidden(&mut self, text: &str, before: &HashSet<String>, label: &str) {
+        self.last_typing = None;
+        self.redo.clear();
+        self.push(Step { text: text.to_string(), hidden: Some(before.clone()), label: label.to_string(), when: Instant::now() });
+    }
+
+    fn push(&mut self, step: Step) {
+        self.undo.push(step);
         if self.undo.len() > LIMIT {
             self.undo.remove(0);
         }
@@ -53,17 +70,29 @@ impl History {
 
     /// The text to go back to, given the current text.
     pub fn undo(&mut self, current: &str) -> Option<(String, String)> {
-        let step = self.undo.pop()?;
-        self.redo.push(Step { text: current.to_string(), label: step.label.clone(), when: step.when });
-        self.last_typing = None;
-        Some((step.text, step.label))
+        self.undo_with(current, &HashSet::new()).map(|(t, l, _)| (t, l))
     }
 
     pub fn redo(&mut self, current: &str) -> Option<(String, String)> {
-        let step = self.redo.pop()?;
-        self.undo.push(Step { text: current.to_string(), label: step.label.clone(), when: step.when });
+        self.redo_with(current, &HashSet::new()).map(|(t, l, _)| (t, l))
+    }
+
+    /// Undo, given the current text and hidden lines: the text, the label,
+    /// and for a hide step the hidden lines to go back to.
+    pub fn undo_with(&mut self, current: &str, hidden: &HashSet<String>) -> Option<(String, String, Option<HashSet<String>>)> {
+        let step = self.undo.pop()?;
+        let now_hidden = step.hidden.as_ref().map(|_| hidden.clone());
+        self.redo.push(Step { text: current.to_string(), hidden: now_hidden, label: step.label.clone(), when: step.when });
         self.last_typing = None;
-        Some((step.text, step.label))
+        Some((step.text, step.label, step.hidden))
+    }
+
+    pub fn redo_with(&mut self, current: &str, hidden: &HashSet<String>) -> Option<(String, String, Option<HashSet<String>>)> {
+        let step = self.redo.pop()?;
+        let now_hidden = step.hidden.as_ref().map(|_| hidden.clone());
+        self.undo.push(Step { text: current.to_string(), hidden: now_hidden, label: step.label.clone(), when: step.when });
+        self.last_typing = None;
+        Some((step.text, step.label, step.hidden))
     }
 
     pub fn can_undo(&self) -> bool {

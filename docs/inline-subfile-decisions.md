@@ -30,3 +30,11 @@ Also asked then: open big files faster. The first frame after opening the
 lines on and near the screen are laid out and coloured; the rest get
 stand-ins (same characters, positions from the monospace advance, nothing
 painted) until they scroll near: 49 ms.
+
+## Block colour and the part around a subfile
+
+Asked 2026-12-15. An unfolded subfile's block keeps the editor's own
+background: blue only as a frame round it and in its gutter (with the bar).
+Editing in place, the part around the subfile is drawn as normal. Ctrl+click
+opens a subfile on its own, without the part around it; "Show the part around
+a subfile" brings the part back for it.

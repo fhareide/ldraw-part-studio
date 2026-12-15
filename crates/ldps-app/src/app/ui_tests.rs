@@ -1343,6 +1343,25 @@ fn h_hides_the_selection_until_alt_h_and_nothing_is_saved() {
 }
 
 #[test]
+fn hiding_and_showing_are_undo_steps() {
+    let mut h = Harness::new("3 16 0 0 0 80 0 0 0 80 0\n3 16 200 0 0 220 0 0 200 20 0\n");
+    let base = h.app.doc.lines.len() - 2;
+    h.app.sel.lines = [base].into_iter().collect();
+    h.key(Key::H);
+    assert_eq!(h.app.mesh.tris.len(), 1);
+    assert_eq!(h.app.history.undo_label(), Some("Hide"));
+    h.key_with(Key::Z, Modifiers::COMMAND);
+    assert_eq!(h.app.mesh.tris.len(), 2, "undo shows it again");
+    h.key_with(Key::Y, Modifiers::COMMAND);
+    assert_eq!(h.app.mesh.tris.len(), 1, "redo hides it again");
+    h.key_with(Key::H, Modifiers::ALT);
+    assert_eq!(h.app.mesh.tris.len(), 2);
+    h.key_with(Key::Z, Modifiers::COMMAND);
+    assert_eq!(h.app.mesh.tris.len(), 1, "undoing Show hidden hides it again");
+    assert!(!h.app.dirty());
+}
+
+#[test]
 fn shift_h_hides_the_rest_and_editing_a_hidden_line_shows_it() {
     let mut h = Harness::new("3 16 0 0 0 80 0 0 0 80 0\n3 16 200 0 0 220 0 0 200 20 0\n");
     let base = h.app.doc.lines.len() - 2;
@@ -1585,3 +1604,116 @@ fn tab_on_vertex_clicks_go_into_the_copy_whose_corner_they_hit() {
     assert_eq!(h.app.sel.verts.iter().map(|v| v.f()).collect::<Vec<_>>(), vec![[0.0, 40.0, 0.0]]);
 }
 
+
+/// A part drawing a subfile (a triangle with an edge line on its long side)
+/// and one edge line of its own, from (50, 0, 0) to (60, 0, 0).
+fn with_subfile(tag: &str) -> Harness {
+    let dir = std::env::temp_dir().join(format!("ldps-snap-{tag}-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("s")).unwrap();
+    std::fs::write(dir.join("s").join("sub.dat"), "0 Sub\n0 BFC CERTIFY CCW\n3 16 0 0 0 40 0 0 0 40 0\n2 24 40 0 0 0 40 0\n").unwrap();
+    let mut h = Harness::new("");
+    h.app.path = Some(dir.join("test.dat"));
+    h.app.set_text(part("1 16 0 0 0 1 0 0 0 1 0 0 0 1 s\\sub.dat\n2 24 50 0 0 60 0 0"), true);
+    h.app.settings.inline_edit = false;
+    h.app.tools.mode = EditMode::Vertices;
+    h.frame(vec![]);
+    h
+}
+
+fn own_line(h: &Harness) -> String {
+    h.body().into_iter().find(|l| l.starts_with("2 24")).unwrap()
+}
+
+#[test]
+fn subfile_vertices_are_only_snapped_to_when_not_editing_in_place() {
+    let mut h = with_subfile("pick");
+    let corner = h.at([40.0, 0.0, 0.0]);
+    h.click(corner);
+    assert!(h.app.sel.verts.is_empty(), "a subfile's corner is not picked: {:?}", h.app.sel.verts);
+    h.drag(h.at([30.0, -5.0, 0.0]), h.at([45.0, 5.0, 0.0]));
+    assert!(h.app.sel.verts.is_empty(), "nor boxed: {:?}", h.app.sel.verts);
+    // The part's own vertex is, and a move lands it on the subfile's corner.
+    h.click(h.at([50.0, 0.0, 0.0]));
+    assert_eq!(h.app.sel.verts, vec![v(50.0, 0.0, 0.0)]);
+    h.key(Key::G);
+    h.hover(corner + egui::vec2(3.0, -2.0));
+    assert!(matches!(h.app.tools.grab.as_ref().unwrap().snapped, Some(super::snap::Hit::Vertex(_))));
+    h.click(h.pointer);
+    assert_eq!(own_line(&h), "2 24 40 0 0 60 0 0");
+}
+
+#[test]
+fn a_move_snaps_to_an_edge_middle_and_ctrl_turns_snapping_off() {
+    let mut h = with_subfile("edge");
+    h.click(h.at([50.0, 0.0, 0.0]));
+    h.key(Key::G);
+    let middle = h.at([20.0, 20.0, 0.0]);
+    h.hover(middle + egui::vec2(2.0, 1.0));
+    assert!(matches!(h.app.tools.grab.as_ref().unwrap().snapped, Some(super::snap::Hit::Middle(_))));
+    assert_eq!(own_line(&h), "2 24 20 20 0 60 0 0");
+    // Ctrl held: no snapping at all, not even to the grid.
+    h.mods = Modifiers::COMMAND;
+    h.hover(h.at([40.0, 0.0, 0.0]) + egui::vec2(3.0, -2.0));
+    assert!(h.app.tools.grab.as_ref().unwrap().snapped.is_none());
+    assert_ne!(own_line(&h), "2 24 40 0 0 60 0 0");
+    h.mods = Modifiers::NONE;
+    h.key(Key::Escape);
+    assert_eq!(own_line(&h), "2 24 50 0 0 60 0 0");
+}
+
+#[test]
+fn the_magnet_off_moves_freely_and_ctrl_snaps() {
+    let mut h = with_subfile("magnet");
+    h.key_with(Key::Tab, Modifiers::SHIFT);
+    assert!(!h.app.settings.snap, "Shift+Tab turns snapping off");
+    h.click(h.at([50.0, 0.0, 0.0]));
+    h.key(Key::G);
+    let near = h.at([40.0, 0.0, 0.0]) + egui::vec2(3.0, -2.0);
+    h.hover(near);
+    assert!(h.app.tools.grab.as_ref().unwrap().snapped.is_none());
+    h.mods = Modifiers::COMMAND;
+    h.hover(near + egui::vec2(0.5, 0.0));
+    assert_eq!(own_line(&h), "2 24 40 0 0 60 0 0", "Ctrl snaps while the magnet is off");
+    h.mods = Modifiers::NONE;
+    h.key(Key::Escape);
+}
+
+#[test]
+fn a_face_box_skips_faces_underneath_that_share_a_corner() {
+    // The square in front, and a face behind it sharing its corner at the origin.
+    let mut h = Harness::new(&format!("{SQUARE}4 16 0 0 0 40 0 10 40 40 10 0 40 10\n"));
+    h.key(Key::Num3);
+    h.drag(h.at([-5.0, -5.0, 0.0]), h.at([45.0, 45.0, 0.0]));
+    assert_eq!(h.app.sel.lines.len(), 1, "only the square: {:?}", h.app.sel.lines);
+    let i = *h.app.sel.lines.iter().next().unwrap();
+    assert!(h.app.doc.lines[i].kind.vertices().contains(&v(40.0, 0.0, 0.0)), "the square, not the face behind it");
+}
+
+#[test]
+fn ctrl_click_opens_a_subfile_without_its_part() {
+    let mut h = with_subfile("alone");
+    h.app.settings.inline_edit = true;
+    h.frame(vec![]);
+    h.click_with(h.at([10.0, 10.0, 0.0]), Modifiers::COMMAND);
+    assert!(h.app.tabs.current().root.is_some(), "the subfile's tab");
+    assert!(h.app.tabs.current().alone);
+    assert!(h.app.mesh.lines.iter().all(|l| l.source != ldps_core::mesh::CONTEXT), "the part around it is not drawn");
+    // Showing the part brings it back for this subfile.
+    h.app.run(&h.ctx.clone(), Action::ToggleContext);
+    assert!(!h.app.tabs.current().alone);
+    assert!(h.app.mesh.lines.iter().any(|l| l.source == ldps_core::mesh::CONTEXT), "the part's edge line is drawn again");
+}
+
+#[test]
+fn shift_click_picks_two_of_three_joined_edge_lines() {
+    // Three edge lines round a corner: two long sides and the short end.
+    let mut h = Harness::new("2 24 0 0 0 40 0 0\n2 24 40 0 0 40 40 0\n2 24 40 40 0 0 40 0\n");
+    let first = h.app.doc.lines.len() - 3;
+    h.click(h.at([20.0, 0.0, 0.0]));
+    assert_eq!(h.app.sel.lines, [first].into());
+    h.click_with(h.at([6.0, 40.0, 0.0]), Modifiers::SHIFT);
+    assert_eq!(h.app.sel.lines, [first, first + 2].into(), "the two long sides, not the end between them");
+    h.time += 1.0; // not a double-click (that is a loop select)
+    h.click_with(h.at([6.0, 40.0, 0.0]), Modifiers::SHIFT);
+    assert_eq!(h.app.sel.lines, [first].into(), "Shift+click again takes one off: {}", h.app.status);
+}

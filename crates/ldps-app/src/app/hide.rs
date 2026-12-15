@@ -1,8 +1,9 @@
 //! Hiding lines while working, and commenting lines out.
 //!
 //! Hidden lines are known by their text (as LDPE does), so hiding survives
-//! edits to other lines; editing a hidden line shows it again. Nothing about
-//! hiding is saved or undone. Commenting out (`0 // `) changes the part.
+//! edits to other lines; editing a hidden line shows it again. Hiding is not
+//! saved, but each hide or show is an undo step. Commenting out (`0 // `)
+//! changes the part.
 
 use super::App;
 use ldps_core::model::Kind;
@@ -81,6 +82,12 @@ impl App {
 
     /// H: hide the selection. Shift+H (`others`): hide everything else.
     pub(super) fn hide_selection(&mut self, others: bool) {
+        let before = self.tabs.current().hidden.clone();
+        self.hide_selection_as(others, before, if others { "Hide others" } else { "Hide" });
+    }
+
+    /// Hide, as one undo step back to `before`.
+    fn hide_selection_as(&mut self, others: bool, before: std::collections::HashSet<String>, label: &str) {
         let picked = self.lines_to_hide();
         if !others && picked.is_empty() {
             return self.set_status("Hide: select something first");
@@ -93,6 +100,9 @@ impl App {
         };
         let texts: Vec<String> = lines.iter().map(|&i| self.doc.lines[i].raw.trim().to_string()).collect();
         self.tabs.current_mut().hidden.extend(texts);
+        if self.tabs.current().hidden != before {
+            self.history.record_hidden(&self.text, &before, label);
+        }
         if !others {
             self.sel.lines.clear();
             self.sel.verts.clear();
@@ -107,7 +117,8 @@ impl App {
             return;
         }
         let was: Vec<usize> = self.hidden_idx.iter().copied().collect();
-        self.tabs.current_mut().hidden.clear();
+        let before = std::mem::take(&mut self.tabs.current_mut().hidden);
+        self.history.record_hidden(&self.text, &before, "Show hidden");
         self.refresh_hidden();
         self.sel.verts.clear();
         self.sel.lines = was.into_iter().collect();
@@ -116,8 +127,8 @@ impl App {
 
     /// Draw only the selected lines: hide every other line.
     pub(super) fn draw_selection_only(&mut self) {
-        self.tabs.current_mut().hidden.clear();
-        self.hide_selection(true);
+        let before = std::mem::take(&mut self.tabs.current_mut().hidden);
+        self.hide_selection_as(true, before, "Draw selection only");
     }
 
     /// Redraw after hiding or showing; the text and its history are untouched.

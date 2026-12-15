@@ -133,7 +133,7 @@ cargo run --release -p ldps-app -- path/to/part.dat
   - **Keys:** G, R and S start a move, turn or scale with the mouse. G, R and S switch between them while it runs. A click or Enter keeps the change; Esc or a right-click cancels it.
   - **Axis locks:** X, Y or Z locks to that axis in the file's own axes. Pressing it again locks to the same axis in the chosen orientation (Normal while that is Global), and a third press removes the lock. Shift+X/Y/Z locks to the plane of the other two axes.
   - **Guide line:** a locked axis shows a line through the selection, with ticks where a move can land and longer ticks every stud (20 LDU).
-  - **Snapping:** moves follow the grid, turns go in 15° steps and scales in steps of 0.1. Shift gives finer steps (a tenth of the grid, 1°, 0.01); Ctrl gives no steps.
+  - **Snapping** ([decisions](docs/snapping-decisions.md)), as in Blender: the magnet in the 3D view's header (Shift+Tab) turns it on or off, and Ctrl flips it while held. The menu beside it picks what to snap to, any mix: grid steps, vertices, edges and their middles, faces. A move lands on a vertex, edge or face under the pointer (the part's own or a subfile's), shown by a circle, along a locked axis or plane if there is one; elsewhere it goes in grid steps. "Snap with" picks which point of what moves lands there: the closest (the default), the middle, the average or the vertex selected last. Turns go in 15° steps and scales in steps of 0.1. Shift gives finer steps (a tenth of the grid, 1°, 0.01).
 - **Draw** (D, or the pen button), a poly tool like Blender's Poly Build. It makes faces only, never edge or conditional lines:
   - **Faces from edges:** a click near an open edge (a face's border, or an edge line with no face) adds a triangle from it, with a preview. The next click on the triangle's new side makes the pair a quad when the four points are flat.
   - **Free faces:** away from open edges, three clicks are a new triangle's corners (with a preview); a fourth beside its new side makes it a quad when flat. Esc or a right-click drops corners already clicked. As in Add, 1 to 3 selected vertices are the first corners when Draw starts, and the box at the bottom left changes the last face's points, colour and winding.
@@ -143,7 +143,7 @@ cargo run --release -p ldps-app -- path/to/part.dat
   - **Fixed base:** Alt+click an open edge to lock it. The preview then stays on it wherever the pointer goes, and the next click places the triangle's third point. Alt+click it again, or Esc, to let it go.
   - **Hints:** the status bar says what a click, a drag and Shift+click would do where the pointer is. The grid round the pointer is sized on screen, so it stays small on tiny parts.
   - **Delete:** Shift+click deletes the line or face under the pointer.
-  - **Snapping:** points snap to vertices, then to edges and their middles, then to the grid on the working plane. Ctrl turns snapping off, X/Y/Z lock the direction from the last point, and a typed number sets the length.
+  - **Snapping:** points snap to vertices, then to edges and their middles, then to the grid on the working plane, as ticked in the snap menu. Ctrl flips the magnet, X/Y/Z lock the direction from the last point, and a typed number sets the length.
   - **Working plane:** by default, the face under the pointer, otherwise the world plane facing the view. It can also be a fixed world plane, the selection's plane, or a picked face. A patch of grid shows it around the pointer.
   - **No lines:** edge and conditional lines come from Add (Shift+A) or the Edger (Geometry tools).
 - **3D cursor**, as in Blender ([decisions](docs/cursor-decisions.md)): a
@@ -215,8 +215,10 @@ cargo run --release -p ldps-app -- path/to/part.dat
   with X, Y and Z (the middle point for several). Enter or a drag moves them.
   With one vertex it says how many lines use it; with two, their distance.
 - **Subfile vertices:** in vertex mode the corners drawn by subfiles, library
-  files and primitives included, show as hollow rings. They can be picked to
-  measure, build faces from or fit primitives to, but they are read-only.
+  files and primitives included, show as hollow rings. With editing in place
+  (Tab) on they can be picked to measure, build faces from or fit primitives
+  to, but they are read-only. With it off they show as faint small dots and
+  can't be picked: moves, Draw and the 3D cursor only snap to them.
 - **Adjust last tool:** after Edger, Unificator, Rectifier, Slice or
   Intersector runs from a menu, its options float over the bottom left of the
   3D view; changing one runs the tool again in place of its last step.
@@ -605,28 +607,44 @@ MCP server, and checks the window's state after each step.
 
 ## Checks
 
+The checks follow the rules the LDraw.org Parts Tracker applies to every
+submitted part ("Parts Tracker Submit Validation Checks", from
+`https://library.ldraw.org/api/documents`). A part that passes here should
+pass there. Files with an official header (`Name:` or `!LDRAW_ORG`) get all
+of them; other files get the geometry checks only. See
+[docs/parts-tracker-decisions.md](docs/parts-tracker-decisions.md).
+
 | Code | Severity | Fix |
 | --- | --- | --- |
 | `syntax` | error | |
-| `unknown-colour`, `edge-colour-on-face` | error | colour 16 for faces |
+| `unknown-colour`, `edge-colour-on-face` | error | colour 16 for faces and subfiles |
 | `identical-vertices` | error | delete, or quad to triangle |
 | `collinear` | error | delete, or quad to triangle |
 | `bowtie` | error | reorder vertices |
 | `concave` | error | split into two triangles |
 | `not-coplanar` | warning > 1°, error > 3° | split into two triangles |
-| `duplicate` | error | delete |
+| `duplicate` | error (types 2 to 5 ignore colour; conditional lines match on end points) | delete |
 | `singular-matrix`, `missing-file`, `self-reference` | error | |
 | `cond-controls-identical` | error | |
 | `bfc-syntax`, `bfc-invertnext`, `bfc-certify-late` | error | |
-| `bfc-uncertified`, `bfc-certify-repeated` | warning | |
-| `bfc-cw`, `precision`, `mixed-line-endings` | info | round (precision) |
-| `header-title`, `header-name`, `header-author`, `header-license` | error | |
+| `bfc-uncertified`, `bfc-cw` | error with a header, else info | |
+| `bfc-certify-repeated` | warning | |
+| `precision` | error past 5 decimals with a header, else info | round |
+| `mixed-line-endings` | info | |
+| `body-meta` | error: after the header only `0 //`, `BFC` and `!TEXMAP` | |
+| `line-colour` | error: type 2 and 5 lines in colour 24 | colour 24 |
+| `number-format` | error: leading or trailing zeros (`01`, `2.50`) | rewrite the numbers |
+| `sticker-colour` | warning: sticker shortcuts use colour 16 | |
+| `header-title`, `header-name`, `header-author` | error | |
+| `header-license` | error if not accepted, warning for CC BY 2.0 | |
 | `header-name-mismatch` | error | Name: from file name |
-| `header-type`, `header-history` | error/warning | |
+| `header-type`, `header-history` | error (info for `Physical_Colour`) | |
 | `header-order` | warning (info for optional lines) | tidy the header |
-| `header-name-folder`, `header-type-folder` | warning | folder or type from the file's place |
-| `header-description` | warning/info | `~` for subparts, `=` for aliases, pad sizes (`Brick  2 x  4`), tabs |
-| `header-category` | warning | |
+| `header-name-folder` | error | folder from the type |
+| `header-type-folder` | warning | type from the file's place |
+| `header-description` | error/warning/info | `~` for subparts, `=` for aliases, pad sizes (`Brick  2 x  4`), tabs |
+| `header-category` | error | |
+| `header-pattern` | error: pattern parts end in `Pattern` and have a `Set`, `CMF` or `Build-A-Minifigure` keyword | |
 | `header-keywords` | info | remove repeats, rewrap at 80 characters |
 | `header-preview` | warning | remove the default `!PREVIEW` |
 | `header-obsolete` | warning | `0 LDRAW_ORG` to `0 !LDRAW_ORG` |
@@ -636,9 +654,15 @@ MCP server, and checks the window's state after each step.
 ## Results on the official library
 
 37,000 files and 8 million lines are parsed and checked in about 3 seconds.
-All files read back byte for byte, with no header, colour or missing-file
-issues reported. It finds a small number of real problems in official files
+All files read back byte for byte, with no colour or missing-file issues
+reported. It finds a small number of real problems in official files
 (duplicate edges, a repeated `BFC CERTIFY` after geometry, thin concave quads).
+Older official files break some of the Parts Tracker's newer rules: about
+2,100 files have numbers with more than 5 decimals, 500 pattern parts lack the
+pattern description or set keyword, 325 obsolete parts lack the Obsolete
+category, 83 are CW, and 37 have edge lines in other colours than 24. These
+are reported as errors, because the Parts Tracker would reject them if they
+were submitted again.
 
 ## Open calibration questions
 

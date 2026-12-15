@@ -329,6 +329,9 @@ impl App {
         let font_for_layout = font.clone();
         let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, _wrap: f32| {
             let text = buf.as_str();
+            if lines.atlas_restarted(ui) {
+                *cache = None;
+            }
             // The lines on screen, and a few screens around them, are laid out
             // for real; the rest get stand-ins until they come near.
             let row_h = ui.fonts_mut(|f| f.row_height(&font_for_layout)).max(1.0);
@@ -404,6 +407,15 @@ impl App {
             |doc: &ldps_core::Document, i: usize| matches!(doc.lines.get(i).map(|l| &l.kind), Some(ldps_core::model::Kind::Ref(_)));
         // Scroll bars that always keep their room, so the text never shifts.
         ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+        // A wheel or trackpad scroll that is mostly up or down scrolls only
+        // up or down: no drifting sideways.
+        let over = ui.rect_contains_pointer(ui.max_rect());
+        ui.ctx().input_mut(|i| {
+            let d = i.smooth_scroll_delta;
+            if over && d.y.abs() > d.x.abs() {
+                i.smooth_scroll_delta.x = 0.0;
+            }
+        });
         egui::ScrollArea::both()
             .auto_shrink([false, false])
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
@@ -505,7 +517,8 @@ impl App {
                     shapes.push(egui::Shape::rect_filled(bar_rect, 0.0, bar));
                 };
                 let mut shapes = vec![];
-                // Unfolded subfiles: a tinted block with a bar down the gutter.
+                // Unfolded subfiles: a frame round the block and a bar down a
+                // tinted gutter; the text keeps the editor's own background.
                 let block = if dark { Color32::from_rgb(90, 150, 255) } else { Color32::from_rgb(40, 100, 220) };
                 let rows_rect = |a: usize, n: usize| {
                     let r0 = out.galley.rows.get(a)?.rect();
@@ -516,12 +529,12 @@ impl App {
                 };
                 for seg in view.iter().flat_map(|v| &v.segs).filter(|s| s.block) {
                     if let Some(r) = rows_rect(seg.first_row, seg.rows) {
-                        shapes.push(egui::Shape::rect_filled(r, 0.0, block.gamma_multiply(if dark { 0.10 } else { 0.08 })));
+                        let gutter_part = egui::Rect::from_x_y_ranges(gutter.x_range(), r.y_range());
+                        shapes.push(egui::Shape::rect_filled(gutter_part, 0.0, block.gamma_multiply(if dark { 0.14 } else { 0.10 })));
                         let bar = egui::Rect::from_x_y_ranges(gutter.left() + fold_w * 0.5 - 1.5..=gutter.left() + fold_w * 0.5 + 1.5, r.y_range());
                         shapes.push(egui::Shape::rect_filled(bar, 1.0, block.gamma_multiply(0.8)));
-                        let stroke = egui::Stroke::new(1.0, block.gamma_multiply(0.5));
-                        shapes.push(egui::Shape::hline(r.x_range(), r.top(), stroke));
-                        shapes.push(egui::Shape::hline(r.x_range(), r.bottom(), stroke));
+                        let frame = egui::Rect::from_x_y_ranges(r.left()..=r.right() - 1.0, r.y_range());
+                        shapes.push(egui::Shape::rect_stroke(frame, 0.0, egui::Stroke::new(1.0, block.gamma_multiply(0.6)), egui::StrokeKind::Inside));
                     }
                 }
                 // Lines selected in 3D or with the text cursor (more than just

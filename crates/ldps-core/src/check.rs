@@ -2,7 +2,7 @@
 //! safe, a fix expressed as text edits (so the editor can preview and undo it
 //! like any other edit).
 
-use crate::geometry::{QuadShape, V3, corner_angle, min_triangle_angle, quad_shape, quad_warp_deg};
+use crate::geometry::{QuadShape, V3, angle_deg, corner_angle, min_triangle_angle, quad_shape, quad_warp_deg, sub};
 use crate::header::{Header, check_header};
 use crate::library::Library;
 use crate::model::{Colour, Document, Kind, Line, TextEdit, Vertex, format_kind, normalize_name};
@@ -82,7 +82,7 @@ fn issue(line: usize, severity: Severity, code: &'static str, message: impl Into
 }
 
 impl Issue {
-    fn with_fix(mut self, label: impl Into<String>, edits: Vec<TextEdit>) -> Issue {
+    pub(crate) fn with_fix(mut self, label: impl Into<String>, edits: Vec<TextEdit>) -> Issue {
         self.fix = Some(Fix { label: label.into(), edits });
         self
     }
@@ -115,8 +115,10 @@ fn qv(v: &Vertex) -> [i64; 3] {
     [v.x, v.y, v.z].map(|c| c.to_fixed(6).unwrap_or_else(|| (c.to_f64() * 1e6).round() as i64))
 }
 
-/// What makes two lines duplicates: type, colour, sorted vertices (for a
-/// subfile: its position and matrix rows; never more than four) and file.
+/// What makes two lines duplicates: type, sorted vertices (for a subfile:
+/// its position and matrix rows, never more than four) and, for subfiles,
+/// colour and file. As on the Parts Tracker, colour does not matter for
+/// types 2 to 5, and conditional lines match on their end points alone.
 type DuplicateKey = (u8, Option<Colour>, [[i64; 3]; 4], String);
 
 fn duplicate_key(l: &Line) -> Option<DuplicateKey> {
@@ -139,14 +141,15 @@ fn duplicate_key(l: &Line) -> Option<DuplicateKey> {
             String::new()
         }
         Kind::Cond(c) => {
-            v = [qv(&c[0]), qv(&c[1]), qv(&c[2]), qv(&c[3])];
+            v[0] = qv(&c[0]);
+            v[1] = qv(&c[1]);
             v[..2].sort();
-            v[2..].sort();
             String::new()
         }
         _ => return None,
     };
-    Some((ty, l.colour, v, file))
+    let colour = if ty == 1 { l.colour } else { None };
+    Some((ty, colour, v, file))
 }
 
 pub fn check(doc: &Document, ctx: &Context, cfg: &CheckConfig) -> Vec<Issue> {
@@ -178,6 +181,11 @@ pub fn check(doc: &Document, ctx: &Context, cfg: &CheckConfig) -> Vec<Issue> {
         check_header(doc, ctx.file_name, &mut out);
     }
     let own_name = header.name.as_ref().map(|(_, n)| normalize_name(n));
+    // Files with an official header get the Parts Tracker's rules too.
+    let tracker = cfg.check_header && !is_mpd && header.is_library_file();
+    if tracker {
+        crate::tracker::check_body(doc, &mut out);
+    }
 
     let mut seen: rustc_hash::FxHashMap<DuplicateKey, usize> = Default::default();
     let mut certify: Option<usize> = None;
@@ -199,7 +207,7 @@ pub fn check(doc: &Document, ctx: &Context, cfg: &CheckConfig) -> Vec<Issue> {
         }
 
         match &l.kind {
-            Kind::Comment(_) => check_meta(doc, i, l, &mut certify, first_geometry, &mut out),
+            Kind::Comment(_) => check_meta(doc, i, l, &mut certify, first_geometry, tracker, &mut out),
             Kind::Ref(r) => {
                 let det = r.determinant();
                 if det.abs() < 1e-9 {
@@ -240,6 +248,14 @@ pub fn check(doc: &Document, ctx: &Context, cfg: &CheckConfig) -> Vec<Issue> {
                     );
                 } else if v[2] == v[3] {
                     out.push(issue(i, Severity::Error, "cond-controls-identical", "the two control points are the same"));
+                } else if v[2..].iter().any(|c| c == &v[0] || c == &v[1]) {
+                    out.push(issue(i, Severity::Error, "identical-vertices", "a control point is the same as an end point"));
+                } else if v[2..].iter().any(|c| {
+                    // The direction to the control point against the line's.
+                    let a = angle_deg(sub(v[1].f(), v[0].f()), sub(c.f(), v[0].f()));
+                    a.min(180.0 - a) < cfg.collinear_deg
+                }) {
+                    out.push(issue(i, Severity::Error, "collinear", "a control point lies on the line through the end points"));
                 }
             }
             Kind::Tri(v) => check_tri(i, v, cfg, &mut out),
@@ -262,36 +278,37 @@ pub fn check(doc: &Document, ctx: &Context, cfg: &CheckConfig) -> Vec<Issue> {
             }
         }
 
-        if cfg.check_precision
-            && let Some(text) = round_line(l, cfg.precision)
+        // The Parts Tracker rejects numbers with more than five decimals.
+        let too_long = tracker && crate::tracker::max_decimals(l) > 5;
+        // Rounding to five places at most changes nothing on lines that pass.
+        let base = if cfg.check_precision { cfg.precision } else { Precision { coords: 5, matrix: 5 } };
+        let precision = Precision { coords: base.coords.min(5), matrix: base.matrix.min(5) };
+        if (cfg.check_precision || too_long)
+            && let Some(text) = round_line(l, precision)
         {
-            out.push(
-                issue(
-                    i,
-                    Severity::Info,
-                    "precision",
-                    format!(
-                        "more than {} decimals{}",
-                        cfg.precision.coords,
-                        if matches!(l.kind, Kind::Ref(_)) { format!(" (matrix: {})", cfg.precision.matrix) } else { String::new() }
-                    ),
+            let message = if too_long {
+                "more than 5 decimals: the Parts Tracker rejects it".to_string()
+            } else {
+                format!(
+                    "more than {} decimals{}",
+                    cfg.precision.coords,
+                    if matches!(l.kind, Kind::Ref(_)) { format!(" (matrix: {})", cfg.precision.matrix) } else { String::new() }
                 )
-                .with_fix("Round", vec![TextEdit::replace(i, text)]),
-            );
+            };
+            let severity = if too_long { Severity::Error } else { Severity::Info };
+            out.push(issue(i, severity, "precision", message).with_fix("Round", vec![TextEdit::replace(i, text)]));
         }
     }
 
+    // The Parts Tracker takes no part without '0 BFC CERTIFY CCW'.
     if has_geometry && certify.is_none() && !is_mpd && header.is_library_file() {
-        let nocertify = doc.lines.iter().any(|l| matches!(l.kind.meta(), Some(("BFC", r)) if r.starts_with("NOCERTIFY")));
-        if !nocertify {
-            out.push(Issue {
-                line: None,
-                severity: Severity::Warning,
-                code: "bfc-uncertified",
-                message: "no '0 BFC CERTIFY CCW' line".into(),
-                fix: None,
-            });
-        }
+        out.push(Issue {
+            line: None,
+            severity: Severity::Error,
+            code: "bfc-uncertified",
+            message: "no '0 BFC CERTIFY CCW' line: the Parts Tracker requires it".into(),
+            fix: None,
+        });
     }
     out
 }
@@ -306,15 +323,24 @@ fn check_colour(i: usize, l: &Line, c: Colour, ctx: &Context, out: &mut Vec<Issu
     {
         out.push(issue(i, Severity::Error, "unknown-colour", format!("'{}' is not a 0x2RRGGBB direct colour", l.colour_raw)));
     }
-    if c == Colour::EDGE && matches!(l.kind, Kind::Tri(_) | Kind::Quad(_)) {
+    if c == Colour::EDGE && matches!(l.kind, Kind::Tri(_) | Kind::Quad(_) | Kind::Ref(_)) {
+        let what = if matches!(l.kind, Kind::Ref(_)) { "a subfile" } else { "a face" };
         out.push(
-            issue(i, Severity::Error, "edge-colour-on-face", "colour 24 (edge colour) used on a face")
+            issue(i, Severity::Error, "edge-colour-on-face", format!("colour 24 (edge colour) used on {what}"))
                 .with_fix("Use colour 16", vec![TextEdit::replace(i, format_kind("16", &l.kind))]),
         );
     }
 }
 
-fn check_meta(doc: &Document, i: usize, l: &Line, certify: &mut Option<usize>, first_geometry: Option<usize>, out: &mut Vec<Issue>) {
+fn check_meta(
+    doc: &Document,
+    i: usize,
+    l: &Line,
+    certify: &mut Option<usize>,
+    first_geometry: Option<usize>,
+    tracker: bool,
+    out: &mut Vec<Issue>,
+) {
     let Some(("BFC", rest)) = l.kind.meta() else { return };
     let words: Vec<&str> = rest.split_whitespace().collect();
     let valid = matches!(
@@ -343,7 +369,11 @@ fn check_meta(doc: &Document, i: usize, l: &Line, certify: &mut Option<usize>, f
                 out.push(issue(i, Severity::Error, "bfc-certify-late", "BFC CERTIFY must come before the first geometry line"));
             }
             if words.get(1) == Some(&"CW") {
-                out.push(issue(i, Severity::Info, "bfc-cw", "CW winding; new parts should use CCW"));
+                if tracker {
+                    out.push(issue(i, Severity::Error, "bfc-cw", "CW winding: the Parts Tracker requires CERTIFY CCW"));
+                } else {
+                    out.push(issue(i, Severity::Info, "bfc-cw", "CW winding; new parts should use CCW"));
+                }
             }
         }
         "INVERTNEXT" => {
@@ -567,6 +597,42 @@ mod tests {
     fn duplicates_ignore_vertex_order() {
         let c = codes("3 16 0 0 0 1 0 0 0 1 0\n3 16 1 0 0 0 1 0 0 0 0\n");
         assert_eq!(c, ["duplicate"]);
+    }
+
+    #[test]
+    fn duplicates_follow_the_parts_tracker() {
+        // Types 2 to 5 ignore colour; conditional lines match on their end points.
+        assert_eq!(codes("3 16 0 0 0 1 0 0 0 1 0\n3 4 1 0 0 0 1 0 0 0 0\n"), ["duplicate"]);
+        assert_eq!(codes("5 24 0 0 0 1 0 0 0 1 0 0 -1 0\n5 24 1 0 0 0 0 0 0 1 1 0 -1 1\n"), ["duplicate"]);
+        // Subfiles in another colour are different parts.
+        assert!(codes("1 16 0 0 0 1 0 0 0 1 0 0 0 1 a.dat\n1 4 0 0 0 1 0 0 0 1 0 0 0 1 a.dat\n").is_empty());
+    }
+
+    #[test]
+    fn conditional_line_control_points() {
+        assert_eq!(codes("5 24 0 0 0 1 0 0 0 0 0 0 1 0"), ["identical-vertices"]);
+        assert_eq!(codes("5 24 0 0 0 1 0 0 2 0 0 0 1 0"), ["collinear"]);
+        // Far away but off the line: fine.
+        assert!(codes("5 24 0 0 0 0 1 0 500 0 0 -1 0 0").is_empty());
+        assert_eq!(codes("1 24 0 0 0 1 0 0 0 1 0 0 0 1 a.dat"), ["edge-colour-on-face"]);
+    }
+
+    #[test]
+    fn files_with_an_official_header_follow_the_parts_tracker() {
+        let header = "0 Brick  2 x  4\n0 Name: 3001.dat\n0 Author: A B [ab]\n0 !LDRAW_ORG Unofficial_Part\n0 !LICENSE Licensed under CC BY 4.0 : see CAreadme.txt\n";
+        let run = |body: &str| {
+            let doc = Document::parse(&format!("{header}{body}"));
+            let ctx = Context { file_name: Some("3001.dat"), ..Default::default() };
+            check(&doc, &ctx, &CheckConfig::default()).into_iter().map(|i| (i.code, i.severity)).collect::<Vec<_>>()
+        };
+        assert_eq!(run("0 BFC CERTIFY CCW\n3 16 0 0 0 1 0 0 0 1 0\n"), []);
+        assert_eq!(run("0 BFC NOCERTIFY\n3 16 0 0 0 1 0 0 0 1 0\n"), [("bfc-uncertified", Severity::Error)]);
+        assert_eq!(run("0 BFC CERTIFY CW\n3 16 0 0 0 1 0 0 0 1 0\n"), [("bfc-cw", Severity::Error)]);
+        let six = run("0 BFC CERTIFY CCW\n3 16 0 0 0 1 0 0 0 1.000001 0\n");
+        assert_eq!(six, [("precision", Severity::Error)]);
+        // Without a header, more decimals are only a note.
+        assert_eq!(codes("3 16 0 0 0 1 0 0 0 1.000001 0"), ["precision"]);
+        assert_eq!(run("0 BFC CERTIFY CCW\n2 16 0 0 0 1 0 0\n"), [("line-colour", Severity::Error)]);
     }
 
     #[test]

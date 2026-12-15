@@ -740,14 +740,17 @@ pub fn subfile_text(name: &str, description: &str, author: &str, licence: &str, 
 }
 
 /// Move the selected geometry into a subfile: the lines to put in it, and
-/// the edits that replace them with one reference to `name`.
+/// the edits that take them out and add one reference to `name` at the top
+/// of the file's body, just after the header.
 pub fn extract_subfile(doc: &Document, selected: &BTreeSet<usize>, name: &str) -> (Vec<String>, Vec<TextEdit>) {
     let lines: Vec<usize> = selected.iter().copied().filter(|&i| doc.lines.get(i).is_some_and(|l| l.kind.is_geometry())).collect();
     let moved = lines.iter().map(|&i| doc.lines[i].raw.trim().to_string()).collect();
     let mut edits: Vec<TextEdit> = lines.iter().rev().map(|&i| TextEdit::delete(i)).collect();
-    if let Some(&first) = lines.first() {
-        // Deleting from the end first leaves `first` where it was.
-        edits.push(TextEdit::insert(first, format!("1 16 0 0 0 1 0 0 0 1 0 0 0 1 {name}")));
+    if !lines.is_empty() {
+        // The header ends at the first geometry line, before every moved
+        // line, so deleting those (from the end) leaves it where it was.
+        let top = crate::header::Header::read(doc).end;
+        edits.push(TextEdit::insert(top, format!("1 16 0 0 0 1 0 0 0 1 0 0 0 1 {name}")));
     }
     (moved, edits)
 }
@@ -1174,6 +1177,10 @@ mod tests {
         let (lines, edits) = extract_subfile(&Document::parse(t), &[1, 2].into(), "s\\xs01.dat");
         assert_eq!(lines.len(), 2);
         assert_eq!(run(t, &edits), "0 x\n1 16 0 0 0 1 0 0 0 1 0 0 0 1 s\\xs01.dat\n");
+        // Lines further down: the reference still goes to the top.
+        let t = "0 x\n0 BFC CERTIFY CCW\n3 16 5 0 0 6 0 0 5 1 0\n3 16 0 0 0 1 0 0 0 0 1\n";
+        let (_, edits) = extract_subfile(&Document::parse(t), &[3].into(), "s\\xs01.dat");
+        assert_eq!(run(t, &edits), "0 x\n0 BFC CERTIFY CCW\n1 16 0 0 0 1 0 0 0 1 0 0 0 1 s\\xs01.dat\n3 16 5 0 0 6 0 0 5 1 0\n");
     }
 
     #[test]

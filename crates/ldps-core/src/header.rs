@@ -8,13 +8,16 @@
 use crate::check::{Fix, Issue, Severity};
 use crate::model::{Document, Kind, TextEdit, normalize_name};
 
-/// Licence lines currently accepted by the Parts Tracker.
+/// Licence lines the Parts Tracker accepts. The CCAL and "Not
+/// redistributable" lines are deprecated: no part in the library has them.
 pub const KNOWN_LICENSES: &[&str] = &[
     "Licensed under CC BY 4.0 : see CAreadme.txt",
     "Licensed under CC BY 2.0 and CC BY 4.0 : see CAreadme.txt",
-    "Redistributable under CCAL version 2.0 : see CAreadme.txt",
-    "Not redistributable : see NonCAreadme.txt",
+    "Marked with CC0 1.0 : see CAreadme.txt",
 ];
+
+/// Accepted, but the Parts Tracker warns about it.
+const CC_BY_2: &str = "Licensed under CC BY 2.0 and CC BY 4.0 : see CAreadme.txt";
 
 const PART_TYPES: &[&str] = &["Part", "Subpart", "Primitive", "8_Primitive", "48_Primitive", "Shortcut", "Helper", "Configuration"];
 
@@ -151,7 +154,7 @@ pub fn check_header(doc: &Document, file_name: Option<&str>, out: &mut Vec<Issue
         _ => {}
     }
     match &h.ldraw_org {
-        None => push(None, Severity::Warning, "header-type", "missing '0 !LDRAW_ORG <type>' line".into()),
+        None => push(None, Severity::Error, "header-type", "missing '0 !LDRAW_ORG <type>' line".into()),
         Some((i, v)) => {
             if let Some(p) = ldraw_org_problem(v) {
                 push(Some(*i), Severity::Error, "header-type", format!("!LDRAW_ORG {p}"));
@@ -161,7 +164,10 @@ pub fn check_header(doc: &Document, file_name: Option<&str>, out: &mut Vec<Issue
     match &h.license {
         None => push(None, Severity::Error, "header-license", "missing '0 !LICENSE' line".into()),
         Some((i, v)) if !KNOWN_LICENSES.contains(&v.as_str()) => {
-            push(Some(*i), Severity::Warning, "header-license", format!("non-standard licence text '{v}'"))
+            push(Some(*i), Severity::Error, "header-license", format!("'{v}' is not a licence the Parts Tracker accepts"))
+        }
+        Some((i, v)) if v == CC_BY_2 => {
+            push(Some(*i), Severity::Warning, "header-license", "the Parts Tracker warns about CC BY 2.0: new parts use CC BY 4.0".into())
         }
         _ => {}
     }
@@ -205,7 +211,7 @@ pub fn check_header(doc: &Document, file_name: Option<&str>, out: &mut Vec<Issue
         if !valid_date(date) || !who_ok {
             push(
                 Some(*i),
-                Severity::Warning,
+                Severity::Error,
                 "header-history",
                 "!HISTORY should be 'YYYY-MM-DD [user] text' or 'YYYY-MM-DD {Real Name} text'".into(),
             );
@@ -291,7 +297,7 @@ fn check_fields(doc: &Document, file_name: Option<&str>, out: &mut Vec<Issue>) {
         if kind == Some("Subpart") && !title.starts_with('~') {
             issue(
                 Some(t),
-                Severity::Warning,
+                Severity::Error,
                 "header-description",
                 "a subpart's description starts with '~'".into(),
                 Some(("Add '~'", vec![TextEdit::replace(t, format!("0 ~{title}"))])),
@@ -300,7 +306,7 @@ fn check_fields(doc: &Document, file_name: Option<&str>, out: &mut Vec<Issue>) {
         if alias && !title.trim_start_matches(['~', '|']).starts_with('=') {
             issue(
                 Some(t),
-                Severity::Warning,
+                Severity::Error,
                 "header-description",
                 "an alias's description starts with '='".into(),
                 Some(("Add '='", vec![TextEdit::replace(t, format!("0 ={title}"))])),
@@ -352,7 +358,7 @@ fn check_fields(doc: &Document, file_name: Option<&str>, out: &mut Vec<Issue>) {
             {
                 issue(
                     Some(n),
-                    Severity::Warning,
+                    Severity::Error,
                     "header-name-folder",
                     format!("a {k} has Name: {want}<file>"),
                     Some(("Fix the folder", vec![TextEdit::replace(n, format!("0 Name: {want}{base}"))])),
@@ -387,12 +393,12 @@ fn check_fields(doc: &Document, file_name: Option<&str>, out: &mut Vec<Issue>) {
     let is_part = matches!(kind, Some("Part" | "Shortcut"));
     if let Some(c) = line_of(Field::Category) {
         if !CATEGORIES.contains(&f.category.trim()) {
-            issue(Some(c), Severity::Warning, "header-category", format!("'{}' is not an official category", f.category.trim()), None);
+            issue(Some(c), Severity::Error, "header-category", format!("'{}' is not an official category", f.category.trim()), None);
         }
-    } else if is_part && !f.title.is_empty() && !f.title.starts_with(['~', '=', '_', '|']) && !CATEGORIES.contains(&first_word(&f.title)) {
+    } else if is_part && !f.title.is_empty() && !CATEGORIES.contains(&first_word(&f.title)) {
         issue(
             line_of(Field::Title),
-            Severity::Warning,
+            Severity::Error,
             "header-category",
             format!("'{}' is not a category, so the part needs a '0 !CATEGORY' line", first_word(&f.title)),
             None,
@@ -472,6 +478,11 @@ fn check_fields(doc: &Document, file_name: Option<&str>, out: &mut Vec<Issue>) {
             issue(Some(i), Severity::Warning, "header-obsolete", "an old form of the type line: use '0 !LDRAW_ORG'".into(), None);
         }
     }
+    crate::tracker::check_names(
+        &f,
+        [line_of(Field::Title), line_of(Field::Name), line_of(Field::LdrawOrg), line_of(Field::Keywords)],
+        out,
+    );
 }
 
 #[cfg(test)]
@@ -506,6 +517,14 @@ mod tests {
         assert_eq!(c, ["header-history"]);
         let c = codes(&GOOD.replace("CC BY 4.0 :", "MIT :"), "3001.dat");
         assert_eq!(c, ["header-license"]);
+        let mut out = vec![];
+        let old = GOOD.replace("Licensed under CC BY 4.0 : see CAreadme.txt", "Redistributable under CCAL version 2.0 : see CAreadme.txt");
+        check_header(&Document::parse(&old), Some("3001.dat"), &mut out);
+        assert_eq!(out.iter().map(|i| (i.code, i.severity)).collect::<Vec<_>>(), [("header-license", Severity::Error)]);
+        out.clear();
+        check_header(&Document::parse(&GOOD.replace("CC BY 4.0 :", "CC BY 2.0 and CC BY 4.0 :")), Some("3001.dat"), &mut out);
+        assert_eq!(out.iter().map(|i| (i.code, i.severity)).collect::<Vec<_>>(), [("header-license", Severity::Warning)]);
+        assert!(codes(&GOOD.replace("Licensed under CC BY 4.0", "Marked with CC0 1.0"), "3001.dat").is_empty());
     }
 
     #[test]

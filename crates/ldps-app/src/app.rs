@@ -30,6 +30,7 @@ pub mod render;
 mod select;
 mod settings_ui;
 mod shell;
+mod snap;
 mod tabs;
 mod tools;
 #[cfg(test)]
@@ -505,10 +506,9 @@ impl App {
         if self.undo_inline(false) {
             return;
         }
-        if let Some((text, label)) = self.history.undo(&self.text) {
-            self.text = text;
-            self.rebuild();
-            self.last_text = self.text.clone();
+        let hidden = self.tabs.current().hidden.clone();
+        if let Some((text, label, was_hidden)) = self.history.undo_with(&self.text, &hidden) {
+            self.restore_step(text, was_hidden);
             self.set_status(format!("Undo {label}"));
         }
     }
@@ -517,12 +517,21 @@ impl App {
         if self.undo_inline(true) {
             return;
         }
-        if let Some((text, label)) = self.history.redo(&self.text) {
-            self.text = text;
-            self.rebuild();
-            self.last_text = self.text.clone();
+        let hidden = self.tabs.current().hidden.clone();
+        if let Some((text, label, was_hidden)) = self.history.redo_with(&self.text, &hidden) {
+            self.restore_step(text, was_hidden);
             self.set_status(format!("Redo {label}"));
         }
+    }
+
+    /// Go back to a step's text and, for a hide step, its hidden lines.
+    fn restore_step(&mut self, text: String, hidden: Option<std::collections::HashSet<String>>) {
+        if let Some(h) = hidden {
+            self.tabs.current_mut().hidden = h;
+        }
+        self.text = text;
+        self.rebuild();
+        self.last_text = self.text.clone();
     }
 
     /// Re-parse, re-check and rebuild the mesh from the text.
@@ -732,6 +741,7 @@ impl App {
             Action::ToggleSidebar => self.settings.sidebar,
             Action::ToggleXray => self.settings.xray,
             Action::ToggleInline => self.settings.inline_edit,
+            Action::ToggleSnap => self.settings.snap,
             Action::GizmoMove => self.tools.gizmo == Some(xform::Xform::Move),
             Action::ToggleDraw => self.tools.draw.on,
             Action::GizmoRotate => self.tools.gizmo == Some(xform::Xform::Rotate),
@@ -788,7 +798,15 @@ impl App {
             }
             Action::NextCopy => self.cycle_instance(1),
             Action::ToggleContext => {
-                self.viewport.options.context ^= true;
+                // A subfile opened on its own gets its part back; otherwise
+                // the part is shown or hidden for every subfile.
+                let t = self.tabs.current_mut();
+                if t.alone {
+                    t.alone = false;
+                    self.viewport.options.context = true;
+                } else {
+                    self.viewport.options.context ^= true;
+                }
                 self.rebuild();
                 self.viewport.reframe();
             }
@@ -861,7 +879,7 @@ impl App {
                 self.tools.draw.add = None;
                 self.tools.draw.reset();
                 self.status = if self.tools.draw.on {
-                    "Draw (faces only): click from an open edge to add a face, elsewhere a triangle's corners; drag an edge to extrude; F fill, B bridge, Shift+click delete, Ctrl no snapping, Esc leaves".into()
+                    "Draw (faces only): click from an open edge to add a face, elsewhere a triangle's corners; drag an edge to extrude; F fill, B bridge, Shift+click delete, Ctrl flips snapping, Esc leaves".into()
                 } else {
                     "Left Draw".into()
                 };
@@ -916,6 +934,11 @@ impl App {
                 } else {
                     "Edit in place is off"
                 });
+            }
+            Action::ToggleSnap => {
+                self.settings.snap ^= true;
+                self.save_settings();
+                self.set_status(if self.settings.snap { "Snapping on: Ctrl turns it off while held" } else { "Snapping off: Ctrl turns it on while held" });
             }
             Action::ToggleXray => {
                 self.settings.xray ^= true;

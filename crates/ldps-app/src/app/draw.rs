@@ -316,7 +316,8 @@ impl App {
             .or_else(|| self.face_plane_at(v, pos))
             .unwrap_or_else(|| Self::facing_plane(v, through));
         let locked = self.tools.draw.lock.is_some() || !self.tools.draw.typed.is_empty();
-        if !free && !locked {
+        let to = self.settings.snap_to;
+        if !free && !locked && to.vertex {
             // An existing vertex (of this file or what it draws).
             let mut cands: Vec<Vertex> = self.vertices().to_vec();
             cands.extend(self.sub_vertices().iter().map(|(x, _)| *x));
@@ -330,6 +331,8 @@ impl App {
             if let Some((_, _, x)) = best {
                 return Some(Cursor { p: dv(&x), vertex: Some(x), snap: Snap::Vertex, plane, edge: None });
             }
+        }
+        if !free && !locked && to.edge {
             // A point on an edge: its middle when near it.
             let edges = self.mesh_edges().to_vec();
             let near = edges
@@ -354,7 +357,9 @@ impl App {
         }
         let (o, d) = ray(&vp, rect, pos);
         let mut p = plane.hit(o, d)?;
-        let grid = self.tools.grid;
+        // Grid steps only with Increment ticked; otherwise the plane as hit.
+        let grid = if to.increment { self.tools.grid } else { 0.0 };
+        let free = free || !to.increment;
         let mut snap = if free { Snap::Free } else { Snap::Grid };
         if let Some(a) = anchor {
             if let Some(k) = self.tools.draw.lock {
@@ -791,9 +796,9 @@ impl App {
         let cursor = match (hover, self.tools.draw.drag) {
             (Some(p), Some((edge, at))) => {
                 let pl = self.drag_plane(v, edge, at);
-                self.draw_cursor(v, p, ctrl, Some(pl))
+                self.draw_cursor(v, p, !self.snapping(ctrl), Some(pl))
             }
-            (Some(p), None) => self.draw_cursor(v, p, ctrl, None),
+            (Some(p), None) => self.draw_cursor(v, p, !self.snapping(ctrl), None),
             _ => None,
         };
         self.tools.draw.cursor = cursor;

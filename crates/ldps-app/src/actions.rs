@@ -128,6 +128,7 @@ actions! {
     ToggleSidebar: "Sidebar", "View", k(NONE, Key::T);
     ToggleXray: "X-ray: pick through faces", "Edit", k(ALT, Key::Z);
     ToggleInline: "Edit subfiles in place", "Edit", k(NONE, Key::Tab);
+    ToggleSnap: "Snapping", "Edit", k(SHIFT, Key::Tab);
     ShadeWireframe: "Wireframe", "View", None;
     ShadeSolid: "Solid", "View", None;
     ShadeSmooth: "Solid, smooth", "View", None;

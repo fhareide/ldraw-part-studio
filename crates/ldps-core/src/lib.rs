@@ -5,6 +5,7 @@
 //! - [`round`]: rounding coordinates and matrices.
 //! - [`check`]: part checks with fixes expressed as text edits.
 //! - [`header`]: the official header.
+//! - [`tracker`]: the Parts Tracker's submission rules.
 //! - [`library`], [`colours`]: the parts library on disk and LDConfig colours.
 
 pub mod check;
@@ -25,6 +26,7 @@ pub mod primitives;
 pub mod round;
 pub mod tools;
 pub mod topo;
+pub mod tracker;
 
 pub use check::{CheckConfig, Context, Issue, Severity, check};
 pub use decimal::Dec;

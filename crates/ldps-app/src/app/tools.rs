@@ -107,6 +107,9 @@ pub struct Grab {
     /// What R and S turn and scale about: the selection's middle, or the 3D
     /// cursor when that is the pivot.
     pivot: DVec3,
+    /// What the move can snap to, and what it snapped to last.
+    snap: super::snap::SnapTargets,
+    pub(super) snapped: Option<super::snap::Hit>,
 }
 
 /// What an extrude pulls out.
@@ -501,6 +504,11 @@ impl App {
         };
         let Some(c) = centre(self.target_points(&t)) else { return };
         let (local, normal) = (self.orient_basis(Orient::Local), self.orient_basis(Orient::Normal));
+        let lines = match &t {
+            Target::Lines(l) => Some(l.clone()),
+            Target::Verts(_) => None,
+        };
+        let snap = self.snap_targets(&self.target_points(&t), lines.as_ref());
         self.tools.grab = Some(Grab {
             base_text: self.text.clone(),
             base_doc: self.doc.clone(),
@@ -521,12 +529,14 @@ impl App {
             extrude: None,
             extrude_moved: vec![],
             pivot: DVec3::from(self.pivot_or(c)),
+            snap,
+            snapped: None,
         });
         self.status = if by_drag {
-            format!("{}: Ctrl off the grid, Shift finer, Esc or right-click cancels", kind.label())
+            format!("{}: Ctrl flips snapping, Shift finer, Esc or right-click cancels", kind.label())
         } else {
             format!(
-                "{}: X/Y/Z lock an axis (again: {}), Shift+X/Y/Z a plane, G/R/S switch, Ctrl off the grid, Shift finer; click or Enter keeps, Esc cancels",
+                "{}: X/Y/Z lock an axis (again: {}), Shift+X/Y/Z a plane, G/R/S switch, Ctrl flips snapping, Shift finer; click or Enter keeps, Esc cancels",
                 kind.label(),
                 self.second_orient().label()
             )
@@ -557,13 +567,40 @@ impl App {
 
     fn update_grab(&mut self, v: &ViewResult, pos: Pos2, free: bool, fine: bool) {
         let Some(mut g) = self.tools.grab.take() else { return };
-        let snap = |x: f64, step: f64| if free || step <= 0.0 { x } else { (x / step).round() * step };
+        let increment = self.settings.snap_to.increment;
+        let snap = |x: f64, step: f64| if free || !increment || step <= 0.0 { x } else { (x / step).round() * step };
         let c = if g.kind == Xform::Move { g.centre } else { g.pivot };
         let grid = if fine { self.tools.grid / 10.0 } else { self.tools.grid };
         let angle = |p: Pos2, cs: Pos2| ((p.y - cs.y) as f64).atan2((p.x - cs.x) as f64);
         let cs = project(&v.view_proj, v.rect, c.to_array());
         let typed = g.typed.parse::<f64>().ok();
+        // A vertex, edge or face under the pointer: the move takes the chosen
+        // point of what moves onto it, along the locked axis or plane.
+        let to = self.settings.snap_to;
+        g.snapped = None;
+        let element = (g.kind == Xform::Move && !free && typed.is_none() && (to.vertex || to.edge || to.face))
+            .then(|| g.snap.find(to, v, pos, self.tools.pick_radius + 2.0))
+            .flatten()
+            .and_then(|hit| g.snap.source(self.settings.snap_with, hit.point()).map(|s| (hit, hit.point() - s)));
         let made: Option<(Affine, f64, String)> = match g.kind {
+            Xform::Move if element.is_some() => {
+                let (hit, mut d) = element.unwrap();
+                g.snapped = Some(hit);
+                let mut along = 0.0;
+                match g.lock {
+                    Some(Lock::Axis(k, o)) => {
+                        let a = g.basis(o).col(k);
+                        along = d.dot(a);
+                        d = a * along;
+                    }
+                    Some(Lock::Plane(k, o)) => {
+                        let n = g.basis(o).col(k);
+                        d -= n * d.dot(n);
+                    }
+                    None => {}
+                }
+                Some((Affine::translation(d.to_array()), along, format!("Move {:.4} {:.4} {:.4} (snapped)", d.x, d.y, d.z)))
+            }
             Xform::Move => {
                 // A typed distance goes along the locked axis (X when none is).
                 let along = |k: usize, o: Orient| typed.map(|n| (g.basis(o).col(k) * n, n));
@@ -785,7 +822,11 @@ impl App {
                 let eye = v.eye;
                 let radius = self.tools.pick_radius + 2.0;
                 let mut cands: Vec<Vertex> = self.vertices().to_vec();
-                cands.extend(self.sub_vertices().iter().map(|(v, _)| *v));
+                // With editing in place off, a subfile's vertices are only
+                // snapped to, never selected.
+                if self.settings.inline_edit {
+                    cands.extend(self.sub_vertices().iter().map(|(v, _)| *v));
+                }
                 let mut near: Vec<(f32, f64, Vertex)> = cands
                     .iter()
                     .filter_map(|x| {
@@ -976,7 +1017,9 @@ impl App {
         }
         let all_verts = if self.tools.mode == EditMode::Vertices {
             let mut v = self.vertices().to_vec();
-            v.extend(self.sub_vertices().iter().map(|(x, _)| *x));
+            if self.settings.inline_edit {
+                v.extend(self.sub_vertices().iter().map(|(x, _)| *x));
+            }
             v
         } else {
             vec![]
@@ -1021,8 +1064,26 @@ impl App {
                         k => k.vertices().iter().map(|x| x.f()).collect(),
                     };
                     let face_hit = (face_mode && matches!(l.kind, Kind::Tri(_) | Kind::Quad(_))).then(|| match &seen_faces {
-                        // Seen somewhere in the box, or a corner seen inside it (for faces too small to sample).
-                        Some(s) => s.contains(&(i as u32)) || pts.iter().any(|p| inside(*p) && seen(*p)),
+                        // Seen somewhere in the box. A face too small on screen for
+                        // the samples to hit (but not edge-on) counts when a point
+                        // just inside one of its corners is seen inside the box; a
+                        // bare corner would also count faces underneath that share it.
+                        Some(s) => {
+                            s.contains(&(i as u32)) || {
+                                let sp: Vec<Pos2> = pts.iter().filter_map(|p| project(&v.view_proj, v.rect, *p)).collect();
+                                let area = (0..sp.len()).map(|k| {
+                                    let (a, b) = (sp[k], sp[(k + 1) % sp.len()]);
+                                    a.x * b.y - b.x * a.y
+                                }).sum::<f32>().abs() * 0.5;
+                                let step = (r.intersect(v.rect).area() / 40_000.0).sqrt().max(3.0);
+                                let n = pts.len() as f64;
+                                let c = pts.iter().fold([0.0; 3], |s, p| [s[0] + p[0] / n, s[1] + p[1] / n, s[2] + p[2] / n]);
+                                sp.len() == pts.len()
+                                    && area > 0.5
+                                    && area < step * step * 2.0
+                                    && (seen(c) && inside(c) || pts.iter().any(|p| inside(*p) && seen(lerp(*p, c, 0.1))))
+                            }
+                        }
                         None => {
                             let sp: Vec<Pos2> = pts.iter().filter_map(|p| project(&v.view_proj, v.rect, *p)).collect();
                             sp.len() == pts.len() && polygon_touches_rect(&sp, r)
@@ -1072,7 +1133,7 @@ impl App {
         if hover.is_some() {
             self.tools.last_pointer = hover;
         }
-        // Shift+right-click: the 3D cursor there (Ctrl: no snapping).
+        // Shift+right-click: the 3D cursor there (Ctrl flips snapping).
         let (shift, ctrl) = ui.input(|i| (i.modifiers.shift, i.modifiers.command));
         if resp.secondary_clicked()
             && shift
@@ -1080,7 +1141,7 @@ impl App {
             && !self.bevel_running()
             && let Some(p) = hover
         {
-            self.place_cursor(v, p, ctrl);
+            self.place_cursor(v, p, !self.snapping(ctrl));
         }
         if self.bevel_frame(ui, v) {
             self.overlay(ui, v);
@@ -1136,7 +1197,7 @@ impl App {
                 }
             }
             if let Some(p) = pointer {
-                self.update_grab(v, p, ctrl, shift);
+                self.update_grab(v, p, !self.snapping(ctrl), shift);
             }
             let by_drag = self.tools.grab.as_ref().is_some_and(|g| g.by_drag);
             if key(egui::Key::Escape) || resp.secondary_clicked() {
@@ -1225,11 +1286,18 @@ impl App {
             let click = match click {
                 _ if carried.is_some() => carried,
                 Some((pos, c, s)) => match self.owner_at(v, pos) {
-                    // Ctrl+click: the subfile in its own tab.
-                    Some((o, at)) if Some(o.owner) != self.mesh.active_owner && c => {
+                    // Ctrl+click: the subfile in its own tab, on its own (the
+                    // part around it is not drawn until "Show the part around
+                    // a subfile" brings it back).
+                    Some((o, _)) if Some(o.owner) != self.mesh.active_owner && c => {
                         self.edit_owner(o.owner);
-                        self.tabs.current_mut().in_background = false;
-                        self.tools.pending_click = Some((carry(at), false, s));
+                        let t = self.tabs.current_mut();
+                        t.in_background = false;
+                        if t.root.is_some() && !t.alone {
+                            t.alone = true;
+                            self.rebuild();
+                            self.viewport.reframe();
+                        }
                         None
                     }
                     // Editing in place: the subfile becomes the file edited,
@@ -1422,10 +1490,16 @@ impl App {
             for &p in own_dots {
                 painter.circle(p, r, fill, Stroke::new(0.9, ring));
             }
-            // Vertices drawn by subfiles: hollow rings (they can be picked, not moved).
+            // Vertices drawn by subfiles: hollow rings (they can be picked,
+            // not moved), or with editing in place off, faint small dots
+            // (they can only be snapped to).
             if vert_mode {
                 for &p in sub_dots {
-                    painter.circle(p, r * 0.8, Color32::from_white_alpha(60), Stroke::new(1.2, fill));
+                    if self.settings.inline_edit {
+                        painter.circle(p, r * 0.8, Color32::from_white_alpha(60), Stroke::new(1.2, fill));
+                    } else {
+                        painter.circle(p, r * 0.5, Color32::from_white_alpha(45), Stroke::new(0.8, fill.gamma_multiply(0.6)));
+                    }
                 }
             }
             // The same vertices in the other copies of this subfile, fainter.
@@ -1497,6 +1571,18 @@ impl App {
             }
         }
         if let Some(g) = &self.tools.grab {
+            // Where the move snapped: a circle, as Blender draws it.
+            if let Some(hit) = g.snapped
+                && let Some(p) = project(&vp, rect, hit.point().to_array())
+            {
+                let col = match hit {
+                    super::snap::Hit::Vertex(_) => Color32::from_rgb(255, 210, 60),
+                    super::snap::Hit::Middle(_) | super::snap::Hit::Edge(_) => Color32::from_rgb(120, 230, 140),
+                    super::snap::Hit::Face(_) => Color32::from_rgb(120, 190, 255),
+                };
+                painter.circle_stroke(p, 7.0, Stroke::new(2.0, col));
+                painter.circle_filled(p, 2.0, col);
+            }
             // Blender's guide lines: the locked axis through where it started,
             // with steps where a move lands; a plane lock shows its two axes.
             let c = if g.kind == Xform::Move { g.centre } else { g.pivot };
