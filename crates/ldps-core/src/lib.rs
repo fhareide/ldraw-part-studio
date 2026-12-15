@@ -9,6 +9,7 @@
 
 pub mod check;
 pub mod colours;
+pub mod construct;
 pub mod decimal;
 pub mod edit;
 pub mod geometry;
@@ -16,6 +17,7 @@ pub mod header;
 pub mod library;
 pub mod mesh;
 pub mod model;
+pub mod primitives;
 pub mod round;
 pub mod tools;
 

@@ -1,5 +1,5 @@
-//! The geometry tools window: edger, unificator, rectifier, slicer and
-//! intersector from `ldps_core::tools`, each applied as one undo step.
+//! The geometry tools window: edger, unificator, rectifier, slicer,
+//! intersector and the building tools in `construct` from `ldps_core::tools`, each applied as one undo step.
 
 use super::App;
 use eframe::egui;
@@ -17,6 +17,8 @@ pub struct GeoState {
     pub slice_axis: usize,
     pub slice_at: f64,
     pub intersect: IntersectOptions,
+    /// Options of the building tools (Ytruder, PathTruder, ...).
+    pub build: super::construct::BuildState,
 }
 
 impl Default for GeoState {
@@ -29,6 +31,7 @@ impl Default for GeoState {
             slice_axis: 0,
             slice_at: 0.0,
             intersect: IntersectOptions::default(),
+            build: Default::default(),
         }
     }
 }
@@ -163,6 +166,7 @@ impl App {
                         self.status = r.summary;
                     }
                 }
+                self.construct_ui(ui);
             }
         }
     }

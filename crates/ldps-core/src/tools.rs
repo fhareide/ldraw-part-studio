@@ -31,7 +31,7 @@ fn in_scope(scope: Scope, i: usize) -> bool {
 
 /// Where new lines go: after the last line in scope, or after the last
 /// geometry line of the document.
-fn insert_point(doc: &Document, scope: Scope) -> usize {
+pub(crate) fn insert_point(doc: &Document, scope: Scope) -> usize {
     match scope.and_then(|s| s.iter().next_back()) {
         Some(&last) => (last + 1).min(doc.lines.len()),
         None => doc.lines.iter().rposition(|l| l.kind.is_geometry()).map_or(doc.lines.len(), |i| i + 1),
@@ -58,7 +58,7 @@ fn edge_key(a: V3, b: V3) -> (QKey, QKey) {
     if a <= b { (a, b) } else { (b, a) }
 }
 
-fn new_vertex(p: V3, places: u32) -> Vertex {
+pub(crate) fn new_vertex(p: V3, places: u32) -> Vertex {
     let d = |v: f64| Dec::from_f64(v, places).unwrap_or(Dec::ZERO);
     Vertex::new(d(p[0]), d(p[1]), d(p[2]))
 }
@@ -555,7 +555,7 @@ impl Plane {
         Plane { n, d: dot(n, p) }
     }
 
-    fn dist(&self, p: V3) -> f64 {
+    pub fn dist(&self, p: V3) -> f64 {
         dot(self.n, p) - self.d
     }
 }
@@ -794,7 +794,7 @@ fn crossing(f: &[V3], plane: &Plane) -> Option<[V3; 2]> {
 
 /// Where two convex faces really intersect: the overlap of the two crossing
 /// segments, on their common line.
-fn face_intersection(a: &[V3], b: &[V3]) -> Option<[V3; 2]> {
+pub(crate) fn face_intersection(a: &[V3], b: &[V3]) -> Option<[V3; 2]> {
     let (pa, pb) = (face_plane(a)?, face_plane(b)?);
     let dir = cross(pa.n, pb.n);
     if len(dir) < 1e-6 {

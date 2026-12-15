@@ -9,8 +9,10 @@
 //! (see [`crate::dock`]). Settings, the layout and recent files are saved in
 //! the user's config folder.
 
+mod construct;
 mod geo;
 mod panes;
+mod prims;
 mod settings_ui;
 mod shell;
 mod tabs;
@@ -662,6 +664,20 @@ impl App {
             Action::MirrorY => self.mirror_selection(ldps_core::edit::Axis::Y),
             Action::MirrorZ => self.mirror_selection(ldps_core::edit::Axis::Z),
 
+            Action::Isecalc
+            | Action::Ytruder
+            | Action::PathTruder
+            | Action::Lines2Pattern
+            | Action::MeshReducer
+            | Action::SplitQuads
+            | Action::InlineSubfile
+            | Action::MakeSubfile
+            | Action::SymmetrySplit
+            | Action::Measure => self.run_construct(a),
+            Action::Primgen => {
+                self.dock.show(Pane::Primitives);
+                self.panes.prims.show_primgen = true;
+            }
             Action::Edger | Action::Unificator | Action::Rectifier | Action::Slice | Action::Intersector => {
                 self.dock.show(Pane::Tools);
                 self.run_geo(a);

@@ -55,6 +55,7 @@ pub struct PaneState {
     /// The editor's colour boxes and vertex highlights, and what they were made from.
     marks: Marks,
     marks_key: (u64, u64),
+    pub prims: super::prims::PrimState,
 }
 
 fn kind_of(root: &Path, path: &Path) -> LibKind {
@@ -91,6 +92,7 @@ impl App {
             Pane::Tools => self.geo_ui(ui),
             Pane::Library => self.library_pane(ui),
             Pane::Colours => self.colours_pane(ui),
+            Pane::Primitives => self.prims_pane(ui),
             Pane::History => self.history_pane(ui),
             Pane::Unknown => {}
         }

@@ -128,6 +128,31 @@ Every 3D edit is written back to the text as line edits and is one undo step
   selection centre, and exact vertex coordinates. Mirroring flips polygon
   winding to keep BFC; subfile references need no change.
 
+### Primitives
+
+The Primitives panel (Window menu) turns a shape into the primitive lines
+that draw it. Pick a kind (circle, disc, negative disc, chord, ring, cylinder,
+open or closed cylinder, cone, sphere), its centre, axis, radii, height and how
+much of a circle, or press **From selection** to fit a circle through the
+selected vertices or lines: centre, radius, axis and arc are filled in.
+
+It follows the library's rules and checks every file name against your library:
+
+- Fractions are named the LDraw way (`1-4`, `3-16`, `2-4` for a half) and the
+  resolution is picked from the angles: standard (16 segments) for multiples of
+  22.5°, hi-res `48/` for multiples of 7.5°, or the one you choose.
+- An arc with no file of its own is made from ones that exist
+  (`7-16cylc` = `3-8cylc` + `1-16cylc`, the second turned to follow on).
+- Rings and cones use the `ringN`/`conN` whose shape matches (inner / width =
+  N) and are scaled; when none does, the band is split into ones that do, with
+  edges that stay round to 4 decimals. A cone's bands are stacked at the right
+  heights.
+- Spheres are built from octants (`1-8sphe`, `2-8sphe`, `4-8sphe`).
+- The matrix always keeps the primitive's handedness, so nothing is mirrored.
+
+The lines are shown before they go in, with notes on any split, and are
+inserted after the selection as one undo step.
+
 ### Geometry tools
 
 In the Geometry window (toolbar or Tools menu), on the whole file or only the
@@ -146,6 +171,46 @@ only new points.
 - **Slice:** splits faces, edges and conditional lines along an X, Y or Z plane.
 - **Intersector:** cuts the selected faces (and optionally the faces they
   cross) where they pass through each other, and adds edge lines along the cuts.
+
+- **Isecalc:** edge lines where the selected faces pass through other faces,
+  without cutting anything.
+- **Ytruder:** extrudes the selected edge lines into faces along X, Y or Z: by
+  a distance, down to a plane, or to their mirror image across a plane.
+- **PathTruder:** sweeps a profile (edge lines drawn where the path starts)
+  along a path of edge lines, with mitred corners.
+- **Lines2Pattern:** fills closed outlines of edge lines with faces; outlines
+  inside the biggest one are holes. Flat triangle pairs become quads.
+- **Mesh reducer:** removes points inside flat areas of triangles of one
+  colour, leaving points on edge lines, quads and borders alone.
+- **Split quads** into triangles along the shorter diagonal.
+
+The building tools can add edge and conditional lines to the faces they make,
+with the edger's angle, in the same undo step.
+
+### Subfile tools
+
+- **Inline:** replaces the selected type 1 lines with what their files draw,
+  placed, coloured (16 becomes the line's colour) and with windings turned
+  where the placement mirrors or `BFC INVERTNEXT` asks for it.
+- **Move to new subfile:** moves the selection into a new subpart
+  (`s\<part>s01.dat`, with a header) and puts one reference in its place.
+- **Split into mirrored subpart** (SymSplitter): for a part that is symmetric
+  across a plane, lines whose mirror image is also in the file move to a new
+  subpart, and both halves become two references to it, one mirrored. Studs
+  stay in the part, because a mirrored stud mirrors its logo.
+
+New subparts open in a tab drawn inside the part, unsaved until you save them.
+
+- **Measure** (I): the distance between two selected vertices, the angle at
+  the middle of three, the length of an edge line or the angle between two.
+- **Primgen** (Primitives panel): writes a primitive file for any fraction of
+  edge, disc, negative disc, chord, cylinder, ring or cone, at 8, 16 or 48
+  segments, with the official layout: the unit circle rounded to 4 decimals and
+  then scaled, conditional lines with tangent controls at open ends, chords as
+  quad strips, and a header with your name and licence. Compared with the
+  library's own files, 238 of 356 come out the same shape for shape; the rest
+  differ only in where conditional lines put their control points, which the
+  library itself does two ways.
 
 Measured on official parts with their edges removed, the edger put back 94% of
 the authors' conditional lines. It matched 61% of their edge lines exactly; most
@@ -182,7 +247,7 @@ The library is found from `--library`, `$LDRAWDIR`, or common locations such as
 | `collinear` | error | delete, or quad to triangle |
 | `bowtie` | error | reorder vertices |
 | `concave` | error | split into two triangles |
-| `not-coplanar` | warning > 1Â°, error > 3Â° | split into two triangles |
+| `not-coplanar` | warning > 1°, error > 3° | split into two triangles |
 | `duplicate` | error | delete |
 | `singular-matrix`, `missing-file`, `self-reference` | error | |
 | `cond-controls-identical` | error | |
@@ -204,9 +269,9 @@ issues reported. It finds a small number of real problems in official files
 These defaults were chosen without the Parts Tracker's exact values, and
 should be matched to the official checker:
 
-- Coplanarity: 1Â° warning and 3Â° error give about 17,000 warnings and 124
+- Coplanarity: 1° warning and 3° error give about 17,000 warnings and 124
   errors in official parts.
-- Collinearity: a triangle angle below 0.025Â° flags 124 slivers in 28 official
+- Collinearity: a triangle angle below 0.025° flags 124 slivers in 28 official
   parts.
 - Precision: 4 decimals for coordinates and 5 for matrices are only reported as
   info.

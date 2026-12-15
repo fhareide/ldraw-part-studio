@@ -250,6 +250,51 @@ impl App {
         }
     }
 
+    /// Open a new, unsaved subfile as a tab drawn inside the current part.
+    /// `name` is how the part refers to it (`s\3001s01.dat`), `path` where
+    /// it will be saved.
+    pub(super) fn new_subfile_tab(&mut self, name: &str, path: PathBuf, text: String, root_line: Option<u32>) {
+        let tree = self.tabs.tree_id();
+        let id = self.new_tab_id();
+        let tab = Tab { root: Some(tree), ref_name: Some(normalize_name(name)), root_line, ..Tab::new(id) };
+        self.push_tab(tab, Some(path), text, Eol::CrLf);
+        // Not on disk yet: unsaved until the user saves it.
+        self.saved_text = String::new();
+    }
+
+    /// An unused subpart name next to the root part: `s\<part>s01.dat`, and
+    /// the path it will be saved at.
+    pub(super) fn free_subpart_name(&self) -> Option<(String, PathBuf)> {
+        let root = self.tabs.index_of(self.tabs.tree_id()).unwrap_or(self.tabs.active);
+        let part = self.tab_path(root)?.to_path_buf();
+        let stem = part.file_stem()?.to_string_lossy().to_string();
+        let dir = part.parent()?.join("s");
+        (1..100).find_map(|n| {
+            let file = format!("{stem}s{n:02}.dat");
+            let path = dir.join(&file);
+            let name = format!("s\\{file}");
+            let open = self.tabs.list.iter().any(|t| t.ref_name.as_deref() == Some(normalize_name(&name).as_str()));
+            (!path.exists() && !open).then_some((name, path))
+        })
+    }
+
+    /// The text of a subfile the current file refers to: an open tab first,
+    /// then the file next to the part, then the library.
+    pub(super) fn subfile_document(&self, file: &str) -> Option<Document> {
+        let name = normalize_name(file);
+        if let Some(t) = self.tabs.list.iter().find(|t| t.ref_name.as_deref() == Some(name.as_str())) {
+            return Some(match &t.stash {
+                Some(s) => s.doc.clone(),
+                None => self.doc.clone(),
+            });
+        }
+        let root = self.tabs.index_of(self.tabs.tree_id()).unwrap_or(self.tabs.active);
+        let local =
+            base_dir(self.tab_path(root), None).map(|d| d.join(name.replace('/', std::path::MAIN_SEPARATOR_STR))).filter(|p| p.is_file());
+        let path = local.or_else(|| self.library.as_ref().and_then(|l| l.resolve(&name)).map(Path::to_path_buf))?;
+        read_ldraw(&path).ok().map(|(t, _)| Document::parse(&t))
+    }
+
     /// Close the current tab (the caller has asked about unsaved changes).
     pub(super) fn close_tab(&mut self) {
         shell::clear_autosave(self.path.as_deref());

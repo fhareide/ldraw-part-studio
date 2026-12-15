@@ -20,6 +20,7 @@ pub enum Pane {
     Tools,
     Library,
     Colours,
+    Primitives,
     History,
     #[serde(other)]
     Unknown,
@@ -42,6 +43,7 @@ const PANES: &[(Pane, Group)] = &[
     (Pane::Selection, Group::Right),
     (Pane::Tools, Group::Right),
     (Pane::Colours, Group::Right),
+    (Pane::Primitives, Group::Right),
     (Pane::Library, Group::Right),
 ];
 
@@ -55,6 +57,7 @@ impl Pane {
             Pane::Tools => "Geometry tools",
             Pane::Library => "Parts library",
             Pane::Colours => "Colours",
+            Pane::Primitives => "Primitives",
             Pane::History => "History",
             Pane::Unknown => "?",
         }

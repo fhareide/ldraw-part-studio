@@ -259,9 +259,19 @@ impl App {
                 }
             });
             ui.menu_button("Tools", |ui| {
-                for a in [Edger, Unificator, Rectifier, Slice, Intersector] {
+                for a in [Edger, Unificator, Rectifier, Slice, Intersector, Isecalc] {
                     self.menu_item(ui, a);
                 }
+                ui.separator();
+                for a in [Ytruder, PathTruder, Lines2Pattern, MeshReducer, SplitQuads] {
+                    self.menu_item(ui, a);
+                }
+                ui.separator();
+                for a in [InlineSubfile, MakeSubfile, SymmetrySplit, Primgen] {
+                    self.menu_item(ui, a);
+                }
+                ui.separator();
+                self.menu_item(ui, Measure);
                 ui.separator();
                 for a in [FixAll, RoundAll] {
                     self.menu_item(ui, a);

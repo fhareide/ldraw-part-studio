@@ -112,6 +112,17 @@ actions! {
     Rectifier: "Join triangles into quads (Rectifier)", "Tools", None;
     Slice: "Slice along a plane", "Tools", None;
     Intersector: "Intersect selection", "Tools", None;
+    Isecalc: "Edge lines where faces cross (Isecalc)", "Tools", None;
+    Ytruder: "Extrude edge lines (Ytruder)", "Tools", None;
+    PathTruder: "Sweep profile along path (PathTruder)", "Tools", None;
+    Lines2Pattern: "Fill outline with faces (Lines2Pattern)", "Tools", None;
+    MeshReducer: "Reduce flat mesh", "Tools", None;
+    SplitQuads: "Split quads into triangles", "Tools", None;
+    InlineSubfile: "Inline subfile", "Tools", None;
+    MakeSubfile: "Move selection to new subfile", "Tools", None;
+    SymmetrySplit: "Split symmetric part into subpart (SymSplitter)", "Tools", None;
+    Primgen: "Generate primitive file (Primgen)", "Tools", None;
+    Measure: "Measure selection", "Tools", k(NONE, Key::I);
     FixAll: "Fix all problems", "Tools", None;
     RoundAll: "Round all numbers", "Tools", None;
 
