@@ -3,7 +3,7 @@
 Where LDraw Part Studio stands and what is left. The detailed plans are in
 [ROADMAP.md](ROADMAP.md); how to use what is done is in the [README](README.md).
 
-Last updated: 2026-12-15 (commit `eba8205`).
+Last updated: 2026-12-15 (after commit `bb3b460`).
 
 ## Done
 
@@ -15,8 +15,20 @@ Last updated: 2026-12-15 (commit `eba8205`).
 | 4 | Geometry tools: Edger, Unificator, Rectifier, Slicer, Intersector | `62d4fd9` |
 | 5 | Full editor shell, LDraw-accurate renderer, subfiles drawn in context | `39777c3` |
 | 6 | Primitives panel, Primgen, and the rest of LDPE's tools | `eba8205` |
-| 7 | Header panel, header checks with fixes, `ldps fix --header` | this commit |
-| 8 | Interface redesign: no tool bars, Blender-style 3D view header, Overlays, shading, axis gizmo, adjust last tool, wires on faces, vertex dots | this commit |
+| 7 | Header panel, header checks with fixes, `ldps fix --header` | `78537e2` |
+| 8 | Interface redesign: no tool bars, Blender-style 3D view header, Overlays, shading, axis gizmo, adjust last tool, wires on faces, vertex dots | `78537e2` |
+| 9 | Import from LEGO instructions (search over tex2ldraw's index), Vertex/Edge/Face select modes, G/R/S with axis locks and orientations, transform gizmo, Draw tool, floor grid | `bb3b460` |
+| 10 | Tests that drive the 3D view headlessly (clicks, drags, keys) for the select modes, moving and Draw; fixes they found | not committed |
+
+Phase 10 found and fixed:
+
+- **The selection was lost while moving:** the rebuild during a move dropped
+  the selected vertices, so their dots vanished. They now stay and follow.
+- **Typed numbers while moving:** `G X 25 Enter` moves exactly 25 LDU (no
+  lock: along X), `R Z 90` turns 90°, `S 0.5` halves. Backspace corrects.
+- **Draw's reach:** a click now grows a triangle from an open edge when it
+  is within the edge's own length on screen (it was a fixed 60 points, so
+  most triangles started a new line instead).
 
 Phase 6 in more detail:
 
@@ -52,6 +64,12 @@ These pass their tests but have not been clicked through in the running app:
 - [ ] Picking only what can be seen; X-ray (Alt+Z) picks through
 - [ ] Edit in place: click into a subfile, back to the part, another copy;
       nested subfiles; camera stays put
+- [ ] Phase 9 by hand: the steps in
+      [docs/hand-test-checklist.md](docs/hand-test-checklist.md). The view
+      tests (`app::ui_tests`) already cover the logic of the select modes,
+      moving, the gizmo and Draw; what they cannot see is how it looks: the
+      gizmo, guides, previews, snap markers, the floor and the colours, and
+      the LEGO import, which needs tex2ldraw and the network.
 
 ## To do
 

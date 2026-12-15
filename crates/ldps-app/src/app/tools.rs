@@ -22,7 +22,7 @@ use ldps_core::model::{Kind, TextEdit, Vertex};
 use ldps_core::{Dec, Document};
 use std::collections::{BTreeSet, HashSet};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum EditMode {
     Primitives,
     Vertices,
@@ -93,6 +93,8 @@ pub struct Grab {
     by_drag: bool,
     /// Work it out again on the next frame (the lock or kind changed).
     dirty: bool,
+    /// A number typed while it runs: LDU, degrees or a factor, exactly.
+    typed: String,
 }
 
 impl Grab {
@@ -467,6 +469,7 @@ impl App {
             last_angle: None,
             by_drag,
             dirty: true,
+            typed: String::new(),
         });
         self.status = if by_drag {
             format!("{}: Ctrl off the grid, Shift finer, Esc or right-click cancels", kind.label())
@@ -508,9 +511,16 @@ impl App {
         let grid = if fine { self.tools.grid / 10.0 } else { self.tools.grid };
         let angle = |p: Pos2, cs: Pos2| ((p.y - cs.y) as f64).atan2((p.x - cs.x) as f64);
         let cs = project(&v.view_proj, v.rect, c.to_array());
+        let typed = g.typed.parse::<f64>().ok();
         let made: Option<(Affine, f64, String)> = match g.kind {
             Xform::Move => {
+                // A typed distance goes along the locked axis (X when none is).
+                let along = |k: usize, o: Orient| typed.map(|n| (g.basis(o).col(k) * n, n));
                 let moved = match g.lock {
+                    _ if typed.is_some() && !matches!(g.lock, Some(Lock::Plane(..))) => match g.lock {
+                        Some(Lock::Axis(k, o)) => along(k, o),
+                        _ => along(0, Orient::Global),
+                    },
                     Some(Lock::Axis(k, o)) => {
                         let d = g.basis(o).col(k);
                         match (Self::line_point(c, d, v, g.start), Self::line_point(c, d, v, pos)) {
@@ -555,13 +565,13 @@ impl App {
                 // The screen's y runs down: a turn on screen is the other way
                 // round an axis that points at the camera.
                 let sign = if axis.dot(v.forward) < 0.0 { -1.0 } else { 1.0 };
-                let deg = snap(g.turned.to_degrees() * sign, if fine { 1.0 } else { 15.0 });
+                let deg = typed.unwrap_or_else(|| snap(g.turned.to_degrees() * sign, if fine { 1.0 } else { 15.0 }));
                 (affine_about(DMat3::from_axis_angle(axis.normalize(), deg.to_radians()), c), deg, format!("Rotate {deg:.2}°"))
             }),
             Xform::Scale => cs.map(|cs| {
                 let f = pos.distance(cs) as f64 / (g.start.distance(cs) as f64).max(1.0);
                 let step = if fine { 0.01 } else { 0.1 };
-                let f = snap(f, step).max(if free { 1e-3 } else { step });
+                let f = typed.unwrap_or_else(|| snap(f, step).max(if free { 1e-3 } else { step }));
                 let lock = g.lock.map(|l| (g.basis(l.orient()).col(l.axis()), matches!(l, Lock::Plane(..))));
                 (affine_about(scale_matrix(f, lock), c), f, format!("Scale {f:.3}"))
             }),
@@ -573,14 +583,18 @@ impl App {
             let mut doc = g.base_doc.clone();
             doc.apply(&edits);
             self.text = doc.to_text();
-            self.rebuild();
             g.xf = xf;
             g.amount = amount;
             g.dirty = false;
+            let typed = if g.typed.is_empty() { String::new() } else { format!("  [{}]", g.typed) };
             self.status = match g.lock {
-                Some(l) => format!("{label}  {}", l.describe()),
-                None => label,
+                Some(l) => format!("{label}{typed}  {}", l.describe()),
+                None => format!("{label}{typed}"),
             };
+            // Rebuild with the move in place, so the selection is kept.
+            self.tools.grab = Some(g);
+            self.rebuild();
+            return;
         }
         self.tools.grab = Some(g);
     }
@@ -857,6 +871,24 @@ impl App {
                 for (k, a) in [(egui::Key::X, 0), (egui::Key::Y, 1), (egui::Key::Z, 2)] {
                     if key(k) {
                         g.lock = Lock::cycle(g.lock, a, plane, second);
+                        g.dirty = true;
+                    }
+                }
+                if !typing {
+                    let text: String = ui.input(|i| {
+                        i.events
+                            .iter()
+                            .filter_map(|e| match e {
+                                egui::Event::Text(t) => Some(t.clone()),
+                                _ => None,
+                            })
+                            .collect()
+                    });
+                    for ch in text.chars().filter(|c| c.is_ascii_digit() || *c == '.' || *c == '-') {
+                        g.typed.push(ch);
+                        g.dirty = true;
+                    }
+                    if key(egui::Key::Backspace) && g.typed.pop().is_some() {
                         g.dirty = true;
                     }
                 }
@@ -1267,7 +1299,6 @@ impl App {
         self.apply_transform("Mirror", |c| Affine::mirror(a, c));
     }
 
-    /// Start moving the selection from wherever the mouse last was in the view.
     /// Show this gizmo, or hide it when it is the one shown.
     pub(super) fn toggle_gizmo(&mut self, kind: Xform) {
         self.tools.gizmo = if self.tools.gizmo == Some(kind) { None } else { Some(kind) };
@@ -1410,4 +1441,12 @@ enum PickHit {
     Vertex(Vertex),
     Edge(Vertex, Vertex),
     Line(usize),
+}
+
+#[cfg(test)]
+impl App {
+    /// The axis or plane a move under way is locked to.
+    pub(super) fn grab_lock(&self) -> Option<Lock> {
+        self.tools.grab.as_ref().and_then(|g| g.lock)
+    }
 }

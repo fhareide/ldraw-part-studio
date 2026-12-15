@@ -22,6 +22,8 @@ mod settings_ui;
 mod shell;
 mod tabs;
 mod tools;
+#[cfg(test)]
+mod ui_tests;
 mod viewheader;
 mod xform;
 
@@ -138,8 +140,32 @@ impl App {
         let settings = Settings::load();
         let keymap: Keymap = std::fs::read_to_string(keymap_path()).ok().and_then(|t| ron::from_str(&t).ok()).unwrap_or_default();
         let library = open_library(&settings);
+        let mut app = App::bare(settings, keymap, library, Dock::load(), cc.wgpu_render_state.clone());
+        app.apply_settings(&cc.egui_ctx);
+        let reopen = app.settings.reopen_last_file.then(|| app.settings.recent_files.first().cloned()).flatten();
+        match file.or(reopen.filter(|p| p.is_file())) {
+            Some(p) => app.open(p),
+            None => app.new_file(),
+        }
+        app.shell.recovery = shell::find_autosaves();
+        let lib = match &app.library {
+            Some(l) => format!("Library: {} ({} files)", l.root.display(), l.len()),
+            None => "No LDraw library found: set it in Settings > General".into(),
+        };
+        app.set_status(lib);
+        app
+    }
+
+    /// The app with no file and no window: what `new` starts from (and tests use).
+    fn bare(
+        settings: Settings,
+        keymap: Keymap,
+        library: Option<Arc<Library>>,
+        dock: Dock,
+        render_state: Option<egui_wgpu::RenderState>,
+    ) -> App {
         let colours = library.as_ref().map(|l| l.colours.clone()).unwrap_or_default();
-        let mut app = App {
+        App {
             path: None,
             text: String::new(),
             saved_text: String::new(),
@@ -166,9 +192,9 @@ impl App {
             cursor_line: 0,
             jump: None,
             highlight_cache: None,
-            render_state: cc.wgpu_render_state.clone(),
+            render_state,
             viewport: Viewport::default(),
-            dock: Dock::load(),
+            dock,
             settings,
             keymap,
             queued: vec![],
@@ -182,20 +208,7 @@ impl App {
             last_title: String::new(),
             last_autosave: Instant::now(),
             tabs: tabs::Tabs::default(),
-        };
-        app.apply_settings(&cc.egui_ctx);
-        let reopen = app.settings.reopen_last_file.then(|| app.settings.recent_files.first().cloned()).flatten();
-        match file.or(reopen.filter(|p| p.is_file())) {
-            Some(p) => app.open(p),
-            None => app.new_file(),
         }
-        app.shell.recovery = shell::find_autosaves();
-        let lib = match &app.library {
-            Some(l) => format!("Library: {} ({} files)", l.root.display(), l.len()),
-            None => "No LDraw library found: set it in Settings > General".into(),
-        };
-        app.set_status(lib);
-        app
     }
 
     fn set_status(&mut self, s: impl Into<String>) {

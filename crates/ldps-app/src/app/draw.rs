@@ -308,14 +308,17 @@ impl App {
         self.tools.draw.open_cache.1.clone()
     }
 
-    /// The open edge nearest the pointer on screen, within `reach` points.
-    fn open_edge_at(&mut self, v: &ViewResult, pos: Pos2, reach: f32) -> Option<Edge> {
+    /// The open edge nearest the pointer on screen, within `reach` points
+    /// (or, when `grow`, within its own length on screen, so a triangle can
+    /// be as tall as its edge is long).
+    fn open_edge_at(&mut self, v: &ViewResult, pos: Pos2, reach: f32, grow: bool) -> Option<Edge> {
         let edges = self.open_edges_cached();
         edges
             .into_iter()
             .filter_map(|e| {
                 let (a, b) = (project(&v.view_proj, v.rect, e.0.f())?, project(&v.view_proj, v.rect, e.1.f())?);
                 let d = seg_dist(pos, a, b);
+                let reach = if grow { reach.max(a.distance(b) * 1.2) } else { reach };
                 (d < reach).then_some((d, e))
             })
             .min_by(|a, b| a.0.total_cmp(&b.0))
@@ -509,7 +512,7 @@ impl App {
             }
             return;
         }
-        let edge = self.open_edge_at(v, pos, 60.0).filter(|(a, b)| *a != p && *b != p);
+        let edge = self.open_edge_at(v, pos, 60.0, true).filter(|(a, b)| *a != p && *b != p);
         let Some((a, b)) = edge else {
             self.tools.draw.chain = Some(p);
             self.tools.draw.last_tri = None;
@@ -590,7 +593,7 @@ impl App {
 
     /// F: fill the next face along the hole at the open edge under the pointer.
     fn draw_fill(&mut self, v: &ViewResult, pos: Pos2) {
-        let Some((a, b)) = self.open_edge_at(v, pos, 60.0) else {
+        let Some((a, b)) = self.open_edge_at(v, pos, 60.0, false) else {
             self.status = "Fill: point at an open edge".into();
             return;
         };
@@ -619,7 +622,7 @@ impl App {
 
     /// B: mark an open edge, then bridge it to a second one.
     fn draw_bridge(&mut self, v: &ViewResult, pos: Pos2) {
-        let Some(e2) = self.open_edge_at(v, pos, 60.0) else {
+        let Some(e2) = self.open_edge_at(v, pos, 60.0, false) else {
             self.status = "Bridge: point at an open edge".into();
             return;
         };
@@ -781,7 +784,7 @@ impl App {
         if !alt && resp.drag_started_by(egui::PointerButton::Primary) && self.tools.draw.chain.is_none() {
             let press = ui.input(|i| i.pointer.press_origin());
             if let Some(p0) = press
-                && let Some(e) = self.open_edge_at(v, p0, 8.0)
+                && let Some(e) = self.open_edge_at(v, p0, 8.0, false)
             {
                 let (sa, sb) = (project(&v.view_proj, v.rect, e.0.f()), project(&v.view_proj, v.rect, e.1.f()));
                 let k = match (sa, sb) {
@@ -873,7 +876,7 @@ impl App {
             }
         } else if let Some(h) = hover {
             let p = self.cursor_vertex(&c);
-            if let Some((a, b)) = self.open_edge_at(v, h, 60.0).filter(|(a, b)| *a != p && *b != p) {
+            if let Some((a, b)) = self.open_edge_at(v, h, 60.0, true).filter(|(a, b)| *a != p && *b != p) {
                 let pts: Vec<Pos2> = [a, b, p].iter().filter_map(|x| target(dv(x))).collect();
                 if pts.len() == 3 {
                     painter.add(egui::Shape::convex_polygon(pts.clone(), preview.gamma_multiply(0.22), Stroke::NONE));

@@ -62,7 +62,7 @@ struct Uniforms {
 }
 
 /// Right-handed view matrix (camera looks down its -Z).
-fn look_at_rh(eye: DVec3, target: DVec3, up: DVec3) -> DMat4 {
+pub(crate) fn look_at_rh(eye: DVec3, target: DVec3, up: DVec3) -> DMat4 {
     let f = (target - eye).normalize();
     let s = f.cross(up).normalize();
     let u = s.cross(f);
@@ -75,7 +75,7 @@ fn look_at_rh(eye: DVec3, target: DVec3, up: DVec3) -> DMat4 {
 }
 
 /// Right-handed perspective with depth 0..1 (wgpu).
-fn perspective_rh(fov_y: f64, aspect: f64, near: f64, far: f64) -> DMat4 {
+pub(crate) fn perspective_rh(fov_y: f64, aspect: f64, near: f64, far: f64) -> DMat4 {
     let h = 1.0 / (fov_y * 0.5).tan();
     let r = far / (near - far);
     DMat4::from_cols(
