@@ -74,8 +74,8 @@ pub fn transform_vertex(v: &Vertex, xf: &Affine, places: u32) -> Vertex {
 }
 
 /// Every vertex of a type 2-5 line, with the lines and positions that use it.
-pub fn vertex_users(doc: &Document) -> HashMap<Vertex, Vec<(usize, usize)>> {
-    let mut map: HashMap<Vertex, Vec<(usize, usize)>> = HashMap::new();
+pub fn vertex_users(doc: &Document) -> rustc_hash::FxHashMap<Vertex, Vec<(usize, usize)>> {
+    let mut map: rustc_hash::FxHashMap<Vertex, Vec<(usize, usize)>> = Default::default();
     for (i, l) in doc.lines.iter().enumerate() {
         for (k, v) in l.kind.vertices().iter().enumerate() {
             map.entry(*v).or_default().push((i, k));
@@ -98,6 +98,7 @@ fn replace_vertices(kind: &Kind, f: &impl Fn(&Vertex) -> Option<Vertex>) -> Opti
         Kind::Tri(v) => Kind::Tri(v.each_ref().map(&mut map)),
         Kind::Quad(v) => Kind::Quad(v.each_ref().map(&mut map)),
         Kind::Cond(v) => Kind::Cond(v.each_ref().map(&mut map)),
+        Kind::Helper(v) => Kind::Helper(v.each_ref().map(&mut map)),
         _ => return None,
     };
     changed.then_some(k)

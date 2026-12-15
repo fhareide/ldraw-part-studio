@@ -914,8 +914,9 @@ fn add_line_chains_and_uses_edge_colour() {
 #[test]
 fn add_vertex_writes_an_lpe_helper_that_can_be_picked_and_removed() {
     let mut h = Harness::new("");
+    // With nothing selected, the first one goes on the 3D cursor.
+    h.app.cursor3d = [20.0, 20.0, 0.0];
     add(&mut h, Action::AddVertex);
-    h.click(h.at([20.0, 20.0, 0.0]));
     let helpers = |h: &Harness| h.app.text.lines().filter(|l| l.starts_with("0 !LPE VERTEX")).count();
     assert!(h.app.text.contains("\n0 !LPE VERTEX 20 20 0"), "{}", h.app.status);
     h.key(Key::Escape);
@@ -1014,4 +1015,237 @@ fn symmetry_split_cuts_at_the_middle_and_stays_in_the_part() {
     // One undo step puts the part back.
     h.app.undo();
     assert_eq!(h.body().len(), 3);
+}
+
+#[test]
+fn shift_right_click_places_the_cursor_snapped_to_a_vertex() {
+    let mut h = Harness::new(SQUARE);
+    h.hover(h.at([40.0, 40.0, 0.0]));
+    h.mods = Modifiers::SHIFT;
+    h.right_click();
+    h.mods = Modifiers::NONE;
+    assert_eq!(h.app.cursor3d, [40.0, 40.0, 0.0], "{}", h.app.status);
+    assert_eq!(h.app.panes.prims.shape.centre, [40.0, 40.0, 0.0], "primitives follow the cursor");
+    assert!(h.app.tools.snap_menu.is_none());
+}
+
+#[test]
+fn shift_s_opens_the_snap_menu() {
+    let mut h = Harness::new(SQUARE);
+    h.hover(h.at([20.0, 20.0, 0.0]));
+    h.key_with(Key::S, Modifiers::SHIFT);
+    assert!(h.app.tools.snap_menu.is_some());
+    assert_ne!(h.app.tools.gizmo, Some(super::xform::Xform::Scale), "Shift+S is no longer the scale gizmo");
+}
+
+#[test]
+fn origin_to_cursor_moves_everything_and_undoes_in_one_step() {
+    let mut h = Harness::new(&format!("{SQUARE}1 16 40 40 0 1 0 0 0 1 0 0 0 1 stud.dat\n0 !LPE VERTEX 40 0 0\n"));
+    h.app.cursor3d = [40.0, 40.0, 0.0];
+    add(&mut h, Action::OriginToCursor);
+    let body = h.body();
+    assert_eq!(body[0], "4 16 -40 -40 0 0 -40 0 0 0 0 -40 0 0", "{body:?}");
+    assert_eq!(body[1], "1 16 0 0 0 1 0 0 0 1 0 0 0 1 stud.dat", "{body:?}");
+    assert!(h.app.text.contains("0 !LPE VERTEX 0 -40 0"), "helpers move too");
+    assert_eq!(h.app.cursor3d, [0.0; 3], "the cursor stays on the point, now the origin");
+    h.app.undo();
+    assert_eq!(h.body()[0], "4 16 0 0 0 40 0 0 40 40 0 0 40 0");
+}
+
+#[test]
+fn cursor_to_selected_then_selection_to_cursor() {
+    let mut h = Harness::new(&format!("{SQUARE}2 24 100 0 0 120 0 0\n"));
+    h.key(Key::Num1);
+    h.app.sel.verts = vec![v(40.0, 0.0, 0.0), v(40.0, 40.0, 0.0)];
+    add(&mut h, Action::CursorToSelected);
+    assert_eq!(h.app.cursor3d, [40.0, 20.0, 0.0]);
+    // The line keeps its shape; its middle lands on the cursor.
+    h.app.sel.verts = vec![v(100.0, 0.0, 0.0), v(120.0, 0.0, 0.0)];
+    add(&mut h, Action::SelectionToCursor);
+    assert!(h.body().iter().any(|l| l == "2 24 30 20 0 50 20 0"), "{:?}", h.body());
+    add(&mut h, Action::CursorToOrigin);
+    assert_eq!(h.app.cursor3d, [0.0; 3]);
+}
+
+#[test]
+fn scale_about_the_cursor_when_it_is_the_pivot() {
+    let mut h = Harness::new("2 24 10 0 0 20 0 0\n");
+    h.app.settings.pivot_cursor = true;
+    h.app.sel.lines = [h.app.doc.lines.len() - 1].into_iter().collect();
+    h.app.apply_transform("Scale", |c| ldps_core::mesh::Affine::scale([2.0; 3], c));
+    assert_eq!(h.body(), vec!["2 24 20 0 0 40 0 0".to_string()], "about 0,0,0, not the middle");
+}
+
+#[test]
+fn add_vertex_with_nothing_selected_goes_on_the_cursor() {
+    let mut h = Harness::new(SQUARE);
+    h.app.cursor3d = [10.0, 20.0, 30.0];
+    add(&mut h, Action::AddVertex);
+    assert!(h.app.text.contains("0 !LPE VERTEX 10 20 30"), "{}", h.app.text);
+    assert!(h.app.tools.draw.add.is_some(), "the tool stays on for more");
+}
+
+#[test]
+fn face_mode_box_selects_every_face_it_touches() {
+    // Two big triangles; a small box inside the first one, touching no corner,
+    // and one more face far away.
+    let mut h = Harness::new("3 16 0 0 0 80 0 0 0 80 0\n3 16 80 0 0 80 80 0 0 80 0\n3 16 200 0 0 220 0 0 200 20 0\n");
+    h.key(Key::Num3);
+    let c = h.at([20.0, 20.0, 0.0]);
+    h.drag(c - egui::vec2(6.0, 6.0), c + egui::vec2(6.0, 6.0));
+    let base = h.app.doc.lines.len() - 3;
+    assert_eq!(h.app.sel.lines.iter().copied().collect::<Vec<_>>(), vec![base], "{}", h.app.status);
+    // Across the shared side: both (a drag on a selected face would move it).
+    h.app.sel = Default::default();
+    let m = h.at([40.0, 40.0, 0.0]);
+    h.drag(m - egui::vec2(6.0, 6.0), m + egui::vec2(6.0, 6.0));
+    assert_eq!(h.app.sel.lines.iter().copied().collect::<Vec<_>>(), vec![base, base + 1], "{}", h.app.status);
+}
+
+#[test]
+fn face_mode_box_touches_faces_in_xray_too() {
+    let mut h = Harness::new("3 16 0 0 0 80 0 0 0 80 0\n3 16 80 0 0 80 80 0 0 80 0\n");
+    h.key(Key::Num3);
+    h.app.settings.xray = true;
+    let c = h.at([20.0, 20.0, 0.0]);
+    h.drag(c - egui::vec2(6.0, 6.0), c + egui::vec2(6.0, 6.0));
+    assert_eq!(h.app.sel.lines.len(), 1, "{}", h.app.status);
+}
+
+#[test]
+fn polygon_and_rect_overlap() {
+    use super::tools::polygon_touches_rect;
+    use egui::{Rect, pos2};
+    let tri = [pos2(0.0, 0.0), pos2(100.0, 0.0), pos2(0.0, 100.0)];
+    assert!(polygon_touches_rect(&tri, Rect::from_min_max(pos2(10.0, 10.0), pos2(20.0, 20.0))), "box inside");
+    assert!(polygon_touches_rect(&tri, Rect::from_min_max(pos2(-10.0, -10.0), pos2(200.0, 200.0))), "face inside");
+    assert!(polygon_touches_rect(&tri, Rect::from_min_max(pos2(40.0, -10.0), pos2(45.0, 200.0))), "edges cross");
+    assert!(!polygon_touches_rect(&tri, Rect::from_min_max(pos2(60.0, 60.0), pos2(90.0, 90.0))), "beyond the slope");
+}
+
+/// Where the time goes on a big file. Run with
+/// `LDPS_PERF=path\to\file.dat cargo test --release perf_profile -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn perf_profile() {
+    use std::time::Instant;
+    let Ok(path) = std::env::var("LDPS_PERF") else { return };
+    let text = std::fs::read_to_string(&path).unwrap();
+    let t = Instant::now();
+    let mut h = Harness::looking("", DVec3::new(0.0, -10.0, -120.0), DVec3::ZERO);
+    h.app.set_text(text.replace("\r\n", "\n"), true);
+    println!("load (set_text): {:?}", t.elapsed());
+    let ms = |t: Instant, n: u32| t.elapsed().as_secs_f64() * 1000.0 / n as f64;
+    // The whole window, headless (no 3D rendering).
+    let ctx = egui::Context::default();
+    let whole = |app: &mut App, n: u32, moving: bool| {
+        let t = Instant::now();
+        for k in 0..n {
+            let p = pos2(300.0 + k as f32 * 3.0, 300.0);
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1600.0, 1000.0))),
+                time: Some(k as f64 * 0.016),
+                events: if moving { vec![Event::PointerMoved(p)] } else { vec![] },
+                ..Default::default()
+            };
+            ctx.run_ui(raw, |ui| app.frame_ui(ui)).drop_without_applying_deltas();
+        }
+        ms(t, n)
+    };
+    println!("whole window, idle: {:.2} ms/frame", whole(&mut h.app, 30, false));
+    println!("whole window, pointer moving: {:.2} ms/frame", whole(&mut h.app, 30, true));
+    for (name, key) in [("vertex", Key::Num1), ("edge", Key::Num2), ("face", Key::Num3), ("lines", Key::Num4), ("all", Key::Num6)] {
+        h.key(key);
+        let t = Instant::now();
+        for k in 0..30 {
+            h.hover(pos2(200.0 + k as f32 * 7.0, 250.0 + k as f32 * 3.0));
+        }
+        println!("3D view hover, {name} mode: {:.2} ms/frame", ms(t, 30));
+    }
+    h.key(Key::Num6);
+    let first = (0..h.app.doc.lines.len()).find(|&i| h.app.doc.lines[i].raw.starts_with("3 ")).unwrap();
+    h.app.sel.lines = [first].into_iter().collect();
+    crate::app::REBUILD_TIMES.with(|m| m.borrow_mut().clear());
+    let t = Instant::now();
+    h.app.apply_transform("Move", |_| ldps_core::mesh::Affine::translation([0.5, 0.0, 0.0]));
+    println!("one edit (commit + rebuild): {:.2} ms", ms(t, 1));
+    crate::app::REBUILD_TIMES.with(|m| println!("  rebuild: {:?}", m.borrow()));
+    for (name, f) in [
+        ("vertices()", (|a: &mut App| a.vertices().len()) as fn(&mut App) -> usize),
+        ("mesh_edges()", |a: &mut App| a.mesh_edges().len()),
+        ("sub_vertices()", |a: &mut App| a.sub_vertices().len()),
+        ("helper_vertices()", |a: &mut App| a.helper_vertices().len()),
+    ] {
+        let t = Instant::now();
+        let n = f(&mut h.app);
+        println!("  {name}: {:.2} ms ({n})", ms(t, 1));
+    }
+    let t = Instant::now();
+    h.frame(vec![]);
+    println!("first 3D frame after the edit: {:.2} ms", ms(t, 1));
+    let t = Instant::now();
+    super::panes::PANE_TIMES.with(|m| m.borrow_mut().clear());
+    whole(&mut h.app, 1, false);
+    println!("first whole frame after the edit: {:.2} ms", ms(t, 1));
+    super::panes::PANE_TIMES.with(|m| println!("  by pane: {:?}", m.borrow()));
+    {
+        let font = egui::FontId::monospace(13.0);
+        let t = Instant::now();
+        let job = crate::editor::highlight(&h.app.text, font, &crate::editor::Palette::new(true), &h.app.panes.marks);
+        println!("  highlight(): {:.2} ms ({} sections)", ms(t, 1), job.sections.len());
+        let t = Instant::now();
+        let _ = ctx.fonts_mut(|f| f.layout_job(job.clone()));
+        println!("  layout_job, first: {:.2} ms", ms(t, 1));
+        let t = Instant::now();
+        let _ = ctx.fonts_mut(|f| f.layout_job(job));
+        println!("  layout_job, same again: {:.2} ms", ms(t, 1));
+    }
+    whole(&mut h.app, 3, false);
+    let t = Instant::now();
+    let second = (first + 1..h.app.doc.lines.len()).find(|&i| h.app.doc.lines[i].raw.starts_with("3 ")).unwrap();
+    h.app.sel.lines = [second].into_iter().collect();
+    whole(&mut h.app, 1, false);
+    println!("whole frame after a selection change: {:.2} ms", ms(t, 1));
+    let t = Instant::now();
+    whole(&mut h.app, 10, false);
+    println!("whole window, idle again: {:.2} ms/frame", ms(t, 10));
+    // A G move, each step drawn with the whole window as well.
+    h.hover(pos2(400.0, 300.0));
+    h.key(Key::G);
+    let t = Instant::now();
+    for k in 0..10 {
+        h.hover(pos2(380.0 + k as f32 * 4.0, 300.0));
+        whole(&mut h.app, 1, false);
+    }
+    println!("G move with the whole window, per step: {:.2} ms", ms(t, 10));
+    h.key(Key::Escape);
+    h.hover(pos2(400.0, 300.0));
+    h.key(Key::G);
+    let t = Instant::now();
+    for k in 0..20 {
+        h.hover(pos2(400.0 + k as f32 * 4.0, 300.0));
+    }
+    println!("G move, per pointer step: {:.2} ms", ms(t, 20));
+    h.key(Key::Escape);
+    let t = Instant::now();
+    h.app.undo();
+    println!("undo: {:.2} ms", ms(t, 1));
+}
+
+#[test]
+fn subfile_mode_picks_references_and_face_mode_does_not() {
+    let mut h = Harness::new(&format!("{SQUARE}1 16 20 20 -10 1 0 0 0 1 0 0 0 1 box.dat\n"));
+    let r = h.app.doc.lines.len() - 1;
+    h.key(Key::Num7);
+    assert_eq!(h.app.tools.types, tools::T_REFS);
+    assert_eq!(tools::type_mask(&h.app.doc.lines[r].kind), tools::T_REFS);
+    assert_eq!(tools::type_mask(&h.app.doc.lines[r - 1].kind), tools::T_FACES);
+    // A box round the whole square takes the reference only.
+    let (a, b) = (h.at([0.0, 0.0, 0.0]), h.at([40.0, 40.0, 0.0]));
+    h.drag(a - egui::vec2(10.0, 10.0), b + egui::vec2(10.0, 10.0));
+    assert_eq!(h.app.sel.lines.iter().copied().collect::<Vec<_>>(), vec![r], "{}", h.app.status);
+    h.app.sel = Default::default();
+    h.key(Key::Num3);
+    h.drag(a - egui::vec2(10.0, 10.0), b + egui::vec2(10.0, 10.0));
+    assert_eq!(h.app.sel.lines.iter().copied().collect::<Vec<_>>(), vec![r - 1], "{}", h.app.status);
 }

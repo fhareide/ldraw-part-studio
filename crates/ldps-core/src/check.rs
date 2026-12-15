@@ -8,7 +8,6 @@ use crate::library::Library;
 use crate::model::{Colour, Document, Kind, Line, TextEdit, Vertex, format_kind, normalize_name};
 use crate::round::{Precision, round_line};
 use serde::Serialize;
-use std::collections::HashMap;
 use std::path::Path;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
@@ -109,36 +108,42 @@ fn identical_pairs(v: &[Vertex]) -> Vec<(usize, usize)> {
 
 /// Key for spotting duplicate geometry: values quantised to 1e-6.
 fn qv(v: &Vertex) -> [i64; 3] {
-    v.f().map(|c| (c * 1e6).round() as i64)
+    // Exact for up to six decimals (nearly every line), without going through f64.
+    [v.x, v.y, v.z].map(|c| c.to_fixed(6).unwrap_or_else(|| (c.to_f64() * 1e6).round() as i64))
 }
 
-/// What makes two lines duplicates: type, colour, sorted vertices and file.
-type DuplicateKey = (u8, Option<Colour>, Vec<[i64; 3]>, String);
+/// What makes two lines duplicates: type, colour, sorted vertices (for a
+/// subfile: its position and matrix rows; never more than four) and file.
+type DuplicateKey = (u8, Option<Colour>, [[i64; 3]; 4], String);
 
 fn duplicate_key(l: &Line) -> Option<DuplicateKey> {
     let ty = l.kind.line_type()?;
-    let (verts, file) = match &l.kind {
+    let mut v = [[0i64; 3]; 4];
+    let file = match &l.kind {
         Kind::Ref(r) => {
-            let mut v = vec![qv(&r.pos)];
-            v.extend(r.mat.chunks(3).map(|c| qv(&Vertex::new(c[0], c[1], c[2]))));
-            (v, normalize_name(&r.file))
+            v[0] = qv(&r.pos);
+            for (k, c) in r.mat.chunks(3).enumerate() {
+                v[k + 1] = qv(&Vertex::new(c[0], c[1], c[2]));
+            }
+            normalize_name(&r.file)
         }
         Kind::Line(_) | Kind::Tri(_) | Kind::Quad(_) => {
-            let mut v: Vec<_> = l.kind.vertices().iter().map(qv).collect();
-            v.sort();
-            (v, String::new())
+            let vs = l.kind.vertices();
+            for (k, x) in vs.iter().enumerate() {
+                v[k] = qv(x);
+            }
+            v[..vs.len()].sort();
+            String::new()
         }
         Kind::Cond(c) => {
-            let mut ends = vec![qv(&c[0]), qv(&c[1])];
-            let mut ctrl = vec![qv(&c[2]), qv(&c[3])];
-            ends.sort();
-            ctrl.sort();
-            ends.extend(ctrl);
-            (ends, String::new())
+            v = [qv(&c[0]), qv(&c[1]), qv(&c[2]), qv(&c[3])];
+            v[..2].sort();
+            v[2..].sort();
+            String::new()
         }
         _ => return None,
     };
-    Some((ty, l.colour, verts, file))
+    Some((ty, l.colour, v, file))
 }
 
 pub fn check(doc: &Document, ctx: &Context, cfg: &CheckConfig) -> Vec<Issue> {
@@ -171,7 +176,7 @@ pub fn check(doc: &Document, ctx: &Context, cfg: &CheckConfig) -> Vec<Issue> {
     }
     let own_name = header.name.as_ref().map(|(_, n)| normalize_name(n));
 
-    let mut seen: HashMap<_, usize> = HashMap::new();
+    let mut seen: rustc_hash::FxHashMap<DuplicateKey, usize> = Default::default();
     let mut certify: Option<usize> = None;
     let mut first_geometry: Option<usize> = None;
     let mut has_geometry = false;
@@ -451,6 +456,41 @@ pub fn helper_removal(doc: &Document) -> Vec<TextEdit> {
 
 #[cfg(test)]
 mod tests {
+
+    /// `LDPS_PERF=file.dat cargo test --release -p ldps-core check_perf -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn check_perf() {
+        use std::time::Instant;
+        let Ok(path) = std::env::var("LDPS_PERF") else { return };
+        let doc = Document::parse(&std::fs::read_to_string(path).unwrap());
+        let ctx = Context { file_name: None, base_dir: None, library: None };
+        let cfg = CheckConfig::default();
+        let ms = |t: Instant| t.elapsed().as_secs_f64() * 1000.0;
+        let t = Instant::now();
+        let n = check(&doc, &ctx, &cfg).len();
+        println!("check: {:.2} ms ({n} issues)", ms(t));
+        let t = Instant::now();
+        let k = doc.lines.iter().filter_map(duplicate_key).count();
+        println!("  duplicate_key: {:.2} ms ({k})", ms(t));
+        let t = Instant::now();
+        let k = doc.lines.iter().filter_map(|l| crate::round::round_line(l, cfg.precision)).count();
+        println!("  round_line: {:.2} ms ({k})", ms(t));
+        let t = Instant::now();
+        let mut out = vec![];
+        for (i, l) in doc.lines.iter().enumerate() {
+            match &l.kind {
+                Kind::Tri(v) => check_tri(i, v, &cfg, &mut out),
+                Kind::Quad(v) => check_quad(i, l, v, &cfg, &mut out),
+                _ => {}
+            }
+        }
+        println!("  tri/quad: {:.2} ms", ms(t));
+        let t = Instant::now();
+        let _ = Header::read(&doc);
+        let _ = doc.embedded_files();
+        println!("  header + embedded: {:.2} ms", ms(t));
+    }
     use super::*;
 
     fn run(text: &str) -> Vec<Issue> {

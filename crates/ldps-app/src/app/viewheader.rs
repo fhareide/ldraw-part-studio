@@ -4,7 +4,7 @@
 //! statistics drawn over the view.
 
 use super::App;
-use super::tools::{ALL_TYPES, EditMode, T_CONDS, T_FACES, T_LINES};
+use super::tools::{ALL_TYPES, EditMode, T_CONDS, T_FACES, T_LINES, T_REFS};
 use crate::actions::Action;
 use crate::viewport::{StdView, ViewResult, project};
 use eframe::egui;
@@ -126,7 +126,20 @@ fn paint_edge(p: &Painter, r: Rect, fg: Color32, faint: Color32) {
     }
 }
 
+/// A brick with a stud: subfile references.
+fn paint_ref(p: &Painter, r: Rect, fg: Color32) {
+    let c = r.center();
+    let body = Rect::from_center_size(c + vec2(0.0, 2.0), vec2(r.width() * 0.62, r.height() * 0.36));
+    p.rect_filled(body, 1.0, fg.gamma_multiply(0.9));
+    let stud = Rect::from_center_size(egui::pos2(c.x, body.top() - 2.0), vec2(r.width() * 0.26, 4.0));
+    p.rect_filled(stud, 1.0, fg.gamma_multiply(0.9));
+}
+
 fn paint_type(p: &Painter, r: Rect, fg: Color32, faint: Color32, t: u8, verts: bool) {
+    if t == T_REFS {
+        paint_ref(p, r, fg);
+        return;
+    }
     let [a, b, c] = tri(r);
     let thin = Stroke::new(1.0, faint);
     let bold = Stroke::new(2.0, fg);
@@ -195,7 +208,8 @@ impl App {
                     }
                 }
             };
-            type_button(ui, self, T_FACES, Action::SelectFaces, "faces and subfiles", "");
+            type_button(ui, self, T_FACES, Action::SelectFaces, "faces (triangles and quads)", "");
+            type_button(ui, self, T_REFS, Action::SelectSubfiles, "subfiles (LDraw type 1)", "1");
             ui.add_space(3.0);
             ui.separator();
             // The LDraw line types: 2 (edge lines) and 5 (conditional lines).
@@ -309,6 +323,16 @@ impl App {
                 })
                 .response
                 .on_hover_text(tip);
+            let pivot = if self.settings.pivot_cursor { "3D cursor" } else { "Middle" };
+            egui::ComboBox::from_id_salt("pivot")
+                .width(70.0)
+                .selected_text(RichText::new(pivot).small())
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.settings.pivot_cursor, false, "Middle");
+                    ui.selectable_value(&mut self.settings.pivot_cursor, true, "3D cursor");
+                })
+                .response
+                .on_hover_text("Pivot: what R, S, the gizmo and the Selection panel turn, scale and mirror about\nMiddle: the selection's middle. 3D cursor: the cursor (Shift+right-click, Shift+S)");
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
@@ -474,7 +498,7 @@ impl App {
         self.select_tools_menu(ui);
         ui.separator();
         ui.label(RichText::new("A CLICK PICKS").small().weak());
-        for a in [ModeVertices, ModeEdges, SelectFaces, SelectLines, SelectConds, ModePrimitives] {
+        for a in [ModeVertices, ModeEdges, SelectFaces, SelectSubfiles, SelectLines, SelectConds, ModePrimitives] {
             self.menu_item(ui, a);
         }
         ui.separator();
@@ -485,6 +509,7 @@ impl App {
         use Action::*;
         self.menu_item(ui, Move);
         ui.menu_button("Add", |ui| self.add_menu_items(ui));
+        ui.menu_button("Snap (3D cursor)", |ui| self.snap_menu_items(ui));
         ui.separator();
         for a in [Extrude, ExtrudeIndividual, Bevel, BevelVertices] {
             self.menu_item(ui, a);
@@ -698,7 +723,7 @@ impl App {
     fn tool_tab(&mut self, ui: &mut egui::Ui) {
         use Action::*;
         egui::CollapsingHeader::new("Select").default_open(true).show(ui, |ui| {
-            for a in [ModeVertices, ModeEdges, SelectFaces, SelectLines, SelectConds, ModePrimitives] {
+            for a in [ModeVertices, ModeEdges, SelectFaces, SelectSubfiles, SelectLines, SelectConds, ModePrimitives] {
                 let mut on = self.checked(a).unwrap_or(false);
                 if ui.radio_value(&mut on, true, a.label()).clicked() {
                     self.queue(a);
@@ -889,7 +914,7 @@ impl App {
             EditMode::Primitives if self.tools.types == ALL_TYPES => "Everything".to_string(),
             EditMode::Primitives => {
                 let mut v = vec![];
-                for (t, n) in [(T_LINES, "Edge lines"), (T_CONDS, "Conditional lines"), (T_FACES, "Faces")] {
+                for (t, n) in [(T_LINES, "Edge lines"), (T_CONDS, "Conditional lines"), (T_FACES, "Faces"), (T_REFS, "Subfiles")] {
                     if self.tools.types & t != 0 {
                         v.push(n);
                     }

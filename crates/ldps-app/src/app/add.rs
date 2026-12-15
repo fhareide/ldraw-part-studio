@@ -139,6 +139,11 @@ impl App {
         d.on = true;
         d.add = Some(kind);
         d.add_points = self.sel.verts.iter().take(kind.needs()).copied().collect();
+        // A vertex with none selected: one on the 3D cursor to start with.
+        if kind == AddKind::Vertex && d.add_points.is_empty() {
+            let c = self.cursor_vertex3d();
+            self.tools.draw.add_points.push(c);
+        }
         self.status = format!("Add {}: click the points · Esc or right-click: stop", kind.label().to_lowercase());
         self.add_progress();
     }

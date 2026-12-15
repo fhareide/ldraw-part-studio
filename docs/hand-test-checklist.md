@@ -140,3 +140,17 @@ the line says (a screenshot helps), and I fix it.
 58. Draw away from edges: three clicks make a triangle, a fourth beside it a
     quad; no type 2 or 5 lines appear. The five Add icons after the pen light
     up while their tool runs; clicking the lit one stops it.
+59. Shift+right-click on a corner: the red and white cursor ring sits on it and
+    no context menu opens. Shift+S > Origin to cursor: the part moves so that
+    corner is at 0,0,0 and the view does not jump; Ctrl+Z puts it back.
+    Pivot "3D cursor" on the top bar: R and S turn and scale about the ring.
+60. Orbit to a steep angle over a curved part with edge lines: the lines stay
+    whole (no dashes or gaps where they meet their faces), and lines behind
+    the part stay hidden. Face mode, drag a small box inside one face of a
+    fan: that face (and any other face the box touches) is selected. The
+    Selection panel shows only line numbers; clicking one jumps to it.
+61. Open a big file (thousands of lines): clicking in 3D, G moves and typing
+    stay smooth after the first second. A plain brick seen from above has
+    clean outlines: no dark specks below its bottom edges. Key 7 (or the
+    brick icon next to Face) picks only subfile references; Face mode no
+    longer picks them.

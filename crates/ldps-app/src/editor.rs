@@ -111,8 +111,17 @@ fn vertex_count(ty: Option<&str>) -> usize {
 }
 
 /// Colour the text.
+#[cfg(test)]
 pub fn highlight(text: &str, font: FontId, p: &Palette, marks: &Marks) -> LayoutJob {
     let mut job = LayoutJob::default();
+    for (i, line) in text.split_inclusive('\n').enumerate() {
+        highlight_line(&mut job, i, line, &font, p, marks);
+    }
+    job
+}
+
+/// Colour one line (`i`, counted from 0), with or without its newline.
+fn highlight_line(job: &mut LayoutJob, i: usize, line: &str, font: &FontId, p: &Palette, marks: &Marks) {
     let fmt = |color: Color32, mark: Option<Severity>| {
         let mut f = TextFormat::simple(font.clone(), color);
         match mark {
@@ -122,7 +131,7 @@ pub fn highlight(text: &str, font: FontId, p: &Palette, marks: &Marks) -> Layout
         }
         f
     };
-    for (i, line) in text.split_inclusive('\n').enumerate() {
+    {
         let mark = marks.issues.get(&i).copied();
         let vmask = marks.verts.get(&i).copied().unwrap_or(0);
         let swatch = marks.swatches.get(i).copied().flatten();
@@ -210,7 +219,57 @@ pub fn highlight(text: &str, font: FontId, p: &Palette, marks: &Marks) -> Layout
             job.append(nl, 0.0, fmt(p.text, None));
         }
     }
-    job
+}
+
+/// Laid-out lines, kept between frames, so a change to the text, the marks
+/// or the selection lays out only the lines that changed (a file of ten
+/// thousand lines takes half a second to lay out from scratch).
+#[derive(Default)]
+pub struct LineGalleys {
+    map: HashMap<u64, (std::sync::Arc<egui::Galley>, u64)>,
+    generation: u64,
+}
+
+/// The whole text as one galley for the text box, built from cached lines.
+/// `style` stands for everything else that changes how lines look (theme,
+/// font size, group colours).
+pub fn layout_lines(ui: &egui::Ui, cache: &mut LineGalleys, text: &str, font: &FontId, p: &Palette, marks: &Marks, style: u64) -> std::sync::Arc<egui::Galley> {
+    use std::hash::{Hash, Hasher};
+    cache.generation += 1;
+    let generation = cache.generation;
+    let mut rows = vec![];
+    for (i, body) in text.split('\n').enumerate() {
+        let mut h = rustc_hash::FxHasher::default();
+        (body, style, marks.issues.get(&i), marks.verts.get(&i), marks.swatches.get(i).copied().flatten()).hash(&mut h);
+        if marks.verts.contains_key(&i) {
+            marks.vert_bg.hash(&mut h);
+        }
+        let key = h.finish();
+        let g = match cache.map.get_mut(&key) {
+            Some((g, used)) => {
+                *used = generation;
+                g.clone()
+            }
+            None => {
+                let mut job = LayoutJob::default();
+                highlight_line(&mut job, i, body, font, p, marks);
+                if job.sections.is_empty() {
+                    job.append("", 0.0, TextFormat::simple(font.clone(), p.text));
+                }
+                let g = ui.fonts_mut(|f| f.layout_job(job));
+                cache.map.insert(key, (g.clone(), generation));
+                g
+            }
+        };
+        rows.push(g);
+    }
+    // Forget lines no longer in the text, now and then.
+    if cache.map.len() > rows.len() * 2 + 2000 {
+        cache.map.retain(|_, (_, used)| *used == generation);
+    }
+    let mut job = LayoutJob::single_section(text.to_string(), TextFormat::simple(font.clone(), p.text));
+    job.wrap.max_width = f32::INFINITY;
+    std::sync::Arc::new(egui::Galley::concat(std::sync::Arc::new(job), &rows, ui.pixels_per_point()))
 }
 
 /// Line index (0-based) of a char index.

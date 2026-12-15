@@ -62,6 +62,9 @@ pub struct Settings {
     /// The top-row digits change the view like the numpad (for keyboards
     /// without one); the select modes then need other keys.
     pub emulate_numpad: bool,
+    /// R, S and the gizmo turn and scale about the 3D cursor instead of the
+    /// selection's middle.
+    pub pivot_cursor: bool,
     pub invert_zoom: bool,
     pub zoom_to_mouse: bool,
     pub move_adjacent: bool,
@@ -143,6 +146,7 @@ impl Default for Settings {
             editor_group_colours: true,
             mouse: MouseScheme::MiddleOrbit,
             emulate_numpad: false,
+            pivot_cursor: false,
             invert_zoom: false,
             zoom_to_mouse: true,
             move_adjacent: true,

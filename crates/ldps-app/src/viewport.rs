@@ -180,6 +180,8 @@ struct Targets {
     msaa: wgpu::TextureView,
     depth: wgpu::TextureView,
     resolve: wgpu::TextureView,
+    /// The depth texture, for `fs_line_front`.
+    depth_bind: wgpu::BindGroup,
 }
 
 struct Buf {
@@ -225,6 +227,10 @@ struct Gpu {
     tri_opaque: wgpu::RenderPipeline,
     tri_trans: wgpu::RenderPipeline,
     lines: wgpu::RenderPipeline,
+    /// Edge, conditional and wire lines, tested against the faces' depth at
+    /// their middle pixel (in a pass of their own).
+    lines_front: wgpu::RenderPipeline,
+    depth_layout: wgpu::BindGroupLayout,
     overlay_tri: wgpu::RenderPipeline,
     overlay_line: wgpu::RenderPipeline,
     uniforms: wgpu::Buffer,
@@ -466,9 +472,28 @@ impl Gpu {
             bind_group_layouts: &[Some(&bgl)],
             ..Default::default()
         });
+        let depth_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("ldps scene depth"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Depth,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: true,
+                },
+                count: None,
+            }],
+        });
+        let front_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("ldps line layout"),
+            bind_group_layouts: &[Some(&bgl), Some(&depth_layout)],
+            ..Default::default()
+        });
         let (tri_layout, line_layout) = vertex_layouts();
 
-        let make = |label: &str,
+        let make_in = |layout: &wgpu::PipelineLayout,
+                    label: &str,
                     vs: &str,
                     fs: &str,
                     vbuf: &wgpu::VertexBufferLayout,
@@ -478,7 +503,7 @@ impl Gpu {
                     bias: wgpu::DepthBiasState| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
-                layout: Some(&layout),
+                layout: Some(layout),
                 vertex: wgpu::VertexState {
                     module: &shader,
                     entry_point: Some(vs),
@@ -508,6 +533,14 @@ impl Gpu {
                 cache: None,
             })
         };
+        let make = |label: &str,
+                    vs: &str,
+                    fs: &str,
+                    vbuf: &wgpu::VertexBufferLayout,
+                    topology: wgpu::PrimitiveTopology,
+                    depth_write: bool,
+                    depth_compare: wgpu::CompareFunction,
+                    bias: wgpu::DepthBiasState| make_in(&layout, label, vs, fs, vbuf, topology, depth_write, depth_compare, bias);
         use wgpu::CompareFunction::{Always, LessEqual};
         use wgpu::PrimitiveTopology::TriangleList;
         // Lines are lifted towards the eye in the shader (`lifted_z`) so they
@@ -520,6 +553,8 @@ impl Gpu {
             tri_opaque: make("faces", "vs_tri", "fs_tri", &tri_layout, TriangleList, true, LessEqual, face_bias),
             tri_trans: make("transparent faces", "vs_tri", "fs_tri", &tri_layout, TriangleList, false, LessEqual, face_bias),
             lines: make("lines", "vs_line", "fs_line", &line_layout, TriangleList, true, LessEqual, none),
+            lines_front: make_in(&front_layout, "lines in front", "vs_line", "fs_line_front", &line_layout, TriangleList, false, Always, none),
+            depth_layout,
             overlay_tri: make("highlight faces", "vs_tri", "fs_overlay", &tri_layout, TriangleList, false, Always, none),
             overlay_line: make("highlight lines", "vs_line", "fs_line", &line_layout, TriangleList, false, Always, none),
             uniforms,
@@ -559,11 +594,18 @@ impl Gpu {
                 .create_view(&Default::default())
         };
         let attach = wgpu::TextureUsages::RENDER_ATTACHMENT;
+        let depth = tex("ldps depth", DEPTH_FORMAT, SAMPLES, attach | wgpu::TextureUsages::TEXTURE_BINDING);
+        let depth_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ldps scene depth"),
+            layout: &self.depth_layout,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&depth) }],
+        });
         let targets = Targets {
             size,
             msaa: tex("ldps msaa", COLOR_FORMAT, SAMPLES, attach),
-            depth: tex("ldps depth", DEPTH_FORMAT, SAMPLES, attach),
+            depth,
             resolve: tex("ldps view", COLOR_FORMAT, 1, attach | wgpu::TextureUsages::TEXTURE_BINDING),
+            depth_bind,
         };
         let mut renderer = rs.renderer.write();
         match self.texture_id {
@@ -1016,42 +1058,65 @@ impl Viewport {
             let c = if dark { self.options.background_dark } else { self.options.background_light };
             // The target is plain Rgba8Unorm, shown as is: bytes map straight across.
             let lin = |b: u8| b as f64 / 255.0;
+            // First the floor and the solid faces, keeping their depth...
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("ldps faces"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &targets.msaa,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color { r: lin(c[0]), g: lin(c[1]), b: lin(c[2]), a: 1.0 }),
+                            store: wgpu::StoreOp::Store,
+                        },
+                        depth_slice: None,
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &targets.depth,
+                        depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
+                        stencil_ops: None,
+                    }),
+                    ..Default::default()
+                });
+                pass.set_bind_group(0, &gpu.bind_group, &[]);
+                if self.options.floor {
+                    gpu.floor.draw_lines(&mut pass, &gpu.lines);
+                }
+                if self.options.faces {
+                    gpu.opaque.draw(&mut pass, &gpu.tri_opaque);
+                }
+            }
+            // ... then the lines, tested against that depth at their middle
+            // pixel (the depth is read-only here, so it can also be read in
+            // the shader), the see-through faces and the highlights.
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("ldps 3d"),
+                label: Some("ldps lines"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &targets.msaa,
                     resolve_target: Some(&targets.resolve),
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color { r: lin(c[0]), g: lin(c[1]), b: lin(c[2]), a: 1.0 }),
-                        store: wgpu::StoreOp::Discard,
-                    },
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Discard },
                     depth_slice: None,
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &targets.depth,
-                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }),
+                    depth_ops: None,
                     stencil_ops: None,
                 }),
                 ..Default::default()
             });
             pass.set_bind_group(0, &gpu.bind_group, &[]);
-            if self.options.floor {
-                gpu.floor.draw_lines(&mut pass, &gpu.lines);
-            }
-            if self.options.faces {
-                gpu.opaque.draw(&mut pass, &gpu.tri_opaque);
-                if self.options.face_wires {
-                    gpu.face_wire.draw_lines(&mut pass, &gpu.lines);
-                }
+            pass.set_bind_group(1, &targets.depth_bind, &[]);
+            if self.options.faces && self.options.face_wires {
+                gpu.face_wire.draw_lines(&mut pass, &gpu.lines_front);
             }
             if !self.options.faces {
-                gpu.wire.draw_lines(&mut pass, &gpu.lines);
+                gpu.wire.draw_lines(&mut pass, &gpu.lines_front);
             }
             if self.options.edges {
-                gpu.edge.draw_lines(&mut pass, &gpu.lines);
+                gpu.edge.draw_lines(&mut pass, &gpu.lines_front);
             }
             if self.options.conds {
-                gpu.cond.draw_lines(&mut pass, &gpu.lines);
+                gpu.cond.draw_lines(&mut pass, &gpu.lines_front);
             }
             if self.options.faces {
                 gpu.trans.draw(&mut pass, &gpu.tri_trans);

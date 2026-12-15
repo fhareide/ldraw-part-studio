@@ -44,8 +44,17 @@ fn vs_tri(v: TriIn) -> TriOut {
 fn fs_tri(i: TriOut) -> @location(0) vec4<f32> {
     let to_eye = normalize(u.eye.xyz - i.world);
     var n = normalize(i.normal);
-    // The stored normal points to the front (CCW) side of certified triangles.
-    let front = dot(n, to_eye) >= 0.0;
+    // The stored normal points to the front (CCW) side of certified
+    // triangles. Smoothed, it bends near an outline and can point away from
+    // the eye on a face seen from the front, so which side is seen is judged
+    // from the face's own plane, turned to the side the stored normal is on.
+    let g = cross(dpdx(i.world), dpdy(i.world));
+    let gl = length(g);
+    var face = n;
+    if (gl > 1e-12) {
+        face = g / gl * select(-1.0, 1.0, dot(g, n) >= 0.0);
+    }
+    let front = dot(face, to_eye) >= 0.0;
     if (!front) {
         n = -n;
     }
@@ -85,7 +94,12 @@ struct LineIn {
 struct LineOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) color: vec4<f32>,
+    // The line's middle (not its widened sides) in pixels, for fs_line_front.
+    @location(1) @interpolate(linear) center: vec2<f32>,
 };
+
+// The faces' depth, for lines drawn in front of the faces they lie on.
+@group(1) @binding(0) var scene_depth: texture_depth_multisampled_2d;
 
 fn hidden_line() -> LineOut {
     var o: LineOut;
@@ -107,7 +121,8 @@ fn lifted_z(world: vec3<f32>, clip: vec4<f32>) -> f32 {
     if (d < 1e-6) {
         return clip.z;
     }
-    let lift = min(per_px * 1.5, d * 0.5);
+    // Enough for faces the line lies on, seen steeply, at the line's middle pixel.
+    let lift = min(per_px * 3.0, d * 0.5);
     let c = u.view_proj * vec4<f32>(world + to_eye / d * lift, 1.0);
     if (c.w <= 1e-6) {
         return clip.z;
@@ -158,6 +173,8 @@ fn vs_line(v: LineIn, @builtin(vertex_index) vi: u32) -> LineOut {
     p = vec4<f32>(p.xy + off / half_vp * p.w, p.z, p.w);
     var o: LineOut;
     o.clip = p;
+    let mid = select(pa, pb, end > 0.5);
+    o.center = vec2<f32>((mid.x * 0.5 + 0.5) * u.view.x, (0.5 - mid.y * 0.5) * u.view.y);
     // Conditional lines may have a colour of their own (keeping any fading).
     let own = v.kind == 1u && u.cond.a > 0.5;
     let own_edge = v.kind == 0u && u.edge.a > 0.5;
@@ -167,5 +184,25 @@ fn vs_line(v: LineIn, @builtin(vertex_index) vi: u32) -> LineOut {
 
 @fragment
 fn fs_line(i: LineOut) -> @location(0) vec4<f32> {
+    return i.color;
+}
+
+// A line is hidden only where the faces at its middle pixel are in front of
+// it, so the faces it lies on never cut into its width, however steeply they
+// are seen; lines behind other faces stay hidden.
+@fragment
+fn fs_line_front(i: LineOut) -> @location(0) vec4<f32> {
+    let size = vec2<i32>(textureDimensions(scene_depth));
+    let px = clamp(vec2<i32>(floor(i.center)), vec2<i32>(0, 0), size - vec2<i32>(1, 1));
+    // The nearest of the pixel's samples: on an outline some samples are
+    // background, and a hidden line just inside it must stay hidden.
+    var d = 1.0;
+    let n = i32(textureNumSamples(scene_depth));
+    for (var k = 0; k < n; k++) {
+        d = min(d, textureLoad(scene_depth, px, k));
+    }
+    if (i.clip.z > d) {
+        discard;
+    }
     return i.color;
 }

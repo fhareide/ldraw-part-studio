@@ -298,6 +298,10 @@ pub struct Document {
 
 impl Document {
     pub fn parse(text: &str) -> Document {
+        Self::parse_lines(text, |_, p| Line::parse(p))
+    }
+
+    fn parse_lines(text: &str, mut parse: impl FnMut(usize, &str) -> Line) -> Document {
         let (text, had_bom) = match text.strip_prefix('\u{feff}') {
             Some(t) => (t, true),
             None => (text, false),
@@ -313,8 +317,25 @@ impl Document {
         let crlf_judged = parts[..judged].iter().filter(|p| p.ends_with('\r')).count();
         let eol = if crlf * 2 > parts.len().max(1) { Eol::CrLf } else { Eol::Lf };
         let mixed_eol = crlf_judged != 0 && crlf_judged != judged;
-        let lines = parts.iter().map(|p| Line::parse(p.strip_suffix('\r').unwrap_or(p))).collect();
+        let lines = parts.iter().enumerate().map(|(i, p)| parse(i, p.strip_suffix('\r').unwrap_or(p))).collect();
         Document { lines, eol, final_newline, had_bom, mixed_eol, not_utf8: false }
+    }
+
+    /// Like [`Document::parse`], but lines whose text has not changed are
+    /// taken from `old` instead of being parsed again (much faster after a
+    /// small edit to a big file).
+    pub fn parse_reusing(text: &str, old: &Document) -> Document {
+        let mut by_text: Option<std::collections::HashMap<&str, &Line>> = None;
+        Self::parse_lines(text, |i, p| {
+            if let Some(l) = old.lines.get(i).filter(|l| l.raw == p) {
+                return l.clone();
+            }
+            let map = by_text.get_or_insert_with(|| old.lines.iter().map(|l| (l.raw.as_str(), l)).collect());
+            match map.get(p) {
+                Some(l) => (*l).clone(),
+                None => Line::parse(p),
+            }
+        })
     }
 
     pub fn from_bytes(bytes: &[u8]) -> Document {
@@ -443,6 +464,16 @@ mod tests {
         let doc = Document::from_bytes(b"0 Author: J\xf8rgen\n");
         assert!(doc.not_utf8);
         assert_eq!(doc.lines[0].kind.meta(), Some(("Author:", "Jørgen")));
+    }
+
+    #[test]
+    fn parse_reusing_matches_a_fresh_parse() {
+        let old = Document::parse("0 a\r\n2 24 0 0 0 1 1 1\r\n3 16 0 0 0 1 0 0 0 1 0\r\n");
+        for t in ["0 a\r\n3 16 0 0 0 1 0 0 0 1 0\r\n", "2 24 0 0 0 1 1 1\n0 b\n0 a", "", "\u{feff}0 a\n"] {
+            let (a, b) = (Document::parse_reusing(t, &old), Document::parse(t));
+            assert_eq!(a.lines, b.lines, "{t:?}");
+            assert_eq!((a.eol, a.final_newline, a.had_bom, a.mixed_eol), (b.eol, b.final_newline, b.had_bom, b.mixed_eol), "{t:?}");
+        }
     }
 
     #[test]

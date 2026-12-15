@@ -1525,6 +1525,7 @@ dependencies = [
  "naga",
  "rfd",
  "ron",
+ "rustc-hash 2.1.4",
  "serde",
  "serde_json",
  "windows-sys 0.61.2",
@@ -1546,6 +1547,7 @@ dependencies = [
 name = "ldps-core"
 version = "0.1.0"
 dependencies = [
+ "rustc-hash 2.1.4",
  "serde",
 ]
 

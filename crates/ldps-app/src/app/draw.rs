@@ -381,6 +381,17 @@ impl App {
         Some(Cursor { p: dv(&self.draw_round(p)), vertex: None, snap, plane, edge: None })
     }
 
+    /// Where a point under the pointer lands, snapped as Draw snaps (for the
+    /// 3D cursor): Draw's axis lock and typed length are left out.
+    pub(super) fn snap_point(&mut self, v: &ViewResult, pos: Pos2, free: bool) -> Option<DVec3> {
+        let lock = self.tools.draw.lock.take();
+        let typed = std::mem::take(&mut self.tools.draw.typed);
+        let c = self.draw_cursor(v, pos, free, None);
+        self.tools.draw.lock = lock;
+        self.tools.draw.typed = typed;
+        c.map(|c| c.p)
+    }
+
     fn cursor_vertex(&self, c: &Cursor) -> Vertex {
         c.vertex.unwrap_or_else(|| self.draw_round(c.p))
     }
@@ -407,8 +418,7 @@ impl App {
     }
 
     /// Split the edge `a`-`b` at `p`: the faces on it, and the edge and
-    /// conditional lines along it, keeping their colours and winding. With
-    /// `line_from`, an edge line from there to `p` comes in the same step.
+    /// conditional lines along it, keeping their colours and winding.
     fn draw_split(&mut self, a: Vertex, b: Vertex, p: Vertex) {
         let mut edits = vec![];
         let on = |x: &Vertex, y: &Vertex| (*x == a && *y == b) || (*x == b && *y == a);
@@ -790,7 +800,7 @@ impl App {
 
         // Shift+A: clicks give the points of the item being added.
         if self.tools.draw.add.is_some() {
-            if key(egui::Key::Escape) || resp.secondary_clicked() {
+            if key(egui::Key::Escape) || (resp.secondary_clicked() && !shift) {
                 let d = &mut self.tools.draw;
                 if d.add_points.is_empty() && d.typed.is_empty() {
                     self.end_add();
@@ -831,7 +841,7 @@ impl App {
                 }
             }
         }
-        if resp.secondary_clicked() {
+        if resp.secondary_clicked() && !shift {
             self.tools.draw.free.clear();
             self.tools.draw.lock = None;
             self.tools.draw.typed.clear();

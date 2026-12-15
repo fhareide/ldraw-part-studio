@@ -23,6 +23,7 @@ rfd = "0.18"
 ron = "0.12"
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
+rustc-hash.workspace = true
 
 [dev-dependencies]
 naga = { version = "30.0.2", features = ["wgsl-in"] }

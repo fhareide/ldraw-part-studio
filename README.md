@@ -36,7 +36,12 @@ cargo run --release -p ldps-app -- path/to/part.dat
 - Problems are listed in their own panel; click one to jump to its line, or use
   its fix button.
 - Controls: left-click picks, left-drag selects with a box (left to right:
-  fully inside; right to left: touching; Shift adds, Ctrl removes). The mouse
+  fully inside; right to left: touching; Shift adds, Ctrl removes). In face
+  mode the box takes every face it touches that can be seen there (any face
+  it touches in X-ray), as in Blender. Edge and conditional lines are hidden
+  only by faces in front of their middle, so the faces they lie on never cut
+  into them at steep angles. The Selection panel lists the selected lines by
+  number; a click goes to the line, and hovering shows it. The mouse
   works like Blender's:
   - middle-drag orbits, Shift+middle pans and Ctrl+middle zooms;
   - holding Alt while orbiting snaps to the nearest axis view;
@@ -90,8 +95,8 @@ cargo run --release -p ldps-app -- path/to/part.dat
   wireframe (Z: the sides of every face plus edge and conditional lines), every
   conditional line (Shift+C), BFC colours (B), smooth shading (curved where
   conditional lines say so), lighting.
-- **3D view header** (as in Blender): what a click picks (vertices 1, edge
-  lines 2, conditional lines 3, faces and subfiles 4, everything 5;
+- **3D view header** (as in Blender): what a click picks (vertices, edges,
+  faces, subfiles (a brick icon), edge lines, conditional lines, everything;
   Shift-click combines types), grid step, X-ray (Alt+Z: faces half
   see-through, picking goes through them, and in face mode every face shows a
   dot in its middle to click, as in Blender),
@@ -114,8 +119,9 @@ cargo run --release -p ldps-app -- path/to/part.dat
   Every copy of the subfile changes as you edit, and shows the selection
   and the selected vertices too.
 - **Select modes:** Vertex, Edge and Face (keys 1–3), as in any 3D program,
-  then the LDraw line types 2 (edge lines) and 5 (conditional lines) (keys 4
-  and 5), and Everything (6). An edge is any side of a triangle or quad, or any
+  Subfiles (type 1 references, key 7, next to Face), then the LDraw line
+  types 2 (edge lines) and 5 (conditional lines) (keys 4 and 5), and
+  Everything (6). Face mode takes only triangles and quads. An edge is any side of a triangle or quad, or any
   line. Picking it selects its two vertices, so Move carries both, and the
   faces and lines that share them follow. Selected edges are drawn bold.
 - **Move, rotate and scale** as in Blender:
@@ -135,6 +141,17 @@ cargo run --release -p ldps-app -- path/to/part.dat
   - **Snapping:** points snap to vertices, then to edges and their middles, then to the grid on the working plane. Ctrl turns snapping off, X/Y/Z lock the direction from the last point, and a typed number sets the length.
   - **Working plane:** by default, the face under the pointer, otherwise the world plane facing the view. It can also be a fixed world plane, the selection's plane, or a picked face. A patch of grid shows it around the pointer.
   - **No lines:** edge and conditional lines come from Add (Shift+A) or the Edger (Geometry tools).
+- **3D cursor**, as in Blender ([decisions](docs/cursor-decisions.md)): a
+  red and white ring, placed with Shift+right-click (snapping to vertices,
+  edge middles, edges and the grid like Draw; Ctrl for none). One per tab,
+  not saved. Shift+S opens the snap menu: Cursor to selected, Cursor to
+  world origin, Selection to cursor (moves it whole, its middle onto the
+  cursor) and **Origin to cursor**, which moves the whole file so the
+  cursor's point becomes 0,0,0 in one undo step. The **Pivot** choice on the
+  top bar makes R, S, the gizmo and the Selection panel turn, scale and
+  mirror about the cursor. New primitives are centred on it, and Add >
+  Vertex with nothing selected puts a helper vertex on it. The Scale gizmo
+  no longer has Shift+S.
 - **Add** (Shift+A, or the five icons after the pen on the 3D view's top
   bar), after LDPE: Vertex, Line, Conditional line, Triangle and Quad
   ([decisions](docs/add-tools-decisions.md)). The running one's icon is lit;
@@ -241,7 +258,7 @@ universal macOS `.app` in a `.dmg` and a Linux tarball.
 Every 3D edit is written back to the text as line edits and is one undo step
 (Ctrl+Z / Ctrl+Y cover typing and 3D edits alike).
 
-- **Modes:** 1 vertices, 2 edges, 3 faces and subfiles, 4 edge lines,
+- **Modes:** 1 vertices, 2 edges, 3 faces, 7 subfiles, 4 edge lines,
   5 conditional lines, 6 everything. Shift+click adds or takes off, a left-drag
   box selects in every mode, Esc clears.
 - **Selecting as in Blender** (the Select menu):

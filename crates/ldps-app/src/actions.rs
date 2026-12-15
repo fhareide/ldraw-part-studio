@@ -65,7 +65,8 @@ actions! {
     ToggleMoveAdjacent: "Move adjacent data", "Edit", None;
     ModeVertices: "Select vertices", "Edit", k(NONE, Key::Num1);
     ModeEdges: "Select edges", "Edit", k(NONE, Key::Num2);
-    SelectFaces: "Select faces and subfiles", "Edit", k(NONE, Key::Num3);
+    SelectFaces: "Select faces", "Edit", k(NONE, Key::Num3);
+    SelectSubfiles: "Select subfiles (type 1)", "Edit", k(NONE, Key::Num7);
     SelectLines: "Select edge lines (type 2)", "Edit", k(NONE, Key::Num4);
     SelectConds: "Select conditional lines (type 5)", "Edit", k(NONE, Key::Num5);
     ModePrimitives: "Select everything", "Edit", k(NONE, Key::Num6);
@@ -143,7 +144,12 @@ actions! {
     Bevel: "Bevel edges", "Geometry", k(CMD, Key::B);
     BevelVertices: "Bevel vertices", "Geometry", k(CMD_SHIFT, Key::B);
     GizmoRotate: "Rotate gizmo", "Geometry", k(SHIFT, Key::R);
-    GizmoScale: "Scale gizmo", "Geometry", k(SHIFT, Key::S);
+    GizmoScale: "Scale gizmo", "Geometry", None;
+    SnapMenu: "Snap...", "Snap", k(SHIFT, Key::S);
+    CursorToSelected: "Cursor to selected", "Snap", None;
+    CursorToOrigin: "Cursor to world origin", "Snap", None;
+    SelectionToCursor: "Selection to cursor", "Snap", None;
+    OriginToCursor: "Origin to cursor", "Snap", None;
     NextOrientation: "Next orientation (Global, Local, Normal)", "Geometry", k(NONE, Key::Comma);
     AddMenu: "Add...", "Add", k(SHIFT, Key::A);
     AddVertex: "Vertex (helper)", "Add", None;

@@ -31,18 +31,20 @@ pub enum EditMode {
 }
 
 /// What a click or box picks when selecting lines: edge lines, conditional
-/// lines, faces (triangles, quads and subfile references), or any mix.
+/// lines, faces (triangles and quads), subfile references, or any mix.
 pub const T_LINES: u8 = 1;
 pub const T_CONDS: u8 = 2;
 pub const T_FACES: u8 = 4;
-pub const ALL_TYPES: u8 = T_LINES | T_CONDS | T_FACES;
+pub const T_REFS: u8 = 8;
+pub const ALL_TYPES: u8 = T_LINES | T_CONDS | T_FACES | T_REFS;
 
 /// Which select type a line belongs to (0 for comments and the like).
 pub fn type_mask(k: &Kind) -> u8 {
     match k {
         Kind::Line(_) => T_LINES,
         Kind::Cond(_) => T_CONDS,
-        Kind::Tri(_) | Kind::Quad(_) | Kind::Ref(_) => T_FACES,
+        Kind::Tri(_) | Kind::Quad(_) => T_FACES,
+        Kind::Ref(_) => T_REFS,
         _ => 0,
     }
 }
@@ -99,6 +101,9 @@ pub struct Grab {
     /// vertices it made last, to select when it is done.
     extrude: Option<Extrude>,
     extrude_moved: Vec<Vertex>,
+    /// What R and S turn and scale about: the selection's middle, or the 3D
+    /// cursor when that is the pivot.
+    pivot: DVec3,
 }
 
 /// What an extrude pulls out.
@@ -168,8 +173,14 @@ pub struct ToolState {
     pub bevel: super::modeling::BevelState,
     /// The Shift+A menu, open at this point.
     pub add_menu: Option<Pos2>,
+    /// The Shift+S snap menu, open at this point.
+    pub snap_menu: Option<Pos2>,
     /// The last item added, for its box.
     pub add_last: Option<super::add::LastAdd>,
+    /// Where the vertex dots go on screen (own, subfile, other copies), for
+    /// a view and a version of the file: worked out again only when either
+    /// changes, not on every frame the mouse moves.
+    dots_cache: Option<(u64, [Vec<Pos2>; 3])>,
     /// The colour new faces get (Colours panel, clicked with nothing selected).
     pub new_colour: u32,
 }
@@ -227,6 +238,8 @@ impl Default for ToolState {
             select: Default::default(),
             bevel: Default::default(),
             add_menu: None,
+            dots_cache: None,
+            snap_menu: None,
             add_last: None,
             new_colour: 16,
         }
@@ -242,9 +255,10 @@ fn dist_to_segment(p: Pos2, a: Pos2, b: Pos2) -> f32 {
 impl App {
     pub(super) fn vertices(&mut self) -> &[Vertex] {
         if self.tools.verts_cache.0 != self.version {
-            let mut v: Vec<Vertex> = vertex_users(&self.doc).into_keys().collect();
-            v.sort_by(|a, b| a.f().partial_cmp(&b.f()).unwrap_or(std::cmp::Ordering::Equal));
-            self.tools.verts_cache = (self.version, v);
+            let set: rustc_hash::FxHashSet<Vertex> = self.doc.lines.iter().flat_map(|l| l.kind.vertices().iter().copied()).collect();
+            let mut v: Vec<([f64; 3], Vertex)> = set.into_iter().map(|x| (x.f(), x)).collect();
+            v.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+            self.tools.verts_cache = (self.version, v.into_iter().map(|(_, x)| x).collect());
         }
         &self.tools.verts_cache.1
     }
@@ -253,20 +267,26 @@ impl App {
     /// its edge lines and the drawn part of its conditional lines.
     pub(super) fn mesh_edges(&mut self) -> &[(Vertex, Vertex)] {
         if self.tools.edges_cache.0 != self.version {
-            let mut seen = HashSet::new();
+            let mut seen: rustc_hash::FxHashSet<(Vertex, Vertex)> = Default::default();
             let mut out = vec![];
             for l in &self.doc.lines {
                 let v = l.kind.vertices();
-                let sides: Vec<(Vertex, Vertex)> = match &l.kind {
-                    Kind::Tri(_) | Kind::Quad(_) => (0..v.len()).map(|i| (v[i], v[(i + 1) % v.len()])).collect(),
-                    Kind::Line(_) | Kind::Cond(_) => vec![(v[0], v[1])],
+                let n = match &l.kind {
+                    Kind::Tri(_) | Kind::Quad(_) => v.len(),
+                    Kind::Line(_) | Kind::Cond(_) => 1,
                     _ => continue,
                 };
-                for (a, b) in sides {
-                    let key = if a.f() <= b.f() { (a, b) } else { (b, a) };
-                    if a != b && seen.insert(key) {
-                        out.push(key);
+                for i in 0..n {
+                    let (a, b) = (v[i], v[(i + 1) % v.len()]);
+                    // Both ways round count once; the key is ordered later.
+                    if a != b && !seen.contains(&(b, a)) && seen.insert((a, b)) {
+                        out.push((a, b));
                     }
+                }
+            }
+            for e in &mut out {
+                if e.0.f() > e.1.f() {
+                    *e = (e.1, e.0);
                 }
             }
             self.tools.edges_cache = (self.version, out);
@@ -344,7 +364,7 @@ impl App {
         lines
     }
 
-    fn target(&self) -> Option<Target> {
+    pub(super) fn target(&self) -> Option<Target> {
         if !self.sel.verts.is_empty() {
             Some(Target::Verts(self.sel.verts.iter().copied().collect()))
         } else {
@@ -354,7 +374,7 @@ impl App {
         }
     }
 
-    fn target_points(&self, t: &Target) -> Vec<[f64; 3]> {
+    pub(super) fn target_points(&self, t: &Target) -> Vec<[f64; 3]> {
         match t {
             Target::Verts(v) => v.iter().map(|v| v.f()).collect(),
             Target::Lines(lines) => lines
@@ -384,7 +404,7 @@ impl App {
             return;
         };
         let Some(c) = centre(self.target_points(&t)) else { return };
-        let xf = make(c);
+        let xf = make(self.pivot_or(c));
         let edits = self.edits_for(&self.doc, &t, &xf);
         self.commit_edits(&edits, label);
         let places = self.config.precision.coords;
@@ -398,7 +418,12 @@ impl App {
         }
         let mut doc = self.doc.clone();
         doc.apply(edits);
-        self.commit(doc.to_text(), label);
+        // Edits of whole lines need no parsing again; anything else does.
+        if edits.iter().all(|e| e.insert.iter().all(|l| !l.contains(['\n', '\r']))) {
+            self.commit_doc(doc, label);
+        } else {
+            self.commit(doc.to_text(), label);
+        }
         self.status = format!("{label}: {} line(s) changed", edits.len());
     }
 
@@ -481,6 +506,7 @@ impl App {
             typed: String::new(),
             extrude: None,
             extrude_moved: vec![],
+            pivot: DVec3::from(self.pivot_or(c)),
         });
         self.status = if by_drag {
             format!("{}: Ctrl off the grid, Shift finer, Esc or right-click cancels", kind.label())
@@ -518,7 +544,7 @@ impl App {
     fn update_grab(&mut self, v: &ViewResult, pos: Pos2, free: bool, fine: bool) {
         let Some(mut g) = self.tools.grab.take() else { return };
         let snap = |x: f64, step: f64| if free || step <= 0.0 { x } else { (x / step).round() * step };
-        let c = g.centre;
+        let c = if g.kind == Xform::Move { g.centre } else { g.pivot };
         let grid = if fine { self.tools.grid / 10.0 } else { self.tools.grid };
         let angle = |p: Pos2, cs: Pos2| ((p.y - cs.y) as f64).atan2((p.x - cs.x) as f64);
         let cs = project(&v.view_proj, v.rect, c.to_array());
@@ -622,6 +648,7 @@ impl App {
             let mut doc = g.base_doc.clone();
             doc.apply(&edits);
             self.text = doc.to_text();
+            let whole_lines = edits.iter().all(|e| e.insert.iter().all(|l| !l.contains(['\n', '\r'])));
             g.xf = xf;
             g.amount = amount;
             g.dirty = false;
@@ -630,9 +657,14 @@ impl App {
                 Some(l) => format!("{label}{typed}  {}", l.describe()),
                 None => format!("{label}{typed}"),
             };
-            // Rebuild with the move in place, so the selection is kept.
+            // Rebuild with the move in place, so the selection is kept (the
+            // checks wait for the end of the move).
             self.tools.grab = Some(g);
-            self.rebuild();
+            if whole_lines {
+                self.rebuild_from(doc, false);
+            } else {
+                self.rebuild_with_checks_later();
+            }
             return;
         }
         self.tools.grab = Some(g);
@@ -661,6 +693,7 @@ impl App {
                 let places = self.config.precision.coords;
                 self.sel.verts = self.sel.verts.iter().map(|v| transform_vertex(v, &g.xf, places)).collect();
             }
+            self.rebuild();
             self.status = format!("{label} done");
         } else {
             self.text = g.base_text;
@@ -712,10 +745,17 @@ impl App {
         self.status = "Extrude: move the mouse, or type a length; X/Y/Z lock another way; click or Enter keeps, Esc cancels".into();
     }
 
+    /// Where the gizmo sits: on the selection, or for turning and scaling on
+    /// the 3D cursor when that is the pivot.
+    fn gizmo_centre(&self, kind: Xform) -> Option<[f64; 3]> {
+        let c = self.target().and_then(|t| centre(self.target_points(&t)))?;
+        Some(if kind == Xform::Move { c } else { self.pivot_or(c) })
+    }
+
     /// The gizmo's handles on the selection, in the chosen orientation.
     fn gizmo_handles(&self, v: &ViewResult) -> Vec<(Handle, Vec<Pos2>)> {
         let Some(kind) = self.tools.gizmo else { return vec![] };
-        let Some(c) = self.target().and_then(|t| centre(self.target_points(&t))) else { return vec![] };
+        let Some(c) = self.gizmo_centre(kind) else { return vec![] };
         xform::handles(kind, &v.view_proj, v.rect, DVec3::from(c), self.orient_basis(self.tools.orient), v.forward)
     }
 
@@ -840,7 +880,8 @@ impl App {
 
     /// Select what is inside a screen rectangle. Dragged left to right, a
     /// line must lie fully inside; right to left, touching is enough (as in
-    /// CAD programs).
+    /// CAD programs). Faces in face mode are picked as in Blender: every face
+    /// the box touches (that can be seen there, unless in X-ray).
     fn box_select(&mut self, v: &ViewResult, r: egui::Rect, op: BoxOp, touching: bool) {
         if op == BoxOp::Replace {
             self.sel = Selection::default();
@@ -903,6 +944,8 @@ impl App {
                         drawn.entry(l.source).or_default().push(lerp(l.p[0], l.p[1], 0.5));
                     }
                 }
+                let face_mode = self.tools.types == T_FACES;
+                let seen_faces = if face_mode { occ.as_ref().map(|o| o.front_in(r)) } else { None };
                 for (i, l) in self.doc.lines.iter().enumerate() {
                     if type_mask(&l.kind) & self.tools.types == 0 {
                         continue;
@@ -911,8 +954,18 @@ impl App {
                         Kind::Ref(rf) => vec![rf.pos.f()],
                         k => k.vertices().iter().map(|x| x.f()).collect(),
                     };
-                    let mut hit = !pts.is_empty() && if touching { pts.iter().any(|p| inside(*p)) } else { pts.iter().all(|p| inside(*p)) };
-                    if hit && let Some(o) = &occ {
+                    let face_hit = (face_mode && matches!(l.kind, Kind::Tri(_) | Kind::Quad(_))).then(|| match &seen_faces {
+                        // Seen somewhere in the box, or a corner seen inside it (for faces too small to sample).
+                        Some(s) => s.contains(&(i as u32)) || pts.iter().any(|p| inside(*p) && seen(*p)),
+                        None => {
+                            let sp: Vec<Pos2> = pts.iter().filter_map(|p| project(&v.view_proj, v.rect, *p)).collect();
+                            sp.len() == pts.len() && polygon_touches_rect(&sp, r)
+                        }
+                    });
+                    let mut hit = face_hit.unwrap_or_else(|| {
+                        !pts.is_empty() && if touching { pts.iter().any(|p| inside(*p)) } else { pts.iter().all(|p| inside(*p)) }
+                    });
+                    if face_hit.is_none() && hit && let Some(o) = &occ {
                         // Some of it must be in view, inside the box.
                         hit = match &l.kind {
                             Kind::Line([a, b]) | Kind::Cond([a, b, _, _]) => o.segment_visible(a.f(), b.f()),
@@ -952,6 +1005,16 @@ impl App {
         self.tools.view_rect = Some(v.rect);
         if hover.is_some() {
             self.tools.last_pointer = hover;
+        }
+        // Shift+right-click: the 3D cursor there (Ctrl: no snapping).
+        let (shift, ctrl) = ui.input(|i| (i.modifiers.shift, i.modifiers.command));
+        if resp.secondary_clicked()
+            && shift
+            && self.tools.grab.is_none()
+            && !self.bevel_running()
+            && let Some(p) = hover
+        {
+            self.place_cursor(v, p, ctrl);
         }
         if self.bevel_frame(ui, v) {
             self.overlay(ui, v);
@@ -1025,7 +1088,7 @@ impl App {
             let alt = ui.input(|i| i.modifiers.alt);
             let handles = if self.tools.box_start.is_none() { self.gizmo_handles(v) } else { vec![] };
             let pill = match (self.tools.gizmo, handles.is_empty()) {
-                (Some(kind), false) => self.target().and_then(|t| centre(self.target_points(&t))).and_then(|c| {
+                (Some(kind), false) => self.gizmo_centre(kind).and_then(|c| {
                     xform::orient_pill(&v.view_proj, v.rect, DVec3::from(c), kind, &ui.painter_at(v.rect), self.tools.orient.label())
                 }),
                 _ => None,
@@ -1191,6 +1254,7 @@ impl App {
 
     fn overlay(&mut self, ui: &egui::Ui, v: &ViewResult) {
         let painter = ui.painter_at(v.rect);
+        self.draw_cursor3d(&painter, v);
         let hl = Color32::from_rgb(255, 200, 40);
         let (vp, rect) = (v.view_proj, v.rect);
         let vert_mode = self.tools.mode == EditMode::Vertices;
@@ -1220,8 +1284,26 @@ impl App {
             }
         }
         let subs: Vec<[f64; 3]> = if vert_mode { self.sub_vertices().iter().map(|(x, _)| x.f()).collect() } else { vec![] };
-        let occ = need_occ.then(|| Occluder::with_context(&self.mesh, v, self.settings.inline_edit));
-        let seen = |p: [f64; 3]| occ.as_ref().is_none_or(|o| o.visible(p));
+        // What hides what, worked out only when something needs it.
+        let occ_cell: std::cell::OnceCell<Option<Occluder>> = std::cell::OnceCell::new();
+        let inline = self.settings.inline_edit;
+        let mesh = &self.mesh;
+        let seen = |p: [f64; 3]| occ_cell.get_or_init(|| need_occ.then(|| Occluder::with_context(mesh, v, inline))).as_ref().is_none_or(|o| o.visible(p));
+        let dots_key = {
+            use std::hash::{Hash, Hasher};
+            let mut h = rustc_hash::FxHasher::default();
+            (self.version, vp.to_cols_array().map(f64::to_bits), [rect.min.x, rect.min.y, rect.max.x, rect.max.y].map(f32::to_bits)).hash(&mut h);
+            (need_occ, inline, vert_mode, all.len(), subs.len(), self.copies.len()).hash(&mut h);
+            h.finish()
+        };
+        if self.tools.dots_cache.as_ref().map(|c| c.0) != Some(dots_key) {
+            let place = |pts: &mut dyn Iterator<Item = [f64; 3]>| -> Vec<Pos2> { pts.filter_map(|x| project(&vp, rect, x).filter(|_| seen(x))).collect() };
+            let own = place(&mut all.iter().copied());
+            let sub = place(&mut subs.iter().copied());
+            let other = place(&mut self.copies.iter().flat_map(|(_, xf)| all.iter().map(|&x| xf.apply(x))));
+            self.tools.dots_cache = Some((dots_key, [own, sub, other]));
+        }
+        let [own_dots, sub_dots, copy_dots] = &self.tools.dots_cache.as_ref().unwrap().1;
         // Vertex mode: clear dots on every vertex, as in Blender: dark with a
         // light ring. Hidden ones are not drawn (X-ray shows them). Otherwise
         // (dots switched on in Overlays) smaller.
@@ -1229,27 +1311,18 @@ impl App {
             let r = if vert_mode { (self.tools.marker_size * 0.75).max(2.5) } else { (self.tools.marker_size * 0.5).max(1.5) };
             let fill = Color32::from_gray(18);
             let ring = Color32::from_white_alpha(if vert_mode { 200 } else { 140 });
-            for &x in &all {
-                if let Some(p) = project(&vp, rect, x).filter(|_| seen(x)) {
-                    painter.circle(p, r, fill, Stroke::new(1.0, ring));
-                }
+            for &p in own_dots {
+                painter.circle(p, r, fill, Stroke::new(1.0, ring));
             }
             // Vertices drawn by subfiles: hollow rings (they can be picked, not moved).
             if vert_mode {
-                for &x in &subs {
-                    if let Some(p) = project(&vp, rect, x).filter(|_| seen(x)) {
-                        painter.circle(p, r * 0.8, Color32::from_white_alpha(60), Stroke::new(1.2, fill));
-                    }
+                for &p in sub_dots {
+                    painter.circle(p, r * 0.8, Color32::from_white_alpha(60), Stroke::new(1.2, fill));
                 }
             }
             // The same vertices in the other copies of this subfile, fainter.
-            for (_, xf) in &self.copies {
-                for &x in &all {
-                    let y = xf.apply(x);
-                    if let Some(p) = project(&vp, rect, y).filter(|_| seen(y)) {
-                        painter.circle_filled(p, r * 0.7, fill.gamma_multiply(0.5));
-                    }
-                }
+            for &p in copy_dots {
+                painter.circle_filled(p, r * 0.7, fill.gamma_multiply(0.5));
             }
         }
         // Face mode in X-ray: a dot in the middle of every face of this file.
@@ -1325,7 +1398,7 @@ impl App {
         if let Some(g) = &self.tools.grab {
             // Blender's guide lines: the locked axis through where it started,
             // with steps where a move lands; a plane lock shows its two axes.
-            let c = g.centre;
+            let c = if g.kind == Xform::Move { g.centre } else { g.pivot };
             match g.lock {
                 Some(Lock::Axis(k, o)) => {
                     let d = g.basis(o).col(k);
@@ -1356,7 +1429,9 @@ impl App {
         } else if self.tools.gizmo.is_some() {
             let handles = self.gizmo_handles(v);
             xform::draw(&painter, &handles, self.tools.hot);
-            if let (Some(kind), Some(c)) = (self.tools.gizmo, self.target().and_then(|t| centre(self.target_points(&t))).filter(|_| !handles.is_empty())) {
+            if let Some(kind) = self.tools.gizmo
+                && let Some(c) = self.gizmo_centre(kind).filter(|_| !handles.is_empty())
+            {
                 let label = self.tools.orient.label();
                 if let Some(r) = xform::orient_pill(&vp, rect, DVec3::from(c), kind, &painter, label) {
                     let lit = self.tools.last_pointer.is_some_and(|p| r.contains(p));
@@ -1438,17 +1513,20 @@ impl App {
         if !self.sel.lines.is_empty() {
             ui.separator();
             ui.strong("Selected lines");
-            for &i in self.sel.lines.iter().take(40) {
-                if let Some(l) = self.doc.lines.get(i) {
-                    let text = if l.raw.len() > 60 { format!("{}…", &l.raw[..l.raw.floor_char_boundary(60)]) } else { l.raw.clone() };
-                    if ui.link(egui::RichText::new(format!("{:>4}  {text}", i + 1)).monospace()).clicked() {
+            // Line numbers only: a click goes to the line in the text.
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                for &i in self.sel.lines.iter().take(200) {
+                    if let Some(l) = self.doc.lines.get(i)
+                        && ui.link(egui::RichText::new(format!("{}", i + 1)).monospace()).on_hover_text(&l.raw).clicked()
+                    {
                         self.jump = Some((i, i, false));
                     }
                 }
-            }
-            if self.sel.lines.len() > 40 {
-                ui.label(egui::RichText::new(format!("… and {} more", self.sel.lines.len() - 40)).weak());
-            }
+                if self.sel.lines.len() > 200 {
+                    ui.label(egui::RichText::new(format!("… and {} more", self.sel.lines.len() - 200)).weak());
+                }
+            });
         }
     }
 
@@ -1600,6 +1678,30 @@ pub(super) enum PickHit {
     Line(usize),
 }
 
+/// Whether a screen polygon and a rectangle overlap: a corner of one inside
+/// the other, or edges that cross.
+pub(super) fn polygon_touches_rect(poly: &[Pos2], r: egui::Rect) -> bool {
+    let inside_poly = |p: Pos2| {
+        let mut c = false;
+        for k in 0..poly.len() {
+            let (a, b) = (poly[k], poly[(k + 1) % poly.len()]);
+            if (a.y > p.y) != (b.y > p.y) && p.x < a.x + (p.y - a.y) / (b.y - a.y) * (b.x - a.x) {
+                c = !c;
+            }
+        }
+        c
+    };
+    let cross = |a: Pos2, b: Pos2, c: Pos2, d: Pos2| {
+        let o = |p: Pos2, q: Pos2, s: Pos2| (q - p).x * (s - p).y - (q - p).y * (s - p).x;
+        (o(a, b, c) > 0.0) != (o(a, b, d) > 0.0) && (o(c, d, a) > 0.0) != (o(c, d, b) > 0.0)
+    };
+    let corners = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()];
+    poly.iter().any(|p| r.contains(*p))
+        || corners.iter().any(|c| inside_poly(*c))
+        || (0..poly.len()).any(|k| (0..4).any(|j| cross(poly[k], poly[(k + 1) % poly.len()], corners[j], corners[(j + 1) % 4])))
+}
+
+
 #[cfg(test)]
 impl App {
     /// The axis or plane a move under way is locked to.
@@ -1607,3 +1709,4 @@ impl App {
         self.tools.grab.as_ref().and_then(|g| g.lock)
     }
 }
+

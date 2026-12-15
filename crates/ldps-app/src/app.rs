@@ -19,6 +19,7 @@ mod header;
 mod occlude;
 mod panes;
 mod add;
+mod cursor;
 mod modeling;
 mod prims;
 mod select;
@@ -90,6 +91,8 @@ pub struct App {
 
     // Editing
     sel: Selection,
+    /// The 3D cursor (per tab, not saved).
+    cursor3d: [f64; 3],
     tools: ToolState,
     geo: geo::GeoState,
     history: History,
@@ -189,6 +192,7 @@ impl App {
             config: CheckConfig::default(),
             main_colour: 16,
             sel: Selection::default(),
+            cursor3d: [0.0; 3],
             tools: ToolState::default(),
             geo: geo::GeoState::default(),
             history: History::default(),
@@ -462,21 +466,70 @@ impl App {
 
     /// Re-parse, re-check and rebuild the mesh from the text.
     fn rebuild(&mut self) {
+        self.rebuild_with(true, None);
+    }
+
+    /// Rebuild from a document already made from the text (no parsing), and
+    /// with `checks` false without running the checks: for each step of a
+    /// move (they run once when it ends).
+    pub(super) fn rebuild_from(&mut self, doc: Document, checks: bool) {
+        self.rebuild_with(checks, Some(doc));
+    }
+
+    /// Rebuild from the text, leaving the checks for later.
+    pub(super) fn rebuild_with_checks_later(&mut self) {
+        self.rebuild_with(false, None);
+    }
+
+    /// Commit a document made by applying edits (one undo step), without
+    /// parsing the text again.
+    pub(super) fn commit_doc(&mut self, doc: Document, label: &str) {
+        let text = doc.to_text();
+        if text == self.text {
+            return;
+        }
+        if self.tabs.current().locked {
+            self.set_status("This is a library file: choose Edit anyway above the text to change it");
+            return;
+        }
+        self.history.record(&self.text, label);
+        self.text = text;
+        self.rebuild_from(doc, true);
+        self.last_text = self.text.clone();
+    }
+
+    fn rebuild_with(&mut self, checks: bool, parsed: Option<Document>) {
         let t0 = Instant::now();
-        self.doc = Document::parse(&self.text);
+        #[cfg(test)]
+        let lap = |name: &str, t: &mut Instant| {
+            REBUILD_TIMES.with(|m| *m.borrow_mut().entry(name.to_string()).or_default() += t.elapsed().as_secs_f64() * 1000.0);
+            *t = Instant::now();
+        };
+        #[cfg(not(test))]
+        let lap = |_: &str, _: &mut Instant| {};
+        let mut t = Instant::now();
+        self.doc = match parsed {
+            Some(d) => d,
+            None => Document::parse_reusing(&self.text, &self.doc),
+        };
+        lap("parse", &mut t);
         let name = self.path.as_ref().map(|p| p.to_string_lossy().to_string());
         let base_dir = self.base_dir();
         let ctx = Context { file_name: name.as_deref(), base_dir: base_dir.as_deref(), library: self.library.as_deref() };
-        self.issues = check(&self.doc, &ctx, &self.config);
-        self.issues.sort_by_key(|i| (std::cmp::Reverse(i.severity), i.line));
-        self.marks.clear();
-        for i in &self.issues {
-            if let Some(l) = i.line {
-                let m = self.marks.entry(l).or_insert(i.severity);
-                *m = (*m).max(i.severity);
+        if checks {
+            self.issues = check(&self.doc, &ctx, &self.config);
+            self.issues.sort_by_key(|i| (std::cmp::Reverse(i.severity), i.line));
+            lap("checks", &mut t);
+            self.marks.clear();
+            for i in &self.issues {
+                if let Some(l) = i.line {
+                    let m = self.marks.entry(l).or_insert(i.severity);
+                    *m = (*m).max(i.severity);
+                }
             }
         }
         self.mesh = self.build_mesh(base_dir);
+        lap("mesh", &mut t);
         self.place_in_scene();
         self.version += 1;
         let n = self.doc.lines.len();
@@ -487,6 +540,7 @@ impl App {
             let subs: std::collections::HashSet<_> = self.sub_vertices().iter().map(|(v, _)| *v).collect();
             self.sel.verts.retain(|v| users.contains_key(v) || subs.contains(v));
         }
+        lap("selection", &mut t);
         self.build_ms = t0.elapsed().as_secs_f64() * 1000.0;
     }
 
@@ -603,6 +657,7 @@ impl App {
             Action::SelectLines => self.tools.selects(tools::T_LINES),
             Action::SelectConds => self.tools.selects(tools::T_CONDS),
             Action::SelectFaces => self.tools.selects(tools::T_FACES),
+            Action::SelectSubfiles => self.tools.selects(tools::T_REFS),
             Action::ToggleFaceWires => o.face_wires,
             Action::ToggleVertexDots => self.settings.show_vertex_dots,
             Action::ToggleStats => self.settings.show_stats,
@@ -631,7 +686,7 @@ impl App {
         // Picking a select mode leaves Draw.
         if matches!(
             a,
-            Action::ModeVertices | Action::ModeEdges | Action::SelectFaces | Action::SelectLines | Action::SelectConds | Action::ModePrimitives
+            Action::ModeVertices | Action::ModeEdges | Action::SelectFaces | Action::SelectSubfiles | Action::SelectLines | Action::SelectConds | Action::ModePrimitives
         ) {
             self.tools.draw.on = false;
             self.tools.draw.add = None;
@@ -738,6 +793,7 @@ impl App {
             Action::SelectLines => self.tools.select_only(tools::T_LINES),
             Action::SelectConds => self.tools.select_only(tools::T_CONDS),
             Action::SelectFaces => self.tools.select_only(tools::T_FACES),
+            Action::SelectSubfiles => self.tools.select_only(tools::T_REFS),
             Action::ToggleFaceWires => {
                 self.settings.show_face_wires ^= true;
                 self.viewport.options.face_wires = self.settings.show_face_wires;
@@ -855,6 +911,11 @@ impl App {
                 self.status = format!("Orientation: {}", self.tools.orient.label());
             }
             Action::AddMenu => self.tools.add_menu = Some(self.tools.last_pointer.unwrap_or_default()),
+            Action::SnapMenu => self.tools.snap_menu = Some(self.tools.last_pointer.unwrap_or_default()),
+            Action::CursorToSelected => self.cursor_to_selected(),
+            Action::CursorToOrigin => self.cursor_to_origin(),
+            Action::SelectionToCursor => self.selection_to_cursor(),
+            Action::OriginToCursor => self.origin_to_cursor(),
             Action::AddVertex => self.begin_add(add::AddKind::Vertex),
             Action::AddLine => self.begin_add(add::AddKind::Line),
             Action::AddCond => self.begin_add(add::AddKind::Cond),
@@ -1096,8 +1157,21 @@ fn open_library_root(s: &Settings) -> Option<PathBuf> {
     if s.library_path.trim().is_empty() { find_library() } else { Some(PathBuf::from(s.library_path.trim())) }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Milliseconds spent in each part of `rebuild`, for the perf test.
+    pub(crate) static REBUILD_TIMES: std::cell::RefCell<std::collections::BTreeMap<String, f64>> = Default::default();
+}
+
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.frame_ui(ui);
+    }
+}
+
+impl App {
+    /// One frame of the whole window (also run headless by the tests).
+    pub(crate) fn frame_ui(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         let within = self.context_title().map_or(String::new(), |p| format!(" in {p}"));
         let title = format!("{}{}{} - LDraw Part Studio", self.file_name(), within, if self.dirty() { " •" } else { "" });

@@ -88,6 +88,16 @@ impl Dec {
         self.m < 0
     }
 
+    /// The value times 10^`places` as a whole number, when that is exact and
+    /// fits (a quick key for comparing numbers to that many decimals).
+    pub fn to_fixed(&self, places: u32) -> Option<i64> {
+        if self.s > places {
+            return None;
+        }
+        let m = self.m.checked_mul(10i128.checked_pow(places - self.s)?)?;
+        i64::try_from(m).ok()
+    }
+
     pub fn to_f64(&self) -> f64 {
         // Both operands exact in f64 -> a single correctly rounded division.
         if self.m.unsigned_abs() < (1u128 << 53) && self.s <= 22 {

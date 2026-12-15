@@ -8,6 +8,7 @@
 
 use crate::viewport::{ViewResult, project, ray};
 use eframe::egui::{Pos2, Rect};
+use std::collections::HashSet;
 use ldps_core::mesh::{CONTEXT, Mesh, ray_triangle};
 
 const TILE: f32 = 24.0;
@@ -78,6 +79,47 @@ impl<'a> Occluder<'a> {
         !self.tiles[r * self.cols + c]
             .iter()
             .any(|&i| ray_triangle(o.into(), d.into(), &self.mesh.tris[i as usize].p).is_some_and(|t| t < dist - eps))
+    }
+
+    /// The line (source) of the front face at a screen point, if any.
+    pub fn front_at(&self, s: Pos2) -> Option<u32> {
+        if !self.rect.contains(s) {
+            return None;
+        }
+        let (o, d) = ray(&self.vp, self.rect, s);
+        let c = (((s.x - self.rect.left()) / TILE) as usize).min(self.cols - 1);
+        let r = (((s.y - self.rect.top()) / TILE) as usize).min(self.rows - 1);
+        self.tiles[r * self.cols + c]
+            .iter()
+            .filter_map(|&i| {
+                let t = &self.mesh.tris[i as usize];
+                ray_triangle(o.into(), d.into(), &t.p).map(|k| (t.source, k))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(src, _)| src)
+    }
+
+    /// The lines of the front faces seen anywhere in a screen rectangle
+    /// (sampled every few pixels, at most about 40 000 samples).
+    pub fn front_in(&self, r: Rect) -> HashSet<u32> {
+        let r = r.intersect(self.rect);
+        let mut out = HashSet::new();
+        if r.width() <= 0.0 || r.height() <= 0.0 {
+            return out;
+        }
+        let step = (r.area() / 40_000.0).sqrt().max(3.0);
+        let mut y = r.top() + step * 0.5;
+        while y < r.bottom() {
+            let mut x = r.left() + step * 0.5;
+            while x < r.right() {
+                if let Some(s) = self.front_at(Pos2::new(x, y)) {
+                    out.insert(s);
+                }
+                x += step;
+            }
+            y += step;
+        }
+        out
     }
 
     /// Whether any part of a segment can be seen (tested at a few points).

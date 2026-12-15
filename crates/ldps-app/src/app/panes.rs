@@ -2,7 +2,7 @@
 
 use super::App;
 use crate::dock::Pane;
-use crate::editor::{Marks, Palette, highlight, line_char_range, line_of_char};
+use crate::editor::{Marks, Palette, layout_lines, line_char_range, line_of_char};
 use eframe::egui;
 use egui::text::{CCursor, CCursorRange};
 use egui::{Color32, FontId, RichText};
@@ -53,7 +53,9 @@ pub struct PaneState {
     lib_filter_key: Option<(String, Option<LibKind>, usize)>,
     colour_search: String,
     /// The editor's colour boxes and vertex highlights, and what they were made from.
-    marks: Marks,
+    pub(super) marks: Marks,
+    /// Laid-out editor lines, kept between frames.
+    line_galleys: crate::editor::LineGalleys,
     marks_key: (u64, u64),
     pub prims: super::prims::PrimState,
     pub header: super::header::HeaderState,
@@ -83,8 +85,22 @@ fn title_of(path: &Path) -> String {
     s.trim().strip_prefix("0 ").unwrap_or(s.trim()).trim().to_string()
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Milliseconds spent in each pane, for the perf test.
+    pub(super) static PANE_TIMES: std::cell::RefCell<std::collections::BTreeMap<String, f64>> = Default::default();
+}
+
 impl App {
     pub(super) fn pane_ui(&mut self, ui: &mut egui::Ui, pane: Pane) {
+        #[cfg(test)]
+        let t = std::time::Instant::now();
+        self.pane_ui_inner(ui, pane);
+        #[cfg(test)]
+        PANE_TIMES.with(|m| *m.borrow_mut().entry(format!("{pane:?}")).or_default() += t.elapsed().as_secs_f64() * 1000.0);
+    }
+
+    fn pane_ui_inner(&mut self, ui: &mut egui::Ui, pane: Pane) {
         match pane {
             Pane::View3D => self.view_pane(ui),
             Pane::Text => self.editor(ui),
@@ -141,8 +157,12 @@ impl App {
         self.last_bevel_box(ui, view.rect);
         self.last_add_box(ui, view.rect);
         self.add_popup(ui, view.rect);
+        self.snap_popup(ui, view.rect);
         self.similar_popup(ui, view.rect);
-        view.response.context_menu(|ui| self.view_context_menu(ui));
+        // Shift+right-click places the 3D cursor instead.
+        if !(view.response.secondary_clicked() && ui.input(|i| i.modifiers.shift)) {
+            view.response.context_menu(|ui| self.view_context_menu(ui));
+        }
     }
 
     fn view_context_menu(&mut self, ui: &mut egui::Ui) {
@@ -203,6 +223,7 @@ impl App {
         let version = self.version;
         let sel_key = self.update_editor_marks(dark);
         let marks = &self.panes.marks;
+        let lines = &mut self.panes.line_galleys;
         let cache = &mut self.highlight_cache;
         let tint = self.settings.editor_group_colours;
         let font_for_layout = font.clone();
@@ -217,8 +238,13 @@ impl App {
             {
                 return g.clone();
             }
-            let job = highlight(text, font_for_layout.clone(), &Palette::new(dark).with_groups(tint), marks);
-            let galley = ui.fonts_mut(|f| f.layout_job(job));
+            let style = {
+                use std::hash::{Hash, Hasher};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                (dark, tint, size.to_bits()).hash(&mut h);
+                h.finish()
+            };
+            let galley = layout_lines(ui, lines, text, &font_for_layout, &Palette::new(dark).with_groups(tint), marks, style);
             *cache = Some((version, (dark, tint), size, sel_key, galley.clone()));
             galley
         };

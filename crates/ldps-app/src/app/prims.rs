@@ -232,12 +232,16 @@ impl App {
                 }
             });
         });
+        let cursor = self.cursor3d;
         let p = &mut self.panes.prims;
         egui::Grid::new("prim-grid").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
             ui.label("Centre");
             ui.horizontal(|ui| {
                 for c in &mut p.shape.centre {
                     drag(ui, c, 0.1);
+                }
+                if ui.small_button("Cursor").on_hover_text("The 3D cursor (Shift+right-click in the 3D view); moving the cursor sets it too").clicked() {
+                    p.shape.centre = cursor;
                 }
             });
             ui.end_row();

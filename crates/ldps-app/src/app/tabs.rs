@@ -29,6 +29,7 @@ pub(super) struct Stash {
     history: History,
     cursor_line: usize,
     camera: Option<Camera>,
+    cursor3d: [f64; 3],
 }
 
 pub(super) struct Tab {
@@ -124,6 +125,7 @@ impl App {
             history: std::mem::take(&mut self.history),
             cursor_line: self.cursor_line,
             camera: Some(self.viewport.camera),
+            cursor3d: std::mem::take(&mut self.cursor3d),
         })
     }
 
@@ -137,6 +139,8 @@ impl App {
         self.sel = s.sel;
         self.history = s.history;
         self.cursor_line = s.cursor_line;
+        self.cursor3d = s.cursor3d;
+        self.panes.prims.shape.centre = s.cursor3d;
         self.last_text = self.text.clone();
         self.last_cursor = None;
         self.highlight_cache = None;
@@ -173,6 +177,7 @@ impl App {
             history: History::default(),
             cursor_line: 0,
             camera: None,
+            cursor3d: [0.0; 3],
         }));
         // Subfiles go right after the tabs of their part.
         let at = match tab.root {
