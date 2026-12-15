@@ -13,11 +13,15 @@ mod bi_import;
 mod bi_index;
 mod construct;
 mod draw;
+mod findprims;
 mod geo;
 mod header;
 mod occlude;
 mod panes;
+mod add;
+mod modeling;
 mod prims;
+mod select;
 mod settings_ui;
 mod shell;
 mod tabs;
@@ -140,6 +144,7 @@ impl App {
         let settings = Settings::load();
         let keymap: Keymap = std::fs::read_to_string(keymap_path()).ok().and_then(|t| ron::from_str(&t).ok()).unwrap_or_default();
         let library = open_library(&settings);
+        crate::numpad::install();
         let mut app = App::bare(settings, keymap, library, Dock::load(), cc.wgpu_render_state.clone());
         app.apply_settings(&cc.egui_ctx);
         let reopen = app.settings.reopen_last_file.then(|| app.settings.recent_files.first().cloned()).flatten();
@@ -571,8 +576,6 @@ impl App {
             | Action::MirrorY
             | Action::MirrorZ
             | Action::Intersector => has_sel,
-            Action::Create => (2..=4).contains(&self.sel.verts.len()),
-            Action::CreateCond => self.sel.verts.len() == 4,
             Action::Merge | Action::MergeAverage => self.sel.verts.len() >= 2,
             _ => true,
         }
@@ -631,9 +634,9 @@ impl App {
             Action::ModeVertices | Action::ModeEdges | Action::SelectFaces | Action::SelectLines | Action::SelectConds | Action::ModePrimitives
         ) {
             self.tools.draw.on = false;
+            self.tools.draw.add = None;
             self.tools.draw.reset();
         }
-        let eye = self.viewport.camera.eye();
         match a {
             Action::New => self.new_tab(),
             Action::Open => {
@@ -683,16 +686,47 @@ impl App {
             Action::SelectNone => self.sel = Selection::default(),
             Action::SelectInverse => self.select_inverse(),
             Action::SelectConnected => self.select_connected(),
+            Action::Extrude => self.begin_extrude(false),
+            Action::ExtrudeIndividual => self.begin_extrude(true),
+            Action::Bevel => self.begin_bevel(false),
+            Action::BevelVertices => self.begin_bevel(true),
+            Action::SelectLinkedPick => self.tools.select.linked_pending = true,
+            Action::SelectSimilarMenu => self.tools.select.similar_menu = self.tools.last_pointer,
+            Action::SelectMore => self.select_op(select::SelOp::More),
+            Action::SelectLess => self.select_op(select::SelOp::Less),
+            Action::SelectLoops => self.select_op(select::SelOp::Loops),
+            Action::SelectRings => self.select_op(select::SelOp::Rings),
+            Action::SelectBoundary => self.select_op(select::SelOp::Boundary),
+            Action::SelectSharp => self.select_op(select::SelOp::Sharp),
+            Action::SelectNonManifold => self.select_op(select::SelOp::NonManifold),
+            Action::SelectLoose => self.select_op(select::SelOp::Loose),
+            Action::SelectTriangles => self.select_op(select::SelOp::Triangles),
+            Action::SelectQuads => self.select_op(select::SelOp::Quads),
+            Action::SelectChecker => self.select_op(select::SelOp::Checker),
+            Action::SelectRandom => {
+                self.tools.select.random_seed = self.tools.select.random_seed.wrapping_add(1);
+                self.select_op(select::SelOp::Random)
+            }
+            Action::SimilarCoplanar => self.select_op(select::SelOp::Similar(ldps_core::topo::Similar::Coplanar)),
+            Action::SimilarNormal => self.select_op(select::SelOp::Similar(ldps_core::topo::Similar::Normal)),
+            Action::SimilarArea => self.select_op(select::SelOp::Similar(ldps_core::topo::Similar::Area)),
+            Action::SimilarPerimeter => self.select_op(select::SelOp::Similar(ldps_core::topo::Similar::Perimeter)),
+            Action::SimilarLength => self.select_op(select::SelOp::Similar(ldps_core::topo::Similar::Length)),
+            Action::SimilarDirection => self.select_op(select::SelOp::Similar(ldps_core::topo::Similar::Direction)),
             Action::SelectSameColour => self.select_similar(true),
             Action::SelectSameType => self.select_similar(false),
             Action::ToggleDraw => {
-                self.tools.draw.on ^= true;
+                self.tools.draw.on = !self.tools.draw.on || self.tools.draw.add.is_some();
+                self.tools.draw.add = None;
                 self.tools.draw.reset();
                 self.status = if self.tools.draw.on {
-                    "Draw: click from an open edge to add a face, elsewhere to start a line; drag an edge to extrude; F fill, B bridge, Shift+click delete, Ctrl no snapping, Esc leaves".into()
+                    "Draw (faces only): click from an open edge to add a face, elsewhere a triangle's corners; drag an edge to extrude; F fill, B bridge, Shift+click delete, Ctrl no snapping, Esc leaves".into()
                 } else {
                     "Left Draw".into()
                 };
+                if self.tools.draw.on {
+                    self.draw_seed_from_selection();
+                }
             }
             Action::DrawPlaneFromSelection => self.draw_plane_from_selection(),
             Action::ModePrimitives => {
@@ -820,8 +854,13 @@ impl App {
                 self.tools.orient = self.tools.orient.next();
                 self.status = format!("Orientation: {}", self.tools.orient.label());
             }
-            Action::Create => self.create_from_selection(false, eye),
-            Action::CreateCond => self.create_from_selection(true, eye),
+            Action::AddMenu => self.tools.add_menu = Some(self.tools.last_pointer.unwrap_or_default()),
+            Action::AddVertex => self.begin_add(add::AddKind::Vertex),
+            Action::AddLine => self.begin_add(add::AddKind::Line),
+            Action::AddCond => self.begin_add(add::AddKind::Cond),
+            Action::AddTriangle => self.begin_add(add::AddKind::Triangle),
+            Action::AddQuad => self.begin_add(add::AddKind::Quad),
+            Action::RemoveHelpers => self.remove_helpers(),
             Action::Merge => self.merge_selection(),
             Action::MergeAverage => {
                 let (edits, to) = ldps_core::edit::merge_vertices(&self.doc, &self.sel.verts, true, self.config.precision);
@@ -847,6 +886,10 @@ impl App {
             Action::Primgen => {
                 self.dock.show(Pane::Primitives);
                 self.panes.prims.show_primgen = true;
+            }
+            Action::FindPrimitives => {
+                self.dock.show(Pane::Primitives);
+                self.panes.prims.find.start = true;
             }
             Action::Edger | Action::Unificator | Action::Rectifier | Action::Slice | Action::Intersector => self.run_geo(a),
             Action::FixAll => self.fix_all(),
@@ -887,6 +930,25 @@ impl App {
             return;
         }
         let typing = ctx.egui_wants_keyboard_input();
+        if self.bevel_running() {
+            // The wheel sets the segments, not the zoom; keys belong to the bevel.
+            let mut notches = 0;
+            ctx.input_mut(|i| {
+                i.events.retain(|e| match e {
+                    egui::Event::MouseWheel { delta, .. } => {
+                        notches += delta.y.signum() as i32;
+                        false
+                    }
+                    _ => true,
+                });
+                i.smooth_scroll_delta = egui::Vec2::ZERO;
+            });
+            if let Some(r) = &mut self.tools.bevel.run {
+                r.wheel += notches;
+            }
+            return;
+        }
+        self.view_keys(ctx, typing);
         let mut hits = vec![];
         // Longer chords first, so Shift+F is not taken as F.
         let mut list: Vec<(Action, egui::KeyboardShortcut)> =
@@ -917,6 +979,69 @@ impl App {
         }
         for a in hits {
             self.run(ctx, a);
+        }
+    }
+
+    /// Blender's view keys: the numpad (or the top row with "Emulate numpad")
+    /// and Home. They are taken out of the input, so the top-row meanings
+    /// (select modes) do not fire as well.
+    fn view_keys(&mut self, ctx: &egui::Context, typing: bool) {
+        use egui::Key as K;
+        if typing || self.tools.grab.is_some() || (self.tools.draw.on && self.tools.draw.busy()) {
+            return;
+        }
+        let emulate = self.settings.emulate_numpad;
+        let digits = [K::Num0, K::Num1, K::Num2, K::Num3, K::Num4, K::Num5, K::Num6, K::Num7, K::Num8, K::Num9];
+        let is_view_key = |key: K, m: egui::Modifiers| {
+            if m.alt || m.shift {
+                return false;
+            }
+            key == K::Home && !m.command
+                || crate::numpad::is_numpad(key) && (digits.contains(&key) || matches!(key, K::Period | K::Plus | K::Minus))
+                || emulate && digits.contains(&key)
+        };
+        let mut keys = vec![];
+        ctx.input_mut(|i| {
+            i.events.retain(|e| match e {
+                egui::Event::Key { key, pressed, modifiers, .. } if is_view_key(*key, *modifiers) => {
+                    if *pressed {
+                        keys.push((*key, modifiers.command));
+                    }
+                    false
+                }
+                // The text a digit key also sends.
+                egui::Event::Text(t) if keys.last().is_some_and(|(k, _)| k.name() == t.as_str()) => false,
+                _ => true,
+            })
+        });
+        let step = 15f64.to_radians();
+        for (key, ctrl) in keys {
+            let v = &mut self.viewport;
+            match (key, ctrl) {
+                (K::Num1, false) => v.set_view(StdView::Front),
+                (K::Num1, true) => v.set_view(StdView::Back),
+                (K::Num3, false) => v.set_view(StdView::Right),
+                (K::Num3, true) => v.set_view(StdView::Left),
+                (K::Num7, false) => v.set_view(StdView::Top),
+                (K::Num7, true) => v.set_view(StdView::Bottom),
+                (K::Num9, _) => v.opposite(),
+                (K::Num4, false) => v.orbit_by(-step, 0.0),
+                (K::Num6, false) => v.orbit_by(step, 0.0),
+                (K::Num8, false) => v.orbit_by(0.0, step),
+                (K::Num2, false) => v.orbit_by(0.0, -step),
+                (K::Num4, true) => v.pan_by(-0.1, 0.0),
+                (K::Num6, true) => v.pan_by(0.1, 0.0),
+                (K::Num8, true) => v.pan_by(0.0, 0.1),
+                (K::Num2, true) => v.pan_by(0.0, -0.1),
+                (K::Num5, _) => v.toggle_ortho(),
+                (K::Plus, true) => self.run(ctx, Action::SelectMore),
+                (K::Minus, true) => self.run(ctx, Action::SelectLess),
+                (K::Plus, false) => v.zoom_by(1.0 / 1.2),
+                (K::Minus, false) => v.zoom_by(1.2),
+                (K::Period, _) => self.run(ctx, Action::FrameSelection),
+                (K::Home, _) => self.run(ctx, Action::FrameAll),
+                _ => {}
+            }
         }
     }
 
@@ -975,7 +1100,7 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let within = self.context_title().map_or(String::new(), |p| format!(" in {p}"));
-        let title = format!("{}{}{} - LDraw Part Studio", self.file_name(), within, if self.dirty() { " ●" } else { "" });
+        let title = format!("{}{}{} - LDraw Part Studio", self.file_name(), within, if self.dirty() { " •" } else { "" });
         if title != self.last_title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
             self.last_title = title;

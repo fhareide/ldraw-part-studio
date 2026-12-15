@@ -4,15 +4,16 @@
 //! - A click builds a triangle from the nearest open edge (an edge of one
 //!   face, or an edge line with no face), and the next click on its new side
 //!   makes the pair a quad when the four points are flat. Away from any open
-//!   edge, clicks draw a chain of edge lines.
+//!   edge, three clicks are the corners of a new triangle (a fourth beside
+//!   its new side makes it a quad). Draw makes faces only, never lines.
 //! - Dragging an open edge pulls out a quad; F fills the next face along a
 //!   hole; B on two edges bridges them; Shift+click deletes.
 //! - Points snap to vertices, then edges (and their middles), then the grid on
 //!   the working plane: the face under the pointer, a plane set by the user,
 //!   or the world plane facing the view. Ctrl turns snapping off, X/Y/Z lock
 //!   the direction from the last point, and a typed number is the length.
-//! - New faces get edge lines on their open edges and folds, conditional lines
-//!   on gentle folds, and lose those that end up inside a flat surface.
+//! - Only faces and the lines drawn as lines are made: no edge or conditional
+//!   lines on the new faces (the Edger adds those).
 
 use super::App;
 use crate::viewport::{ViewResult, project, ray};
@@ -20,10 +21,9 @@ use eframe::egui::{self, Color32, Pos2, Stroke};
 use glam::DVec3;
 use ldps_core::Dec;
 use ldps_core::Document;
-use ldps_core::edit::{cond_text, polygon_text};
 use ldps_core::mesh::{CONTEXT, ray_triangle};
 use ldps_core::model::{Kind, TextEdit, Vertex};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 type Edge = (Vertex, Vertex);
 
@@ -102,6 +102,8 @@ struct Cursor {
     vertex: Option<Vertex>,
     snap: Snap,
     plane: Plane,
+    /// The edge of this file it lies on (snapped to its middle or along it).
+    edge: Option<Edge>,
 }
 
 pub struct DrawState {
@@ -110,19 +112,28 @@ pub struct DrawState {
     pub plane: Option<Plane>,
     /// The next click on a face sets the plane to it.
     pub pick_plane: bool,
-    /// The last point of a chain of edge lines.
-    chain: Option<Vertex>,
+    /// The corners of a free face under way (away from open edges): three
+    /// make a triangle.
+    pub(super) free: Vec<Vertex>,
     /// The last triangle built from an edge: the next one may make it a quad.
     last_tri: Option<[Vertex; 3]>,
     /// An edge marked with B, to bridge to.
     bridge: Option<Edge>,
     /// Dragging an open edge out: the edge and where on it the drag began.
     drag: Option<(Edge, DVec3)>,
-    lock: Option<usize>,
-    typed: String,
+    pub(super) lock: Option<usize>,
+    pub(super) typed: String,
+    /// An open edge locked (Alt+click) as the base of the next triangle.
+    base: Option<Edge>,
+    /// What a click, a drag and Shift+click would do here, for the status bar.
+    pub hint: String,
     /// The open edges of the document, per version.
     open_cache: (u64, Vec<Edge>),
     cursor: Option<Cursor>,
+    /// Shift+A: adding this kind of item instead of drawing freely.
+    pub add: Option<super::add::AddKind>,
+    /// The points of the item being added so far.
+    pub add_points: Vec<Vertex>,
 }
 
 impl Default for DrawState {
@@ -132,14 +143,18 @@ impl Default for DrawState {
             plane_choice: PlaneChoice::Auto,
             plane: None,
             pick_plane: false,
-            chain: None,
+            free: vec![],
             last_tri: None,
             bridge: None,
             drag: None,
             lock: None,
             typed: String::new(),
+            base: None,
+            hint: String::new(),
             open_cache: (u64::MAX, vec![]),
             cursor: None,
+            add: None,
+            add_points: vec![],
         }
     }
 }
@@ -147,18 +162,20 @@ impl Default for DrawState {
 impl DrawState {
     /// A number is being typed or a line is under way: digit keys belong to Draw.
     pub fn busy(&self) -> bool {
-        self.on && (self.chain.is_some() || self.drag.is_some() || !self.typed.is_empty())
+        self.on && (!self.free.is_empty() || self.drag.is_some() || !self.typed.is_empty() || !self.add_points.is_empty())
     }
 
     /// Forget what is under way (on leaving Draw or changing file).
     pub fn reset(&mut self) {
-        self.chain = None;
+        self.free.clear();
         self.last_tri = None;
         self.bridge = None;
         self.drag = None;
         self.lock = None;
         self.typed.clear();
         self.pick_plane = false;
+        self.base = None;
+        self.add_points.clear();
     }
 }
 
@@ -166,7 +183,7 @@ fn key_of(a: Vertex, b: Vertex) -> Edge {
     if a.f() <= b.f() { (a, b) } else { (b, a) }
 }
 
-fn dv(v: &Vertex) -> DVec3 {
+pub(super) fn dv(v: &Vertex) -> DVec3 {
     DVec3::from(v.f())
 }
 
@@ -175,6 +192,16 @@ fn face_normal(p: &[DVec3]) -> DVec3 {
 }
 
 /// Whether four points (in order) make a convex quad flat within `max_deg`.
+/// A polygon facing the camera (its first corner kept).
+pub(super) fn facing(v: &[Vertex], eye: DVec3) -> Vec<Vertex> {
+    let p: Vec<DVec3> = v.iter().map(dv).collect();
+    let mut out = v.to_vec();
+    if p.len() >= 3 && face_normal(&p).dot(eye - p[0]) < 0.0 {
+        out[1..].reverse();
+    }
+    out
+}
+
 pub fn quad_ok(q: [DVec3; 4], max_deg: f64) -> bool {
     let n = |a: usize, b: usize, c: usize| (q[b] - q[a]).cross(q[c] - q[a]);
     let ns = [n(0, 1, 2), n(0, 2, 3), n(1, 2, 3), n(1, 3, 0)];
@@ -207,92 +234,6 @@ pub fn open_edges(doc: &Document) -> Vec<Edge> {
     out
 }
 
-/// Edge and conditional lines for `touched` edges after an edit, as LDraw
-/// wants them: an edge of one face gets an edge line; of two, an edge line
-/// where they fold more than `hard_deg`, a conditional line where they fold
-/// more than `flat_deg`, nothing where they are flat; of none (a face that
-/// was there went), its lines go too.
-pub fn auto_edges(doc: &Document, touched: &[Edge], hard_deg: f64, flat_deg: f64) -> Vec<TextEdit> {
-    let want: HashSet<Edge> = touched.iter().map(|(a, b)| key_of(*a, *b)).collect();
-    // Per edge: each face's normal, whether it runs a→b in that face, and a
-    // corner of the face off the edge (for a conditional line's control point).
-    let mut faces: HashMap<Edge, Vec<(DVec3, bool, Vertex)>> = HashMap::new();
-    let mut lines: HashMap<Edge, Vec<(usize, bool)>> = HashMap::new();
-    for (i, l) in doc.lines.iter().enumerate() {
-        let v = l.kind.vertices();
-        match &l.kind {
-            Kind::Tri(_) | Kind::Quad(_) => {
-                let p: Vec<DVec3> = v.iter().map(dv).collect();
-                let n = face_normal(&p);
-                for k in 0..v.len() {
-                    let (a, b) = (v[k], v[(k + 1) % v.len()]);
-                    let key = key_of(a, b);
-                    if want.contains(&key) {
-                        let off = v[(k + 2) % v.len()];
-                        faces.entry(key).or_default().push((n, key.0 == a, off));
-                    }
-                }
-            }
-            Kind::Line(_) | Kind::Cond(_) => {
-                let key = key_of(v[0], v[1]);
-                if want.contains(&key) {
-                    lines.entry(key).or_default().push((i, matches!(l.kind, Kind::Cond(_))));
-                }
-            }
-            _ => {}
-        }
-    }
-    let mut delete = vec![];
-    let mut insert = vec![];
-    let mut keys: Vec<&Edge> = want.iter().collect();
-    keys.sort_by(|a, b| (a.0.f(), a.1.f()).partial_cmp(&(b.0.f(), b.1.f())).unwrap_or(std::cmp::Ordering::Equal));
-    for key in keys {
-        let f = faces.get(key).map_or(&[][..], |v| v.as_slice());
-        // 0: nothing, 2: edge line, 5: conditional line (with its control points).
-        let goal: Option<(u8, Option<[Vertex; 2]>)> = match f {
-            [] => None,
-            [_] => Some((2, None)),
-            [(n1, d1, c1), (n2, d2, c2)] => {
-                // Faces wound the same way run a shared edge opposite ways.
-                let n2 = if d1 == d2 { -*n2 } else { *n2 };
-                let fold = n1.angle_between(n2).to_degrees();
-                if fold > hard_deg {
-                    Some((2, None))
-                } else if fold > flat_deg {
-                    Some((5, Some([*c1, *c2])))
-                } else {
-                    None
-                }
-            }
-            _ => continue, // more than two faces: leave it alone
-        };
-        let have = lines.get(key).map_or(&[][..], |v| v.as_slice());
-        match goal {
-            None => delete.extend(have.iter().map(|(i, _)| *i)),
-            Some((2, _)) => {
-                delete.extend(have.iter().filter(|(_, c)| *c).map(|(i, _)| *i));
-                if !have.iter().any(|(_, c)| !c) {
-                    insert.extend(polygon_text("24", &[key.0, key.1]));
-                }
-            }
-            Some((_, ctl)) => {
-                delete.extend(have.iter().filter(|(_, c)| !c).map(|(i, _)| *i));
-                if !have.iter().any(|(_, c)| *c)
-                    && let Some([c1, c2]) = ctl
-                {
-                    insert.push(cond_text(&[key.0, key.1, c1, c2]));
-                }
-            }
-        }
-    }
-    delete.sort_unstable();
-    delete.dedup();
-    let mut edits: Vec<TextEdit> = delete.into_iter().map(TextEdit::delete).collect();
-    if !insert.is_empty() {
-        edits.push(TextEdit { line: doc.lines.len(), remove: 0, insert });
-    }
-    edits
-}
 
 impl App {
     fn draw_round(&self, p: DVec3) -> Vertex {
@@ -356,7 +297,7 @@ impl App {
     /// Where the drawing anchors: the chain's last point, or where a drag began.
     fn draw_anchor(&self) -> Option<DVec3> {
         let d = &self.tools.draw;
-        d.drag.map(|(_, at)| at).or(d.chain.map(|c| dv(&c)))
+        d.drag.map(|(_, at)| at).or(d.free.last().map(dv)).or(d.add_points.last().map(dv))
     }
 
     fn draw_cursor(&mut self, v: &ViewResult, pos: Pos2, free: bool, plane: Option<Plane>) -> Option<Cursor> {
@@ -387,7 +328,7 @@ impl App {
                 })
                 .min_by(|a, b| (a.0, a.1).partial_cmp(&(b.0, b.1)).unwrap());
             if let Some((_, _, x)) = best {
-                return Some(Cursor { p: dv(&x), vertex: Some(x), snap: Snap::Vertex, plane });
+                return Some(Cursor { p: dv(&x), vertex: Some(x), snap: Snap::Vertex, plane, edge: None });
             }
             // A point on an edge: its middle when near it.
             let edges = self.mesh_edges().to_vec();
@@ -403,12 +344,12 @@ impl App {
                 let mid = sa.lerp(sb, 0.5);
                 if mid.distance(pos) < 8.0 {
                     let p = (dv(&a) + dv(&b)) * 0.5;
-                    return Some(Cursor { p: dv(&self.draw_round(p)), vertex: None, snap: Snap::Middle, plane });
+                    return Some(Cursor { p: dv(&self.draw_round(p)), vertex: None, snap: Snap::Middle, plane, edge: Some((a, b)) });
                 }
                 let ab = sb - sa;
                 let k = ((pos - sa).dot(ab) / ab.length_sq().max(1e-6)).clamp(0.0, 1.0) as f64;
                 let p = dv(&a).lerp(dv(&b), k);
-                return Some(Cursor { p: dv(&self.draw_round(p)), vertex: None, snap: Snap::Edge, plane });
+                return Some(Cursor { p: dv(&self.draw_round(p)), vertex: None, snap: Snap::Edge, plane, edge: Some((a, b)) });
             }
         }
         let (o, d) = ray(&vp, rect, pos);
@@ -437,54 +378,74 @@ impl App {
         } else if !free {
             p = plane.snap(p, grid);
         }
-        Some(Cursor { p: dv(&self.draw_round(p)), vertex: None, snap, plane })
+        Some(Cursor { p: dv(&self.draw_round(p)), vertex: None, snap, plane, edge: None })
     }
 
     fn cursor_vertex(&self, c: &Cursor) -> Vertex {
         c.vertex.unwrap_or_else(|| self.draw_round(c.p))
     }
 
-    /// A polygon facing the camera (its first corner kept).
     fn facing(v: &[Vertex], eye: DVec3) -> Vec<Vertex> {
-        let p: Vec<DVec3> = v.iter().map(dv).collect();
-        let mut out = v.to_vec();
-        if p.len() >= 3 && face_normal(&p).dot(eye - p[0]) < 0.0 {
-            out[1..].reverse();
-        }
-        out
+        facing(v, eye)
     }
 
-    /// Commit new faces and lines (and deletions) as one step, with the edge
-    /// lines worked out for every edge the faces touch.
-    fn draw_commit(&mut self, delete: &[usize], faces: Vec<Vec<Vertex>>, lines: Vec<Edge>, label: &str) {
+    /// Commit new faces (and deletions) as one step, in the colour for new
+    /// faces. Only faces: no edge or conditional lines are made (those come
+    /// from the Edger or Add). New faces get the adjust box, as Add's do.
+    fn draw_commit(&mut self, delete: &[usize], faces: Vec<Vec<Vertex>>, label: &str) {
+        let kinds: Vec<Kind> = faces
+            .iter()
+            .filter_map(|f| match f.as_slice() {
+                [a, b, c] => Some(Kind::Tri([*a, *b, *c])),
+                [a, b, c, d] => Some(Kind::Quad([*a, *b, *c, *d])),
+                _ => None,
+            })
+            .collect();
+        let n = kinds.len();
+        self.add_commit(delete.to_vec(), kinds, self.tools.new_colour.to_string(), label);
+        self.status = format!("{label}: {n} face(s)");
+    }
+
+    /// Split the edge `a`-`b` at `p`: the faces on it, and the edge and
+    /// conditional lines along it, keeping their colours and winding. With
+    /// `line_from`, an edge line from there to `p` comes in the same step.
+    fn draw_split(&mut self, a: Vertex, b: Vertex, p: Vertex) {
+        let mut edits = vec![];
+        let on = |x: &Vertex, y: &Vertex| (*x == a && *y == b) || (*x == b && *y == a);
+        for (i, l) in self.doc.lines.iter().enumerate() {
+            let col = l.colour_raw.as_str();
+            let new: Vec<Kind> = match &l.kind {
+                Kind::Line([x, y]) if on(x, y) => vec![Kind::Line([*x, p]), Kind::Line([p, *y])],
+                Kind::Cond([x, y, c1, c2]) if on(x, y) => vec![Kind::Cond([*x, p, *c1, *c2]), Kind::Cond([p, *y, *c1, *c2])],
+                Kind::Tri(_) | Kind::Quad(_) => {
+                    let v = l.kind.vertices();
+                    let Some(k) = (0..v.len()).find(|&k| on(&v[k], &v[(k + 1) % v.len()])) else { continue };
+                    // The corners from p round: p, then the edge's far end, ..., its near end.
+                    let w: Vec<Vertex> = std::iter::once(p).chain((1..=v.len()).map(|j| v[(k + j) % v.len()])).collect();
+                    if w.len() == 4 {
+                        vec![Kind::Tri([w[0], w[1], w[2]]), Kind::Tri([w[0], w[2], w[3]])]
+                    } else {
+                        // A triangle and a quad; the triangle on the side that
+                        // gives it the better shape.
+                        let tri_angle = |t: [Vertex; 3]| ldps_core::geometry::min_triangle_angle(t.map(|x| x.f()));
+                        let (t1, t2) = ([w[0], w[1], w[2]], [w[0], w[3], w[4]]);
+                        if tri_angle(t1) >= tri_angle(t2) {
+                            vec![Kind::Tri(t1), Kind::Quad([w[0], w[2], w[3], w[4]])]
+                        } else {
+                            vec![Kind::Quad([w[0], w[1], w[2], w[3]]), Kind::Tri(t2)]
+                        }
+                    }
+                }
+                _ => continue,
+            };
+            let insert = new.iter().map(|k| ldps_core::model::format_kind(col, k)).collect();
+            edits.push(TextEdit { line: i, remove: 1, insert });
+        }
         let mut doc = self.doc.clone();
-        let mut touched: Vec<Edge> = vec![];
-        for &i in delete {
-            if let Some(l) = doc.lines.get(i)
-                && matches!(l.kind, Kind::Tri(_) | Kind::Quad(_))
-            {
-                let v = l.kind.vertices();
-                touched.extend((0..v.len()).map(|k| (v[k], v[(k + 1) % v.len()])));
-            }
-        }
-        let mut insert = vec![];
-        for f in &faces {
-            touched.extend((0..f.len()).map(|k| (f[k], f[(k + 1) % f.len()])));
-            insert.extend(polygon_text("16", f));
-        }
-        for (a, b) in &lines {
-            insert.extend(polygon_text("24", &[*a, *b]));
-        }
-        let mut edits: Vec<TextEdit> = delete.iter().map(|&i| TextEdit::delete(i)).collect();
-        if !insert.is_empty() {
-            edits.push(TextEdit { line: doc.lines.len(), remove: 0, insert });
-        }
         doc.apply(&edits);
-        let (hard, flat) = (self.settings.edger_hard_deg, self.settings.edger_flat_deg);
-        let more = auto_edges(&doc, &touched, hard, flat);
-        doc.apply(&more);
+        let label = "Split edge";
         self.commit(doc.to_text(), label);
-        self.status = format!("{label}: {} face(s), {} line(s)", faces.len(), lines.len());
+        self.status = format!("{label}: the edge split at {} {} {}", p.x, p.y, p.z);
     }
 
     /// A click in Draw.
@@ -504,19 +465,49 @@ impl App {
             return;
         }
         self.tools.draw.typed.clear();
-        // A chain of edge lines under way goes on.
-        if let Some(prev) = self.tools.draw.chain {
-            if prev != p {
-                self.draw_commit(&[], vec![], vec![(prev, p)], "Draw line");
-                self.tools.draw.chain = Some(p);
+        // An axis lock holds for one point, as in Add.
+        self.tools.draw.lock = None;
+        // A point on an edge (not one of its ends) splits it.
+        let split = c.edge.filter(|(a, b)| *a != p && *b != p);
+        // A free face under way: the next corner (an edge under it is split
+        // there); the third makes the triangle.
+        if !self.tools.draw.free.is_empty() {
+            if self.tools.draw.free.contains(&p) {
+                self.status = "Draw: that corner is already used".into();
+                return;
             }
+            if let Some((a, b)) = split {
+                self.draw_split(a, b, p);
+            }
+            self.tools.draw.free.push(p);
+            self.draw_free_progress(eye);
+            return;
+        }
+        // A locked base: the triangle on it, wherever the point is.
+        if let Some((a, b)) = self.tools.draw.base {
+            if a == p || b == p || face_normal(&[dv(&a), dv(&b), dv(&p)]).length() < 1e-9 {
+                self.status = "Draw: that point is in line with the locked edge; click away from it".into();
+                return;
+            }
+            let tri = Self::facing(&[a, b, p], eye);
+            self.draw_commit(&[], vec![tri.clone()], "Draw triangle");
+            self.tools.draw.last_tri = Some([tri[0], tri[1], tri[2]]);
+            self.tools.draw.base = None;
+            return;
+        }
+        // On an edge: split it there, and the new vertex is a free face's
+        // first corner.
+        if let Some((a, b)) = split {
+            self.draw_split(a, b, p);
+            self.tools.draw.free = vec![p];
+            self.tools.draw.last_tri = None;
             return;
         }
         let edge = self.open_edge_at(v, pos, 60.0, true).filter(|(a, b)| *a != p && *b != p);
         let Some((a, b)) = edge else {
-            self.tools.draw.chain = Some(p);
+            self.tools.draw.free = vec![p];
             self.tools.draw.last_tri = None;
-            self.status = "Draw: click the next point (Enter, right-click or Esc ends the line; a typed number is its length)".into();
+            self.status = "Draw: click two more corners for a triangle (Esc or right-click drops them; a typed number is a side's length)".into();
             return;
         };
         // The last triangle and this one may make a flat quad.
@@ -536,7 +527,7 @@ impl App {
                 })
             {
                 let quad = Self::facing(&q, eye);
-                self.draw_commit(&[i], vec![quad], vec![], "Draw quad");
+                self.draw_commit(&[i], vec![quad], "Draw quad");
                 self.tools.draw.last_tri = None;
                 return;
             }
@@ -546,8 +537,58 @@ impl App {
             return;
         }
         let tri = Self::facing(&[a, b, p], eye);
-        self.draw_commit(&[], vec![tri.clone()], vec![], "Draw triangle");
+        self.draw_commit(&[], vec![tri.clone()], "Draw triangle");
         self.tools.draw.last_tri = Some([tri[0], tri[1], tri[2]]);
+    }
+
+    /// A free face's corners so far: three make the triangle (facing the
+    /// camera); fewer wait for clicks.
+    fn draw_free_progress(&mut self, eye: DVec3) {
+        if self.tools.draw.free.len() < 3 {
+            self.status = format!("Draw: click corner {} of the triangle", self.tools.draw.free.len() + 1);
+            return;
+        }
+        let f = std::mem::take(&mut self.tools.draw.free);
+        if face_normal(&[dv(&f[0]), dv(&f[1]), dv(&f[2])]).length() < 1e-9 {
+            self.status = "Draw: the three corners are in a line; nothing added".into();
+            return;
+        }
+        let tri = Self::facing(&f[..3], eye);
+        self.draw_commit(&[], vec![tri.clone()], "Draw triangle");
+        self.tools.draw.last_tri = Some([tri[0], tri[1], tri[2]]);
+        self.status = "Draw: triangle added; click beside its new side for a quad".into();
+    }
+
+    /// On entering Draw, as Add does: 1 to 3 selected vertices are the first
+    /// corners of a triangle (3 make it at once).
+    pub(super) fn draw_seed_from_selection(&mut self) {
+        let n = self.sel.verts.len();
+        if !(1..=3).contains(&n) || !matches!(self.tools.mode, super::tools::EditMode::Vertices | super::tools::EditMode::Edges) {
+            return;
+        }
+        self.tools.draw.free = self.sel.verts.clone();
+        let eye = self.viewport.camera.eye();
+        self.draw_free_progress(eye);
+    }
+
+    /// Alt+click: lock the open edge under the pointer as the base of the next
+    /// triangle, or let the locked one go.
+    fn draw_lock_base(&mut self, v: &ViewResult, pos: Pos2, c: &Cursor) {
+        let open = self.open_edges_cached();
+        let under = c.edge.map(|(a, b)| key_of(a, b)).filter(|e| open.contains(e)).or_else(|| self.open_edge_at(v, pos, 12.0, false));
+        let d = &mut self.tools.draw;
+        match under {
+            Some(e) if d.base.map(|(a, b)| key_of(a, b)) == Some(key_of(e.0, e.1)) => {
+                d.base = None;
+                self.status = "Draw: the edge is free again".into();
+            }
+            Some(e) => {
+                d.base = Some(e);
+                d.free.clear();
+                self.status = "Draw: edge locked; click where the triangle's third point goes".into();
+            }
+            None => self.status = "Draw: Alt+click an open edge (a side of only one face) to build from it".into(),
+        }
     }
 
     /// The quad a drag of `edge` by `d` makes.
@@ -617,7 +658,7 @@ impl App {
             vec![a, b, c]
         };
         let face = Self::facing(&face, v.eye);
-        self.draw_commit(&[], vec![face], vec![], "Fill");
+        self.draw_commit(&[], vec![face], "Fill");
     }
 
     /// B: mark an open edge, then bridge it to a second one.
@@ -648,13 +689,13 @@ impl App {
             vec![vec![q[0], q[1], q[2]], vec![q[0], q[2], q[3]]]
         };
         let faces = faces.into_iter().map(|f| Self::facing(&f, v.eye)).collect();
-        self.draw_commit(&[], faces, vec![], "Bridge");
+        self.draw_commit(&[], faces, "Bridge");
     }
 
     /// Shift+click: delete the line or face under the pointer.
     fn draw_delete(&mut self, v: &ViewResult, pos: Pos2) {
         let Some(i) = self.draw_hover_line(v, pos) else { return };
-        self.draw_commit(&[i], vec![], vec![], "Delete");
+        self.draw_commit(&[i], vec![], "Delete");
         self.tools.draw.last_tri = None;
     }
 
@@ -747,9 +788,32 @@ impl App {
         };
         self.tools.draw.cursor = cursor;
 
+        // Shift+A: clicks give the points of the item being added.
+        if self.tools.draw.add.is_some() {
+            if key(egui::Key::Escape) || resp.secondary_clicked() {
+                let d = &mut self.tools.draw;
+                if d.add_points.is_empty() && d.typed.is_empty() {
+                    self.end_add();
+                    self.status = "Add: done".into();
+                } else {
+                    d.reset();
+                    self.status = "Add: points dropped (Esc again stops)".into();
+                }
+                return;
+            }
+            let enter = key(egui::Key::Enter) && !self.tools.draw.typed.is_empty();
+            if (enter || resp.clicked())
+                && let Some(c) = cursor
+            {
+                let p = self.cursor_vertex(&c);
+                self.add_point(p);
+            }
+            return;
+        }
+
         if key(egui::Key::Escape) {
             let d = &mut self.tools.draw;
-            if d.chain.is_some() || d.drag.is_some() || d.bridge.is_some() || d.pick_plane || !d.typed.is_empty() {
+            if !d.free.is_empty() || d.drag.is_some() || d.bridge.is_some() || d.pick_plane || !d.typed.is_empty() || d.base.is_some() {
                 d.reset();
                 self.status = "Draw: stopped".into();
             } else {
@@ -762,13 +826,13 @@ impl App {
             match (cursor, hover, self.tools.draw.typed.is_empty()) {
                 (Some(c), Some(p), false) => self.draw_click(v, p, c),
                 _ => {
-                    self.tools.draw.chain = None;
+                    self.tools.draw.free.clear();
                     self.tools.draw.lock = None;
                 }
             }
         }
         if resp.secondary_clicked() {
-            self.tools.draw.chain = None;
+            self.tools.draw.free.clear();
             self.tools.draw.lock = None;
             self.tools.draw.typed.clear();
         }
@@ -781,7 +845,7 @@ impl App {
             }
         }
         // Dragging an open edge pulls out a quad.
-        if !alt && resp.drag_started_by(egui::PointerButton::Primary) && self.tools.draw.chain.is_none() {
+        if !alt && resp.drag_started_by(egui::PointerButton::Primary) && self.tools.draw.free.is_empty() {
             let press = ui.input(|i| i.pointer.press_origin());
             if let Some(p0) = press
                 && let Some(e) = self.open_edge_at(v, p0, 8.0, false)
@@ -803,7 +867,7 @@ impl App {
                 let q = self.extrude_quad(edge, c.p - at, c.vertex);
                 if dv(&q[3]).distance(dv(&q[0])) > 1e-9 && quad_ok(q.map(|x| dv(&x)), 179.0) {
                     let face = Self::facing(&q, v.eye);
-                    self.draw_commit(&[], vec![face], vec![], "Extrude");
+                    self.draw_commit(&[], vec![face], "Extrude");
                 }
             }
             self.tools.draw.typed.clear();
@@ -813,6 +877,8 @@ impl App {
         {
             if shift {
                 self.draw_delete(v, p);
+            } else if alt {
+                self.draw_lock_base(v, p, &c);
             } else {
                 self.draw_click(v, p, c);
             }
@@ -828,12 +894,25 @@ impl App {
         let Some(c) = self.tools.draw.cursor else { return };
         let hover = self.tools.last_pointer;
         // A patch of grid on the plane, fading out from the pointer.
-        let grid = if self.tools.grid > 0.0 { self.tools.grid } else { 20.0 };
+        // Sized on screen: about 120 px round the pointer, and no closer than
+        // 8 px between lines (every 5th or 10th step shows instead).
+        let mut grid = if self.tools.grid > 0.0 { self.tools.grid } else { 20.0 };
         let pl = c.plane;
+        let px = |g: f64| match (s(c.p), s(c.p + pl.u * g), s(c.p + pl.v * g)) {
+            (Some(a), Some(b), Some(d)) => a.distance(b).max(a.distance(d)),
+            _ => 0.0,
+        };
+        for m in [5.0, 2.0, 5.0, 2.0, 5.0, 2.0] {
+            if px(grid) >= 8.0 {
+                break;
+            }
+            grid *= m;
+        }
+        let step_px = px(grid).max(1.0);
         let w = c.p - pl.origin;
         let (cu, cv) = ((w.dot(pl.u) / grid).round(), (w.dot(pl.v) / grid).round());
         let base = pl.origin + pl.u * cu * grid + pl.v * cv * grid + pl.normal() * (w.dot(pl.normal()));
-        let n = 6i32;
+        let n = ((120.0 / step_px).ceil() as i32).clamp(1, 6);
         for k in -n..=n {
             let fade = 1.0 - (k.abs() as f32 / (n as f32 + 1.0));
             let col = Color32::from_white_alpha((70.0 * fade) as u8);
@@ -851,7 +930,9 @@ impl App {
         // The open edge a click builds from (or the line under way).
         let target = |p: DVec3| s(p);
         let shift = painter.ctx().input(|i| i.modifiers.shift);
-        if shift {
+        if self.tools.draw.add.is_some() {
+            self.add_preview(painter, v, c.p);
+        } else if shift {
             if let Some(h) = hover
                 && let Some(i) = self.draw_hover_line(v, h)
             {
@@ -870,19 +951,35 @@ impl App {
             if pts.len() == 4 {
                 painter.add(egui::Shape::convex_polygon(pts, preview.gamma_multiply(0.25), Stroke::new(1.5, preview)));
             }
-        } else if let Some(prev) = self.tools.draw.chain {
-            if let (Some(a), Some(b)) = (target(dv(&prev)), target(c.p)) {
-                painter.line_segment([a, b], Stroke::new(2.0, preview));
-            }
+        } else if !self.tools.draw.free.is_empty() {
+            let mut pts: Vec<DVec3> = self.tools.draw.free.iter().map(dv).collect();
+            pts.push(c.p);
+            super::add::poly_preview(painter, v, &pts, true);
         } else if let Some(h) = hover {
             let p = self.cursor_vertex(&c);
-            if let Some((a, b)) = self.open_edge_at(v, h, 60.0, true).filter(|(a, b)| *a != p && *b != p) {
+            let locked = self.tools.draw.base;
+            // On an edge (not locked): only the snap mark; the click splits it.
+            let from = match locked {
+                Some(e) => Some(e),
+                None if c.edge.is_some() => None,
+                None => self.open_edge_at(v, h, 60.0, true),
+            };
+            let flat = |(a, b): Edge| a == p || b == p || face_normal(&[dv(&a), dv(&b), dv(&p)]).length() < 1e-9;
+            if let Some((a, b)) = locked
+                && let (Some(sa), Some(sb)) = (target(dv(&a)), target(dv(&b)))
+            {
+                painter.line_segment([sa, sb], Stroke::new(4.0, Color32::from_rgb(255, 160, 60)));
+            }
+            if let Some((a, b)) = from.filter(|e| !flat(*e)) {
                 let pts: Vec<Pos2> = [a, b, p].iter().filter_map(|x| target(dv(x))).collect();
                 if pts.len() == 3 {
-                    painter.add(egui::Shape::convex_polygon(pts.clone(), preview.gamma_multiply(0.22), Stroke::NONE));
-                    painter.line_segment([pts[0], pts[1]], Stroke::new(3.0, preview));
-                    painter.line_segment([pts[1], pts[2]], Stroke::new(1.0, preview));
-                    painter.line_segment([pts[2], pts[0]], Stroke::new(1.0, preview));
+                    painter.add(egui::Shape::convex_polygon(pts.clone(), preview.gamma_multiply(0.18), Stroke::NONE));
+                    if locked.is_none() {
+                        painter.line_segment([pts[0], pts[1]], Stroke::new(2.0, preview));
+                    }
+                    for (x, y) in [(pts[1], pts[2]), (pts[2], pts[0])] {
+                        painter.extend(egui::Shape::dashed_line(&[x, y], Stroke::new(1.5, preview), 5.0, 4.0));
+                    }
                 }
             }
         }
@@ -926,6 +1023,36 @@ impl App {
                 painter.text(p + egui::vec2(10.0, 10.0), egui::Align2::LEFT_TOP, label, egui::FontId::proportional(11.0), Color32::WHITE);
             }
         }
+        self.tools.draw.hint = if self.tools.draw.add.is_some() { self.add_hint() } else { self.draw_hint(v, &c) };
+    }
+
+    /// What the next click would do, for the status bar.
+    fn draw_hint(&mut self, v: &ViewResult, c: &Cursor) -> String {
+        let d = &self.tools.draw;
+        if d.drag.is_some() {
+            return "Release: extrude the edge here · X/Y/Z lock a direction · type a length".into();
+        }
+        if !d.free.is_empty() {
+            let on = if c.edge.is_some() { " (splits the edge there)" } else { "" };
+            return format!(
+                "Click: corner {} of the triangle{on} · Esc or right-click: drop the corners · type a length · X/Y/Z lock",
+                d.free.len() + 1
+            );
+        }
+        if d.base.is_some() {
+            return "Click: the triangle's third point on the locked edge · Alt+click the edge or Esc: let it go".into();
+        }
+        if c.edge.is_some() {
+            let open = self.open_edges_cached();
+            let lock = if c.edge.is_some_and(|(a, b)| open.contains(&key_of(a, b))) { " · Alt+click: lock this edge as a base" } else { "" };
+            return format!("Click: split the edge here and start a face from it{lock} · Shift+click: delete");
+        }
+        let near = self.tools.last_pointer.and_then(|h| self.open_edge_at(v, h, 60.0, true)).is_some();
+        if near {
+            "Click: a triangle from the highlighted edge · Drag an open edge: extrude · Alt+click an edge: lock it · Shift+click: delete".into()
+        } else {
+            "Click: a triangle's first corner · F: fill a hole · B: bridge two edges · Shift+click: delete".into()
+        }
     }
 }
 
@@ -949,25 +1076,6 @@ mod tests {
         let e = open_edges(&d);
         // Two triangles share one edge: four open edges, plus the lone line.
         assert_eq!(e.len(), 5);
-    }
-
-    #[test]
-    fn edges_follow_the_faces() {
-        // A flat square of two triangles: the diagonal needs no line; its border does.
-        let d = doc("3 16 0 0 0 10 0 0 10 0 10\n3 16 0 0 0 10 0 10 0 0 10\n");
-        let v: Vec<Vertex> = d.lines[0].kind.vertices().to_vec();
-        let w: Vec<Vertex> = d.lines[1].kind.vertices().to_vec();
-        let touched = vec![(v[0], v[1]), (v[1], v[2]), (v[2], v[0]), (w[1], w[2]), (w[2], w[0])];
-        let edits = auto_edges(&d, &touched, 50.0, 0.5);
-        let mut after = d.clone();
-        after.apply(&edits);
-        let lines = after.lines.iter().filter(|l| matches!(l.kind, Kind::Line(_))).count();
-        assert_eq!(lines, 4);
-        // Folded up by 90°: the shared edge becomes an edge line too.
-        let f = doc("3 16 0 0 0 10 0 0 10 0 10\n3 16 0 0 0 10 0 10 0 -10 0\n");
-        let v: Vec<Vertex> = f.lines[0].kind.vertices().to_vec();
-        let edits = auto_edges(&f, &[(v[0], v[2])], 50.0, 0.5);
-        assert_eq!(edits.len(), 1);
     }
 
     #[test]

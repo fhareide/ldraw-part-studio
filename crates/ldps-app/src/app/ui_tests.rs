@@ -9,6 +9,7 @@ use xform::{Lock, Orient, Xform};
 use crate::viewport::{ViewResult, look_at_rh, perspective_rh, project};
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, pos2};
 use glam::{DMat4, DVec3};
+use std::collections::BTreeSet;
 
 const W: f32 = 800.0;
 const H: f32 = 600.0;
@@ -149,6 +150,13 @@ impl Harness {
     }
 
     /// The geometry lines of the file (no header, no blanks).
+    /// Every face line selected (primitives mode).
+    fn select_faces(&mut self) {
+        let faces = (0..self.app.doc.lines.len())
+            .filter(|&i| matches!(self.app.doc.lines[i].kind, ldps_core::model::Kind::Tri(_) | ldps_core::model::Kind::Quad(_)));
+        self.app.sel.lines = faces.collect();
+    }
+
     fn body(&self) -> Vec<String> {
         self.app.text.lines().filter(|l| !l.is_empty() && !l.starts_with('0')).map(|l| l.to_string()).collect()
     }
@@ -339,7 +347,7 @@ fn gizmo_arrow_drag_moves_along_its_axis() {
     assert_eq!(h.app.tools.gizmo, Some(Xform::Rotate), "Shift+R: the rotate gizmo");
     h.key_with(Key::R, Modifiers::SHIFT);
     assert_eq!(h.app.tools.gizmo, None, "again: hidden");
-    h.key_with(Key::G, Modifiers::SHIFT);
+    h.app.run(&h.ctx.clone(), Action::GizmoMove); // Shift+G is Select similar now
     assert_eq!(h.app.tools.gizmo, Some(Xform::Move));
     let c = DVec3::new(40.0, 0.0, 0.0);
     let handles = xform::handles(Xform::Move, &h.vp, h.rect, c, glam::DMat3::IDENTITY, h.forward);
@@ -366,27 +374,32 @@ fn d_toggles_draw_and_select_modes_leave_it() {
 }
 
 #[test]
-fn draw_chain_then_triangle_then_quad() {
+fn draw_free_triangle_then_quad_and_no_lines() {
     let mut h = Harness::new("");
     h.key(Key::D);
-    // A chain of two edge lines.
+    // Away from edges: three clicks are a triangle's corners.
     h.click(h.at([0.0, 0.0, 0.0]));
     h.click(h.at([40.0, 0.0, 0.0]));
+    assert_eq!(h.body().len(), 0, "nothing until the third corner: {:?}", h.body());
     h.click(h.at([40.0, 40.0, 0.0]));
-    h.key(Key::Enter);
-    assert_eq!(h.count("2"), 2, "{:?}", h.body());
-    // A triangle from the first line.
-    h.click(h.at([0.0, -40.0, 0.0]));
-    assert_eq!(h.count("3"), 1, "a triangle from the open edge: {:?} ({})", h.body(), h.app.status);
-    // And the next point on its new side makes a flat quad.
-    h.click(h.at([40.0, -40.0, 0.0]));
+    assert_eq!(h.count("3"), 1, "{:?} ({})", h.body(), h.app.status);
+    // The next point beside its new side makes a flat quad.
+    h.click(h.at([0.0, 40.0, 0.0]));
     assert_eq!((h.count("3"), h.count("4")), (0, 1), "the triangle became a quad: {:?} ({})", h.body(), h.app.status);
-    // Edge lines on the quad's border, none inside.
-    let edges = h.count("2");
-    assert!(edges >= 4, "edge lines on the border: {:?}", h.body());
+    // Faces only.
+    assert_eq!((h.count("2"), h.count("5")), (0, 0), "{:?}", h.body());
     // Undo one step: back to the triangle.
     h.app.undo();
     assert_eq!((h.count("3"), h.count("4")), (1, 0));
+}
+
+#[test]
+fn draw_from_an_edge_line_makes_a_triangle() {
+    let mut h = Harness::new("2 24 0 0 0 40 0 0\n");
+    h.key(Key::D);
+    h.click(h.at([20.0, -40.0, 0.0]));
+    assert_eq!(h.count("3"), 1, "a triangle from the open edge: {:?} ({})", h.body(), h.app.status);
+    assert_eq!(h.count("2"), 1, "the line stays, nothing added: {:?}", h.body());
 }
 
 #[test]
@@ -398,8 +411,9 @@ fn draw_typed_length_along_a_locked_axis() {
     h.hover(h.at([10.0, 7.0, 0.0]));
     h.typed("35");
     h.key(Key::Enter);
-    h.key(Key::Escape);
-    assert_eq!(h.body(), vec!["2 24 0 0 0 35 0 0".to_string()], "{}", h.app.status);
+    h.click(h.at([0.0, 40.0, 0.0]));
+    assert_eq!(h.count("3"), 1, "{:?} ({})", h.body(), h.app.status);
+    assert!(h.body()[0].contains(" 35 0 0"), "the second corner 35 along X: {:?}", h.body());
 }
 
 #[test]
@@ -411,8 +425,8 @@ fn draw_drag_extrudes_an_open_edge() {
     h.drag(edge, to);
     assert_eq!(h.count("4"), 2, "a second quad pulled out: {:?} ({})", h.body(), h.app.status);
     assert!(h.body().iter().any(|l| l.starts_with("4 16") && l.contains("80 40 0") && l.contains("80 0 0")), "{:?}", h.body());
-    // The shared edge between two flat faces has no edge line.
-    assert!(!h.body().iter().any(|l| l.starts_with("2 ") && l.contains("40 0 0") && l.contains("40 40 0")), "{:?}", h.body());
+    // Draw makes faces only: no edge lines anywhere.
+    assert_eq!(h.count("2"), 0, "{:?}", h.body());
 }
 
 #[test]
@@ -483,28 +497,521 @@ fn shift_x_keeps_the_move_off_x() {
 }
 
 #[test]
-fn draw_esc_ends_the_chain_then_leaves() {
+fn draw_esc_drops_the_corners_then_leaves() {
     let mut h = Harness::new("");
     h.key(Key::D);
     h.click(h.at([0.0, 0.0, 0.0]));
     h.click(h.at([40.0, 0.0, 0.0]));
     h.key(Key::Escape);
-    assert!(h.app.tools.draw.on, "the first Esc only ends the line");
-    // A click now starts a new chain instead of adding to the old one.
-    h.click(h.at([0.0, 80.0, 0.0]));
-    h.click(h.at([40.0, 80.0, 0.0]));
-    assert_eq!(h.count("2"), 2, "{:?}", h.body());
-    h.key(Key::Escape);
+    assert!(h.app.tools.draw.on && !h.app.tools.draw.busy(), "the first Esc only drops the corners");
+    // A new triangle starts fresh.
+    for p in [[0.0, 50.0, 0.0], [40.0, 50.0, 0.0], [0.0, 80.0, 0.0]] {
+        h.click(h.at(p));
+    }
+    assert_eq!(h.count("3"), 1, "{:?}", h.body());
+    assert!(!h.body()[0].contains("40 0 0"), "{:?}", h.body());
     h.key(Key::Escape);
     assert!(!h.app.tools.draw.on, "a second Esc leaves Draw");
 }
 
 #[test]
-fn draw_triangle_far_from_a_short_edge_starts_a_line() {
-    // Far from every edge (more than its length away): a new line, not a stretched triangle.
+fn draw_triangle_far_from_a_short_edge_starts_a_free_face() {
+    // Far from every edge (more than its length away): a new face's corner, not a stretched triangle.
     let mut h = Harness::new("2 24 0 0 0 10 0 0\n");
     h.key(Key::D);
     h.click(h.at([5.0, 80.0, 0.0]));
     assert_eq!(h.count("3"), 0, "{:?}", h.body());
-    assert!(h.app.tools.draw.busy(), "a chain started");
+    assert!(h.app.tools.draw.busy(), "a free face started");
+}
+
+/// Every character in the app's string literals can be drawn: no boxes for
+/// missing glyphs (egui 0.38 only loads its emoji fonts with a feature).
+#[test]
+fn every_character_in_the_interface_has_a_glyph() {
+    fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                walk(&p, out);
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                out.push(p);
+            }
+        }
+    }
+    let ctx = egui::Context::default();
+    ctx.run_ui(egui::RawInput::default(), |_| {}).drop_without_applying_deltas();
+    let mut files = vec![];
+    walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
+    let mut missing = vec![];
+    for f in files {
+        let text = std::fs::read_to_string(&f).unwrap();
+        for (n, line) in text.lines().enumerate() {
+            if line.trim_start().starts_with("//") {
+                continue;
+            }
+            // The characters inside string literals on this line.
+            let mut inside = false;
+            let mut prev = ' ';
+            for c in line.chars() {
+                if c == '"' && prev != '\\' {
+                    inside = !inside;
+                } else if inside && !c.is_ascii() && c != '\u{fe0f}' {
+                    let ok = ctx.fonts_mut(|fonts| fonts.has_glyph(&egui::FontId::proportional(14.0), c));
+                    if !ok {
+                        missing.push(format!("{c} (U+{:04X}) at {}:{}", c as u32, f.file_name().unwrap().to_string_lossy(), n + 1));
+                    }
+                }
+                prev = c;
+            }
+        }
+    }
+    assert!(missing.is_empty(), "no glyph for:\n{}", missing.join("\n"));
+}
+
+#[test]
+fn s_with_an_axis_flattens_at_the_middle_and_stops_there() {
+    // A slanted quad's bottom edge: two vertices at different heights.
+    let mut h = Harness::new("4 16 0 0 0 40 10 0 40 40 0 0 40 0\n");
+    h.key(Key::Num1);
+    h.click(h.at([0.0, 0.0, 0.0]));
+    h.click_with(h.at([40.0, 10.0, 0.0]), Modifiers::SHIFT);
+    assert_eq!(h.app.sel.verts.len(), 2, "{}", h.app.status);
+    let c = h.at([20.0, 5.0, 0.0]);
+    h.hover(c + egui::vec2(0.0, 100.0));
+    h.key(Key::S);
+    h.key(Key::Y);
+    // Right onto the middle: scale 0, both at the middle's height.
+    h.hover(c);
+    assert!(h.app.status.starts_with("Scale 0.000"), "{}", h.app.status);
+    // On past the middle: still 0, not growing again or turning over.
+    h.hover(c - egui::vec2(0.0, 100.0));
+    assert!(h.app.status.starts_with("Scale 0.000"), "{}", h.app.status);
+    h.click(h.pointer);
+    assert_eq!(h.body()[0], "4 16 0 5 0 40 5 0 40 40 0 0 40 0");
+}
+
+#[test]
+fn emulated_numpad_changes_views_like_blender() {
+    let mut h = Harness::new(SQUARE);
+    // Off: the top-row 1 is the vertex select mode, not a view.
+    h.app.viewport.camera.yaw = 0.3;
+    h.key(Key::Num1);
+    assert_eq!(h.app.tools.mode, EditMode::Vertices);
+    assert!((h.app.viewport.camera.yaw - 0.3).abs() < 1e-9);
+
+    h.app.settings.emulate_numpad = true;
+    h.app.tools.mode = EditMode::Primitives;
+    let deg = |r: f64| r.to_degrees().round();
+    h.key(Key::Num1);
+    let c = h.app.viewport.camera;
+    assert_eq!((deg(c.yaw), deg(c.pitch)), (0.0, 0.0), "front");
+    assert!(c.ortho, "an axis view is orthographic");
+    assert_eq!(h.app.tools.mode, EditMode::Primitives, "the select mode stays");
+
+    h.key_with(Key::Num7, Modifiers::COMMAND);
+    let c = h.app.viewport.camera;
+    assert_eq!(deg(c.pitch), -90.0, "Ctrl+7 is the bottom");
+
+    h.key(Key::Num3);
+    assert_eq!(deg(h.app.viewport.camera.yaw), 90.0, "right");
+    h.key(Key::Num9);
+    assert_eq!(deg(h.app.viewport.camera.yaw), 270.0, "9: the other side");
+
+    // Orbiting a step leaves the axis view's orthographic.
+    h.key(Key::Num8);
+    let c = h.app.viewport.camera;
+    assert_eq!(deg(c.pitch), 15.0);
+    assert!(!c.ortho);
+    h.key(Key::Num5);
+    assert!(h.app.viewport.camera.ortho, "5 toggles");
+}
+
+#[test]
+fn alt_snaps_to_the_nearest_axis_view() {
+    use crate::viewport::snap_to_axis_view;
+    let deg = |(y, p): (f64, f64)| (y.to_degrees().round(), p.to_degrees().round());
+    assert_eq!(deg(snap_to_axis_view(0.2, 0.3)), (0.0, 0.0));
+    assert_eq!(deg(snap_to_axis_view(1.3, -0.2)), (90.0, 0.0));
+    assert_eq!(deg(snap_to_axis_view(-2.0, 1.0)), (-90.0, 90.0));
+    assert_eq!(deg(snap_to_axis_view(3.0, -1.2)), (180.0, -90.0));
+}
+
+/// 4 × 2 quads, 10 apart, in the XY plane, seen from the front.
+fn quad_grid() -> String {
+    let mut s = String::new();
+    for x in 0..4 {
+        for y in 0..2 {
+            let (x0, x1, y0, y1) = (x * 10, x * 10 + 10, y * 10, y * 10 + 10);
+            s += &format!("4 16 {x0} {y0} 0 {x1} {y0} 0 {x1} {y1} 0 {x0} {y1} 0\n");
+        }
+    }
+    s
+}
+
+fn picked(h: &Harness) -> BTreeSet<(i64, i64)> {
+    h.app.sel.verts.iter().map(|v| (v.f()[0].round() as i64, v.f()[1].round() as i64)).collect()
+}
+
+#[test]
+fn double_click_selects_the_edge_loop_and_alt_ctrl_the_ring() {
+    let mut h = Harness::new(&quad_grid());
+    h.app.tools.mode = EditMode::Edges;
+    let p = h.at([15.0, 10.0, 0.0]);
+    h.click(p);
+    h.click(p);
+    let row: BTreeSet<(i64, i64)> = (0..5).map(|k| (k * 10, 10)).collect();
+    assert_eq!(picked(&h), row, "the whole middle row");
+
+    // Alt+click does the same; Ctrl+Alt+click the ring across it.
+    h.app.sel = Selection::default();
+    h.click_with(h.at([5.0, 10.0, 0.0]), Modifiers::ALT);
+    assert_eq!(picked(&h), row);
+    h.click_with(h.at([10.0, 5.0, 0.0]), Modifiers::ALT | Modifiers::COMMAND);
+    let ring: BTreeSet<(i64, i64)> = (0..5).flat_map(|k| [(k * 10, 0), (k * 10, 10)]).collect();
+    assert_eq!(picked(&h), ring, "the upright edges of the bottom row");
+}
+
+#[test]
+fn ctrl_click_selects_the_shortest_path_and_shift_click_toggles() {
+    let mut h = Harness::new(&quad_grid());
+    h.app.tools.mode = EditMode::Vertices;
+    h.click(h.at([0.0, 0.0, 0.0]));
+    h.click_with(h.at([40.0, 0.0, 0.0]), Modifiers::COMMAND);
+    assert_eq!(picked(&h).len(), 5, "along the bottom");
+    // (Not the middle one: the move gizmo sits on it.)
+    h.click_with(h.at([10.0, 0.0, 0.0]), Modifiers::SHIFT);
+    assert_eq!(picked(&h).len(), 4, "Shift+click takes one off again");
+}
+
+#[test]
+fn select_similar_coplanar_more_and_less() {
+    // The grid, plus a face bent back from its right side.
+    let body = quad_grid() + "4 16 40 0 0 40 0 10 40 10 10 40 10 0\n";
+    let mut h = Harness::new(&body);
+    h.key(Key::Num3); // faces
+    h.click(h.at([5.0, 5.0, 0.0]));
+    assert_eq!(h.app.sel.lines.len(), 1);
+    h.app.run(&h.ctx.clone(), Action::SimilarCoplanar);
+    assert_eq!(h.app.sel.lines.len(), 8, "the grid, not the bent face");
+
+    h.app.tools.mode = EditMode::Vertices;
+    h.app.sel = Selection::default();
+    h.click(h.at([20.0, 10.0, 0.0]));
+    h.app.run(&h.ctx.clone(), Action::SelectMore);
+    assert_eq!(picked(&h).len(), 9);
+    // Less keeps what touches nothing unselected: the grid's top and bottom
+    // edges have nothing beyond them (as in Blender).
+    h.app.run(&h.ctx.clone(), Action::SelectLess);
+    assert_eq!(picked(&h), [(20, 0), (20, 10), (20, 20)].into());
+}
+
+#[test]
+fn draw_click_on_an_edge_splits_it_and_starts_a_face() {
+    // The square with an edge line along its right side.
+    let mut h = Harness::new(&format!("{SQUARE}2 24 40 0 0 40 40 0\n"));
+    h.key(Key::D);
+    h.click(h.at([40.0, 20.0, 0.0]));
+    assert_eq!((h.count("3"), h.count("4")), (1, 1), "a triangle and a quad: {:?} ({})", h.body(), h.app.status);
+    assert_eq!(h.count("2"), 2, "the edge line split too: {:?}", h.body());
+    assert!(h.app.tools.draw.busy(), "a face starts from the new vertex");
+    h.click(h.at([80.0, 20.0, 0.0]));
+    h.click(h.at([80.0, 60.0, 0.0]));
+    assert!(h.body().iter().any(|l| l.starts_with("3 16") && l.contains("40 20 0") && l.contains("80 60 0")), "{:?}", h.body());
+    assert_eq!(h.count("2"), 2, "no new lines: {:?}", h.body());
+    // One step each: undo the triangle, then the split.
+    h.app.undo();
+    h.app.undo();
+    assert_eq!(h.body(), vec!["4 16 0 0 0 40 0 0 40 40 0 0 40 0".to_string(), "2 24 40 0 0 40 40 0".to_string()]);
+}
+
+#[test]
+fn draw_starts_from_selected_vertices_like_add() {
+    let mut h = Harness::new(SQUARE);
+    h.key(Key::Num1);
+    h.app.sel.verts = vec![v(40.0, 0.0, 0.0), v(40.0, 40.0, 0.0)];
+    h.key(Key::D);
+    assert!(h.app.tools.draw.busy(), "{}", h.app.status);
+    h.click(h.at([80.0, 20.0, 0.0]));
+    assert_eq!(h.count("3"), 1, "{:?} ({})", h.body(), h.app.status);
+    assert!(h.app.tools.add_last.is_some(), "the adjust box has it");
+}
+
+#[test]
+fn draw_alt_click_locks_an_edge_as_the_base() {
+    // The square and, far off, a lone edge line.
+    let mut h = Harness::new(&format!("{SQUARE}2 24 100 0 0 100 40 0\n"));
+    h.key(Key::D);
+    h.click_with(h.at([0.0, 20.0, 0.0]), Modifiers::ALT);
+    assert!(h.app.status.contains("locked"), "{}", h.app.status);
+    // A click on the far line's end: the triangle still builds on the locked edge.
+    h.click(h.at([100.0, 0.0, 0.0]));
+    let tri: Vec<String> = h.body().into_iter().filter(|l| l.starts_with('3')).collect();
+    assert_eq!(tri.len(), 1, "{:?} ({})", h.body(), h.app.status);
+    assert!(tri[0].contains("0 0 0") && tri[0].contains("0 40 0") && tri[0].contains("100 0 0"), "{tri:?}");
+    assert!(!h.app.status.contains("locked"));
+}
+
+// ------------------------------------------------------------ extrude, bevel
+
+#[test]
+fn e_extrudes_the_selected_face_along_its_normal() {
+    let mut h = Harness::new(SQUARE);
+    h.key(Key::Num3);
+    h.select_faces();
+    h.hover(h.at([20.0, 20.0, 0.0]));
+    h.key(Key::E);
+    assert!(h.app.tools.grab.is_some(), "{}", h.app.status);
+    h.typed("10");
+    h.key(Key::Enter);
+    assert_eq!(h.count("4"), 5, "the face and four sides: {:?} ({})", h.body(), h.app.status);
+    assert!(h.body().iter().any(|l| l.contains("40 40 10") && l.contains("0 0 10")), "the face moved out: {:?}", h.body());
+    assert_eq!(h.count("2"), 0, "no lines made: {:?}", h.body());
+    // The moved face is selected; one undo puts it back.
+    assert_eq!(h.app.sel.lines.len(), 1);
+    h.app.undo();
+    assert_eq!(h.body(), vec![SQUARE.trim().to_string()]);
+}
+
+#[test]
+fn alt_e_extrudes_faces_each_on_its_own() {
+    let mut h = Harness::new("4 16 0 0 0 40 0 0 40 40 0 0 40 0\n4 16 40 0 0 80 0 0 80 40 0 40 40 0\n");
+    h.key(Key::Num3);
+    h.select_faces();
+    h.hover(h.at([20.0, 20.0, 0.0]));
+    h.key_with(Key::E, Modifiers::ALT);
+    h.typed("5");
+    h.key(Key::Enter);
+    // Two tops and four sides each: the shared edge gets a wall from both.
+    assert_eq!(h.count("4"), 10, "{:?} ({})", h.body(), h.app.status);
+}
+
+#[test]
+fn ctrl_b_bevels_an_edge_between_two_faces() {
+    // A floor and a wall meeting along x = 40.
+    let mut h = Harness::new("4 16 0 0 0 40 0 0 40 40 0 0 40 0\n4 16 40 0 0 40 0 -40 40 40 -40 40 40 0\n2 24 40 0 0 40 40 0\n");
+    h.key(Key::Num2);
+    h.app.sel.verts = vec![v(40.0, 0.0, 0.0), v(40.0, 40.0, 0.0)];
+    h.hover(h.at([20.0, 20.0, 0.0]));
+    h.key_with(Key::B, Modifiers::COMMAND);
+    assert!(h.app.tools.bevel.run.is_some(), "{}", h.app.status);
+    h.typed("5");
+    h.key(Key::Enter);
+    assert!(h.app.tools.bevel.run.is_none());
+    assert_eq!(h.count("4"), 3, "two faces and the bevel between: {:?} ({})", h.body(), h.app.status);
+    assert!(h.body().iter().any(|l| l.contains("35 0 0") && l.contains("35 40 0")), "the floor is 5 shorter: {:?}", h.body());
+    assert_eq!(h.count("2"), 0, "the edge line went with the edge: {:?}", h.body());
+    h.app.undo();
+    assert_eq!(h.count("4"), 2);
+}
+
+#[test]
+fn bevel_wheel_sets_segments_and_esc_cancels() {
+    let body = "4 16 0 0 0 40 0 0 40 40 0 0 40 0\n4 16 40 0 0 40 0 -40 40 40 -40 40 40 0\n";
+    let mut h = Harness::new(body);
+    h.key(Key::Num2);
+    h.app.sel.verts = vec![v(40.0, 0.0, 0.0), v(40.0, 40.0, 0.0)];
+    h.hover(h.at([20.0, 20.0, 0.0]));
+    h.key_with(Key::B, Modifiers::COMMAND);
+    for _ in 0..3 {
+        h.frame(vec![Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: egui::vec2(0.0, 1.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel, modifiers: Modifiers::NONE }]);
+    }
+    h.typed("4");
+    h.frame(vec![]);
+    assert_eq!(h.app.tools.bevel.run.as_ref().map(|r| r.opts.segments), Some(4));
+    assert_eq!(h.count("4"), 2 + 4, "four strips: {:?}", h.body());
+    h.key(Key::Escape);
+    assert_eq!(h.body(), body.lines().map(String::from).collect::<Vec<_>>());
+}
+
+#[test]
+fn bevel_s_then_a_number_sets_the_segments() {
+    let mut h = Harness::new("4 16 0 0 0 40 0 0 40 40 0 0 40 0\n4 16 40 0 0 40 0 -40 40 40 -40 40 40 0\n");
+    h.key(Key::Num2);
+    h.app.sel.verts = vec![v(40.0, 0.0, 0.0), v(40.0, 40.0, 0.0)];
+    h.hover(h.at([20.0, 20.0, 0.0]));
+    h.key_with(Key::B, Modifiers::COMMAND);
+    h.typed("3");
+    h.key(Key::S);
+    h.typed("2");
+    h.frame(vec![]);
+    let o = h.app.tools.bevel.run.as_ref().unwrap().opts;
+    assert_eq!((o.width, o.segments), (3.0, 2));
+    h.key(Key::Enter);
+    assert_eq!(h.count("4"), 2 + 2, "{:?}", h.body());
+}
+
+#[test]
+fn tab_edits_subfiles_in_place() {
+    use crate::actions::Action;
+    assert_eq!(Action::ToggleInline.default_shortcut().unwrap().logical_key, Key::Tab);
+    assert_eq!(Action::Extrude.default_shortcut().unwrap().logical_key, Key::E);
+}
+
+// ------------------------------------------------------------ Add (Shift+A)
+
+fn add(h: &mut Harness, a: Action) {
+    let ctx = h.ctx.clone();
+    h.app.run(&ctx, a);
+    h.frame(vec![]);
+}
+
+#[test]
+fn shift_a_opens_the_add_menu() {
+    let mut h = Harness::new("");
+    h.hover(h.at([10.0, 10.0, 0.0]));
+    h.key_with(Key::A, Modifiers::SHIFT);
+    assert!(h.app.tools.add_menu.is_some());
+}
+
+#[test]
+fn add_triangle_by_clicks_faces_the_camera_and_stays_on() {
+    let mut h = Harness::new("");
+    add(&mut h, Action::AddTriangle);
+    for p in [[0.0, 0.0, 0.0], [40.0, 0.0, 0.0], [0.0, 40.0, 0.0]] {
+        h.click(h.at(p));
+    }
+    assert_eq!(h.count("3"), 1, "{:?} ({})", h.body(), h.app.status);
+    // Seen from -Z: the normal points at the camera.
+    let t = h.app.doc.lines.iter().find_map(|l| match l.kind {
+        ldps_core::model::Kind::Tri(v) => Some(v.map(|x| DVec3::from(x.f()))),
+        _ => None,
+    });
+    let t = t.unwrap();
+    assert!((t[1] - t[0]).cross(t[2] - t[0]).dot(h.eye - t[0]) > 0.0, "faces the camera");
+    // Still adding: three more clicks, a second triangle.
+    for p in [[60.0, 0.0, 0.0], [80.0, 0.0, 0.0], [60.0, 20.0, 0.0]] {
+        h.click(h.at(p));
+    }
+    assert_eq!(h.count("3"), 2);
+    h.app.undo();
+    assert_eq!(h.count("3"), 1, "one undo step per item");
+    h.key(Key::Escape);
+    assert!(!h.app.tools.draw.on && h.app.tools.draw.add.is_none());
+}
+
+#[test]
+fn add_uses_the_selection_first_then_clicks() {
+    let mut h = Harness::new(SQUARE);
+    h.key(Key::Num1);
+    h.app.sel.verts = vec![v(40.0, 0.0, 0.0), v(40.0, 40.0, 0.0)];
+    add(&mut h, Action::AddQuad);
+    h.click(h.at([80.0, 40.0, 0.0]));
+    h.click(h.at([80.0, 0.0, 0.0]));
+    assert_eq!(h.count("4"), 2, "{:?} ({})", h.body(), h.app.status);
+    assert!(h.body().iter().any(|l| l.starts_with("4 16") && l.contains("80 40 0") && l.contains("40 0 0")), "{:?}", h.body());
+}
+
+#[test]
+fn add_line_chains_and_uses_edge_colour() {
+    let mut h = Harness::new("");
+    add(&mut h, Action::AddLine);
+    for p in [[0.0, 0.0, 0.0], [40.0, 0.0, 0.0], [40.0, 40.0, 0.0]] {
+        h.click(h.at(p));
+    }
+    assert_eq!(h.body(), vec!["2 24 0 0 0 40 0 0".to_string(), "2 24 40 0 0 40 40 0".to_string()], "{}", h.app.status);
+}
+
+#[test]
+fn add_vertex_writes_an_lpe_helper_that_can_be_picked_and_removed() {
+    let mut h = Harness::new("");
+    add(&mut h, Action::AddVertex);
+    h.click(h.at([20.0, 20.0, 0.0]));
+    let helpers = |h: &Harness| h.app.text.lines().filter(|l| l.starts_with("0 !LPE VERTEX")).count();
+    assert!(h.app.text.contains("\n0 !LPE VERTEX 20 20 0"), "{}", h.app.status);
+    h.key(Key::Escape);
+    // Picked in vertex mode, and a triangle can be built on it (the helper stays).
+    h.key(Key::Num1);
+    h.click(h.at([20.0, 20.0, 0.0]));
+    assert_eq!(h.app.sel.verts, vec![v(20.0, 20.0, 0.0)], "{}", h.app.status);
+    add(&mut h, Action::AddTriangle);
+    h.click(h.at([60.0, 20.0, 0.0]));
+    h.click(h.at([20.0, 60.0, 0.0]));
+    assert_eq!((helpers(&h), h.count("3")), (1, 1), "{:?}", h.body());
+    h.key(Key::Escape);
+    add(&mut h, Action::RemoveHelpers);
+    assert_eq!(helpers(&h), 0);
+    assert_eq!(h.count("3"), 1);
+}
+
+#[test]
+fn add_conditional_line_takes_control_points_from_the_faces() {
+    // A floor and a wall meeting along x = 40.
+    let mut h = Harness::new("4 16 0 0 0 40 0 0 40 40 0 0 40 0\n4 16 40 0 0 40 0 -40 40 40 -40 40 40 0\n");
+    h.key(Key::Num1);
+    h.app.sel.verts = vec![v(40.0, 0.0, 0.0), v(40.0, 40.0, 0.0)];
+    add(&mut h, Action::AddCond);
+    let cond: Vec<String> = h.body().into_iter().filter(|l| l.starts_with("5 ")).collect();
+    assert_eq!(cond.len(), 1, "{:?} ({})", h.body(), h.app.status);
+    assert!(cond[0].starts_with("5 24 40 0 0 40 40 0 "), "{cond:?}");
+    // A corner of each face off the edge: (0, 40, 0) on the floor, (40, 0, -40) on the wall.
+    assert!(cond[0].ends_with("0 40 0 40 0 -40"), "{cond:?}");
+}
+
+#[test]
+fn add_conditional_line_off_a_fold_asks_for_control_points() {
+    let mut h = Harness::new("");
+    add(&mut h, Action::AddCond);
+    for p in [[0.0, 0.0, 0.0], [40.0, 0.0, 0.0]] {
+        h.click(h.at(p));
+    }
+    assert_eq!(h.count("5"), 0, "{}", h.app.status);
+    for p in [[20.0, 20.0, 0.0], [20.0, -20.0, 0.0]] {
+        h.click(h.at(p));
+    }
+    assert_eq!(h.body(), vec!["5 24 0 0 0 40 0 0 20 20 0 20 -20 0".to_string()]);
+}
+
+#[test]
+fn new_faces_take_the_current_colour() {
+    let mut h = Harness::new("");
+    h.app.tools.new_colour = 4;
+    add(&mut h, Action::AddTriangle);
+    for p in [[0.0, 0.0, 0.0], [40.0, 0.0, 0.0], [0.0, 40.0, 0.0]] {
+        h.click(h.at(p));
+    }
+    assert!(h.body()[0].starts_with("3 4 "), "{:?}", h.body());
+    h.key(Key::Escape);
+    // Draw too.
+    h.key(Key::D);
+    h.click(h.at([0.0, -40.0, 0.0]));
+    assert!(h.body().iter().all(|l| l.starts_with("3 4 ")), "{:?}", h.body());
+}
+
+#[test]
+fn bent_and_crossed_quads() {
+    use super::add::quad_or_triangles;
+    // Crossed: reordered into one quad.
+    let (f, note) = quad_or_triangles([v(0.0, 0.0, 0.0), v(10.0, 10.0, 0.0), v(10.0, 0.0, 0.0), v(0.0, 10.0, 0.0)]).unwrap();
+    assert_eq!((f.len(), f[0].len()), (1, 4));
+    assert!(note.is_some());
+    // Bent: two triangles.
+    let (f, _) = quad_or_triangles([v(0.0, 0.0, 0.0), v(10.0, 0.0, 0.0), v(10.0, 10.0, 5.0), v(0.0, 10.0, 0.0)]).unwrap();
+    assert_eq!(f.len(), 2);
+    // In a line: nothing.
+    assert!(quad_or_triangles([v(0.0, 0.0, 0.0), v(1.0, 0.0, 0.0), v(2.0, 0.0, 0.0), v(3.0, 0.0, 0.0)]).is_none());
+}
+
+// ------------------------------------------------------------ symmetry split
+
+#[test]
+fn symmetry_split_cuts_at_the_middle_and_stays_in_the_part() {
+    // Symmetric about x = 20: a quad across the middle, and a pair of triangles.
+    let body = "4 16 0 0 0 40 0 0 40 10 0 0 10 0\n3 16 30 20 0 40 20 0 40 30 0\n3 16 10 20 0 0 30 0 0 20 0\n";
+    let mut h = Harness::new(body);
+    h.app.path = Some(std::env::temp_dir().join("ldps-symsplit-test").join("test.dat"));
+    h.app.geo.build.sym_axis = 0;
+    h.frame(vec![]);
+    assert_eq!(h.app.part_middle(0), Some(20.0));
+    let tabs = h.app.tabs.list.len();
+    add(&mut h, Action::SymmetrySplit);
+    assert_eq!(h.app.tabs.list.len(), tabs + 1, "a tab for the subpart: {}", h.app.status);
+    assert!(h.app.tabs.current().root.is_none(), "still in the part");
+    // Everything paired: only the two references are left.
+    let refs: Vec<String> = h.body();
+    assert_eq!(refs.len(), 2, "{refs:?} ({})", h.app.status);
+    assert!(refs.iter().all(|l| l.starts_with("1 16 ")), "{refs:?}");
+    assert!(refs.iter().any(|l| l.starts_with("1 16 40 0 0 -1 ")), "mirrored across x = 20: {refs:?}");
+    // One undo step puts the part back.
+    h.app.undo();
+    assert_eq!(h.body().len(), 3);
 }

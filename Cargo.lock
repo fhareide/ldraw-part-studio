@@ -1516,15 +1516,18 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "eframe",
+ "egui",
  "egui-wgpu",
  "egui_tiles",
  "glam",
  "image",
  "ldps-core",
+ "naga",
  "rfd",
  "ron",
  "serde",
  "serde_json",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

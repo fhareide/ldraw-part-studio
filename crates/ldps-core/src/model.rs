@@ -88,6 +88,10 @@ pub enum Kind {
     Quad([Vertex; 4]),
     /// Type 5: two end points, then two control points.
     Cond([Vertex; 4]),
+    /// `0 !LPE VERTEX x y z`: a helper vertex, as LDPE writes it. It is a
+    /// comment to LDraw, so it draws nothing; the editor shows it, snaps to
+    /// it and builds from it. Not allowed in a submitted part.
+    Helper([Vertex; 1]),
     /// A line that is not valid LDraw, with the reason.
     Invalid(String),
 }
@@ -95,7 +99,7 @@ pub enum Kind {
 impl Kind {
     pub fn line_type(&self) -> Option<u8> {
         Some(match self {
-            Kind::Comment(_) => 0,
+            Kind::Comment(_) | Kind::Helper(_) => 0,
             Kind::Ref(_) => 1,
             Kind::Line(_) => 2,
             Kind::Tri(_) => 3,
@@ -111,6 +115,7 @@ impl Kind {
             Kind::Tri(v) => v,
             Kind::Quad(v) => v,
             Kind::Cond(v) => v,
+            Kind::Helper(v) => v,
             _ => &[],
         }
     }
@@ -175,7 +180,13 @@ impl Line {
         let mut line = Line { raw: raw.to_string(), colour_raw: String::new(), colour: None, kind: Kind::Empty };
         let Some(&first) = t.first() else { return line };
         if first == "0" {
-            line.kind = Kind::Comment(rest_after_tokens(raw, 1).trim_end().to_string());
+            line.kind = match t.as_slice() {
+                [_, "!LPE", "VERTEX", x, y, z] => match parse_vertices::<1>(&[x, y, z]) {
+                    Ok(v) => Kind::Helper(v),
+                    Err(_) => Kind::Comment(rest_after_tokens(raw, 1).trim_end().to_string()),
+                },
+                _ => Kind::Comment(rest_after_tokens(raw, 1).trim_end().to_string()),
+            };
             return line;
         }
         let expected = match first {
@@ -236,6 +247,7 @@ pub fn format_kind(colour_raw: &str, kind: &Kind) -> String {
         Kind::Tri(v) => format!("3 {colour_raw} {}", vs(v)),
         Kind::Quad(v) => format!("4 {colour_raw} {}", vs(v)),
         Kind::Cond(v) => format!("5 {colour_raw} {}", vs(v)),
+        Kind::Helper(v) => format!("0 !LPE VERTEX {}", vs(v)),
         Kind::Invalid(_) => String::new(),
     }
 }
@@ -432,4 +444,14 @@ mod tests {
         assert!(doc.not_utf8);
         assert_eq!(doc.lines[0].kind.meta(), Some(("Author:", "Jørgen")));
     }
+
+    #[test]
+    fn lpe_helper_vertices_round_trip() {
+        let l = Line::parse("0 !LPE VERTEX 1.5 -2 0");
+        assert_eq!(l.kind.line_type(), Some(0));
+        assert_eq!(l.kind.vertices().len(), 1);
+        assert_eq!(format_kind("", &l.kind), "0 !LPE VERTEX 1.5 -2 0");
+        assert!(matches!(Line::parse("0 !LPE VERTEX a b c").kind, Kind::Comment(_)));
+    }
+
 }

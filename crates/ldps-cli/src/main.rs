@@ -141,6 +141,26 @@ enum Cmd {
         #[arg(long)]
         write: bool,
     },
+    /// Find plain geometry that library primitives draw, and replace it
+    Prims {
+        file: PathBuf,
+        #[command(flatten)]
+        lib: LibArgs,
+        #[command(flatten)]
+        precision: PrecisionArgs,
+        /// How far (LDU) the geometry may be from the primitive
+        #[arg(long, default_value_t = 0.05)]
+        tolerance: f64,
+        /// Leave out circles whose segment count has no primitive
+        #[arg(long)]
+        no_odd: bool,
+        /// Do not look for studs
+        #[arg(long)]
+        no_studs: bool,
+        /// Replace the finds that keep the shape and write the file back
+        #[arg(long)]
+        write: bool,
+    },
     /// Check a whole library and summarise: speed, round-trip, issues by code
     Scan {
         #[command(flatten)]
@@ -301,6 +321,40 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 files.len(),
                 if write || files.len() == 1 { "" } else { " (not written: add --write)" }
             );
+            Ok(ExitCode::SUCCESS)
+        }
+        Cmd::Prims { file, lib, precision, tolerance, no_odd, no_studs, write } => {
+            use ldps_core::primfind;
+            let library = open_library(&lib)?.ok_or("finding primitives needs a library")?;
+            let mut doc = read_doc(&file)?;
+            let load = |n: &str| library.resolve(n).and_then(|p| std::fs::read(p).ok()).map(|b| std::sync::Arc::new(Document::from_bytes(&b)));
+            let opts = primfind::FindOptions { tolerance, odd_counts: !no_odd, studs: !no_studs };
+            let t0 = Instant::now();
+            let finds = primfind::find(&doc, None, opts, &load);
+            let took = t0.elapsed();
+            for f in &finds {
+                let flags = if f.changes_shape { "  [changes shape]" } else { "" };
+                println!(
+                    "line {:>5}  {:<40} {:>4} lines  off {:.4}{}  {}",
+                    f.removes[0] + 1,
+                    f.label,
+                    f.removes.len(),
+                    f.deviation,
+                    flags,
+                    f.files.join(" + ")
+                );
+                for n in &f.notes {
+                    println!("             {n}");
+                }
+            }
+            let replaced: usize = finds.iter().map(|f| f.removes.len()).sum();
+            eprintln!("{} finds replacing {replaced} lines, in {:.0?}", finds.len(), took);
+            if write {
+                let keep: Vec<&primfind::Find> = finds.iter().filter(|f| !f.changes_shape).collect();
+                doc.apply(&primfind::apply(&keep, precision.get()));
+                std::fs::write(&file, doc.to_text()).map_err(|e| e.to_string())?;
+                eprintln!("wrote {} ({} finds applied)", file.display(), keep.len());
+            }
             Ok(ExitCode::SUCCESS)
         }
         Cmd::Tool { tool, file, lib, precision, hard, no_boundary, tolerance, plane, write } => {

@@ -115,14 +115,6 @@ impl App {
             .exact_size(24.0)
             .frame(egui::Frame::NONE.fill(ui.visuals().panel_fill))
             .show(ui, |ui| self.sidebar_tabs(ui));
-        if self.settings.sidebar {
-            egui::Panel::right("ldps-view-sidebar")
-                .resizable(true)
-                .default_size(250.0)
-                .min_size(190.0)
-                .frame(egui::Frame::NONE.fill(ui.visuals().panel_fill).inner_margin(egui::Margin::symmetric(8, 4)))
-                .show(ui, |ui| self.sidebar(ui));
-        }
         let selected: Vec<usize> = self.sel.lines.iter().copied().collect();
         // Each select mode shows what it picks more clearly (as Blender does).
         {
@@ -138,11 +130,18 @@ impl App {
             o.edge_scale = edge;
             o.cond_scale = cond;
             o.force_all_conds = lines_mode && t & T_CONDS != 0;
+            o.xray = self.settings.xray;
         }
         let copies: Vec<u32> = self.copies.iter().map(|c| c.0).collect();
         let view = self.viewport.ui(ui, &rs, &self.mesh, self.version, &selected, &copies);
         self.view_interaction(ui, &view);
+        self.floating_sidebar(ui, view.rect);
         self.last_tool_box(ui, view.rect);
+        self.last_select_box(ui, view.rect);
+        self.last_bevel_box(ui, view.rect);
+        self.last_add_box(ui, view.rect);
+        self.add_popup(ui, view.rect);
+        self.similar_popup(ui, view.rect);
         view.response.context_menu(|ui| self.view_context_menu(ui));
     }
 
@@ -155,7 +154,7 @@ impl App {
         if self.enabled(OpenSubfile) {
             self.menu_item(ui, OpenSubfile);
         }
-        for a in [Move, Create, Merge, Flip, Duplicate, Delete] {
+        for a in [Move, AddMenu, Merge, Flip, Duplicate, Delete] {
             self.menu_item(ui, a);
         }
         ui.separator();
@@ -636,7 +635,7 @@ impl App {
             RichText::new(if has_sel {
                 "Click a colour to give it to the selected lines."
             } else {
-                "Select lines, then click a colour. Right-click sets the 3D main colour (16)."
+                "With nothing selected, a click sets the colour for new faces (marked). Right-click sets how 16 looks in 3D."
             })
             .weak(),
         );
@@ -668,6 +667,10 @@ impl App {
                     ui.painter()
                         .line_segment([rect.left_bottom(), rect.right_top()], egui::Stroke::new(2.0, Color32::from_white_alpha(120)));
                 }
+                if code == self.tools.new_colour {
+                    // The colour for new faces: a dot in the corner.
+                    ui.painter().circle(rect.right_top() + egui::vec2(-5.0, 5.0), 3.5, Color32::WHITE, egui::Stroke::new(1.0, Color32::BLACK));
+                }
                 let stroke = if r.hovered() || main {
                     egui::Stroke::new(2.0, ui.visuals().strong_text_color())
                 } else {
@@ -690,6 +693,11 @@ impl App {
                 self.main_colour = code;
                 self.rebuild();
                 self.set_status(format!("3D main colour: {code} {}", self.colours.name(code).unwrap_or("")));
+            }
+            Some((code, false)) if self.target_lines().is_empty() => {
+                // Nothing selected: the colour for new faces.
+                self.tools.new_colour = code;
+                self.set_status(format!("New faces: colour {code} {}", self.colours.name(code).unwrap_or("")));
             }
             Some((code, false)) => self.recolour_selection(code),
             None => {}

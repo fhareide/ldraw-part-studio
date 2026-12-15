@@ -94,6 +94,27 @@ fn hidden_line() -> LineOut {
     return o;
 }
 
+// The depth of a line end, lifted towards the eye by about 1.5 pixels' worth
+// of world distance, so lines on faces win without pushing the faces back.
+// (A slope-scaled bias on the faces grew without bound at grazing angles and
+// let faces behind show through the front ones.) Returned as clip z for the
+// unlifted point's w, so the line stays where it is on screen.
+fn lifted_z(world: vec3<f32>, clip: vec4<f32>) -> f32 {
+    let p11 = length(vec3<f32>(u.view_proj[0].y, u.view_proj[1].y, u.view_proj[2].y));
+    let per_px = 2.0 * clip.w / (max(u.view.y, 1.0) * max(p11, 1e-6));
+    let to_eye = u.eye.xyz - world;
+    let d = length(to_eye);
+    if (d < 1e-6) {
+        return clip.z;
+    }
+    let lift = min(per_px * 1.5, d * 0.5);
+    let c = u.view_proj * vec4<f32>(world + to_eye / d * lift, 1.0);
+    if (c.w <= 1e-6) {
+        return clip.z;
+    }
+    return c.z / c.w * clip.w;
+}
+
 @vertex
 fn vs_line(v: LineIn, @builtin(vertex_index) vi: u32) -> LineOut {
     let ca = u.view_proj * vec4<f32>(v.a, 1.0);
@@ -131,6 +152,7 @@ fn vs_line(v: LineIn, @builtin(vertex_index) vi: u32) -> LineOut {
     let kind_scale = select(select(1.0, u.params.w, v.kind == 1u), u.params.y, v.kind == 0u);
     let width = select(u.view.z * select(kind_scale, 1.8, v.kind == 2u), max(u.view.z * 0.5, 1.0), v.kind == 3u);
     var p = select(ca, cb, end > 0.5);
+    p.z = select(lifted_z(v.a, ca), lifted_z(v.b, cb), end > 0.5);
     // Widen sideways and extend the ends by half the width, so joints close.
     let off = (nrm * side + dir * (end * 2.0 - 1.0)) * width * 0.5;
     p = vec4<f32>(p.xy + off / half_vp * p.w, p.z, p.w);

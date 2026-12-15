@@ -3,7 +3,7 @@
 Where LDraw Part Studio stands and what is left. The detailed plans are in
 [ROADMAP.md](ROADMAP.md); how to use what is done is in the [README](README.md).
 
-Last updated: 2026-12-15 (after commit `bb3b460`).
+Last updated: 2026-12-15 (after commit `9b99c55`).
 
 ## Done
 
@@ -18,7 +18,29 @@ Last updated: 2026-12-15 (after commit `bb3b460`).
 | 7 | Header panel, header checks with fixes, `ldps fix --header` | `78537e2` |
 | 8 | Interface redesign: no tool bars, Blender-style 3D view header, Overlays, shading, axis gizmo, adjust last tool, wires on faces, vertex dots | `78537e2` |
 | 9 | Import from LEGO instructions (search over tex2ldraw's index), Vertex/Edge/Face select modes, G/R/S with axis locks and orientations, transform gizmo, Draw tool, floor grid | `bb3b460` |
-| 10 | Tests that drive the 3D view headlessly (clicks, drags, keys) for the select modes, moving and Draw; fixes they found | not committed |
+| 10 | Tests that drive the 3D view headlessly (clicks, drags, keys) for the select modes, moving and Draw; fixes they found | `9b99c55` |
+| 11 | Find primitives in plain geometry (circular families and studs), list and replace; `ldps prims` | not committed |
+| 12 | Blender views: numpad view keys (with Emulate numpad), middle-drag mouse by default, Alt snaps to axis views, auto perspective ([decisions](docs/blender-views-decisions.md)) | not committed |
+| 13 | Floating sidebar; Blender's select tools: edge loops and rings (double-click, Alt+click), shortest path, linked, more/less, similar, by trait ([decisions](docs/blender-views-decisions.md)) | not committed |
+| 14 | Draw: a click on an edge splits it and starts a line; Alt+click locks a base edge; status-bar hints; grid sized on screen ([decisions](docs/draw-tool-decisions.md)) | not committed |
+| 15 | No automatic edge lines from Draw; X-ray and dots as in Blender; Extrude (E, Alt+E, edges) and Bevel (Ctrl+B, Ctrl+Shift+B) with an adjust box; Edit in place moves to Tab ([decisions](docs/draw-tool-decisions.md), round 4) | not committed |
+| 16 | Add (Shift+A): helper vertices (`0 !LPE VERTEX`, flagged by the checks), lines, conditional lines (control points from the faces), triangles and quads, from the selection then clicks, with an adjust box; a colour for new faces; N and Shift+N removed ([decisions](docs/add-tools-decisions.md)) | not committed |
+| 17 | Draw is a faces-only poly tool (three clicks a triangle, selection first, adjust box); Add icons on the top bar; lines lifted over faces instead of a slope bias; SymSplitter cuts at the middle and stays in the part ([decisions](docs/draw-tool-decisions.md), round 5) | not committed |
+
+Phase 11 in more detail (decisions in
+[docs/primitive-finder-decisions.md](docs/primitive-finder-decisions.md)):
+
+- **How it finds them:** circles are chains of equal sides that turn by the
+  same angle. Each circle, or pair of circles on one axis, suggests shapes,
+  and studs are laid on circles of their size. Every candidate is expanded
+  from the library and must match the geometry.
+- **Tried on real parts:** flattening 3062b, 4073, 3005, 3941, 6143, 3960 and
+  6222 to plain lines and finding them again gives back the same surface:
+  - face area matches within 0.4 LDU² (out of up to 40,000);
+  - edge lines are the same, apart from duplicates in the originals;
+  - 3062b, 4073 and 3005 come back line for line.
+- **Speed:** 0.1 to 2 seconds for parts of up to 4,700 lines, in the
+  background.
 
 Phase 10 found and fixed:
 
@@ -64,6 +86,20 @@ These pass their tests but have not been clicked through in the running app:
 - [ ] Picking only what can be seen; X-ray (Alt+Z) picks through
 - [ ] Edit in place: click into a subfile, back to the part, another copy;
       nested subfiles; camera stays put
+- [ ] Find primitives (Primitives panel): find, click a find, Replace,
+      Undo
+- [ ] Draw: split an edge with a click, Alt+click a base, the hints, the
+      grid on a tiny part
+- [ ] Floating sidebar; double-click edge loops on a real part; Select
+      similar coplanar; the adjust box
+- [ ] Blender views: numpad keys against the top row, Alt snapping while
+      middle-drag orbiting, Ctrl+middle zoom
+- [ ] X-ray faces half see-through, face dots only there; Extrude and Bevel
+      by mouse, the bevel wheel and box, on a real part
+- [ ] Add (Shift+A): the menu at the pointer, the preview, the box after an
+      item (points, colour, flip), the helper crosses, the new-face colour dot
+- [ ] Grazing angles: no faces showing through; lines still on top
+      (lines are now lifted towards the eye instead of faces pushed back)
 - [ ] Phase 9 by hand: the steps in
       [docs/hand-test-checklist.md](docs/hand-test-checklist.md). The view
       tests (`app::ui_tests`) already cover the logic of the select modes,
@@ -114,7 +150,9 @@ published, so nothing comes from it.
 
 ### Primitives, next steps
 
-- [ ] Find primitives in hand-drawn geometry and offer to replace them
+- [x] Find primitives in hand-drawn geometry and offer to replace them
+      (phase 11)
+- [ ] Find more: tori, `cyls`/`cylse`, `tang`, axle and peg holes, boxes
 - [ ] Advise `48/` when a 16-segment circle would look angular
 - [ ] More families in the panel: tori, `cyls`, `cylse`, `tang`, `tndis`,
   `rect`, `box`, `aring`

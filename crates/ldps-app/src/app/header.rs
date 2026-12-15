@@ -321,7 +321,7 @@ impl App {
                     ui.add(egui::TextEdit::singleline(&mut h.date).desired_width(76.0).hint_text("YYYY-MM-DD"));
                     ui.add(egui::TextEdit::singleline(&mut h.who).desired_width(96.0).hint_text("[user]"));
                     ui.add(egui::TextEdit::singleline(&mut h.text).desired_width(f32::INFINITY));
-                    if ui.small_button("✕").on_hover_text("Remove this line").clicked() {
+                    if ui.small_button("🗙").on_hover_text("Remove this line").clicked() {
                         remove = Some(i);
                     }
                     ui.end_row();
@@ -358,7 +358,7 @@ impl App {
                     Severity::Warning => ui.visuals().warn_fg_color,
                     Severity::Info => Color32::GRAY,
                 };
-                ui.label(RichText::new("●").color(colour));
+                ui.label(RichText::new("⚫").color(colour));
                 if ui.link(&is.message).clicked()
                     && let Some(l) = is.line
                 {

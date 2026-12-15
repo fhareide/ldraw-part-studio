@@ -16,7 +16,7 @@ use glam::DVec3;
 /// commands, so panels show fields rather than rows of buttons.
 pub(super) fn more_menu(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        ui.menu_button(RichText::new("⋯").strong(), add).response.on_hover_text("More");
+        ui.menu_button(RichText::new("…").strong(), add).response.on_hover_text("More");
     });
 }
 
@@ -79,6 +79,39 @@ fn paint_pen(p: &Painter, r: Rect, fg: Color32, faint: Color32) {
     let n = vec2(-d.y, d.x) * 2.2;
     let body = tip + d * 3.0;
     p.add(egui::Shape::convex_polygon(vec![tip, body + n, top + n, top - n, body - n], fg, Stroke::NONE));
+}
+
+/// The Add icons: a helper vertex's cross, a line, a conditional line, a
+/// triangle and a quad.
+fn paint_add(p: &Painter, r: Rect, fg: Color32, faint: Color32, kind: super::add::AddKind) {
+    use super::add::AddKind;
+    let s = Stroke::new(1.5, fg);
+    match kind {
+        AddKind::Vertex => {
+            let (c, d) = (r.center(), r.height() * 0.45);
+            p.line_segment([c + vec2(-d, -d), c + vec2(d, d)], s);
+            p.line_segment([c + vec2(-d, d), c + vec2(d, -d)], s);
+        }
+        AddKind::Line => {
+            let (a, b) = (r.left_bottom(), r.right_top());
+            p.line_segment([a, b], Stroke::new(2.0, fg));
+            p.circle_filled(a, 2.0, fg);
+            p.circle_filled(b, 2.0, fg);
+        }
+        AddKind::Cond => {
+            let (a, b) = (r.left_bottom(), r.right_top());
+            p.extend(egui::Shape::dashed_line(&[a, b], Stroke::new(2.0, fg), 3.0, 2.0));
+            p.circle_stroke(r.left_top() + vec2(1.5, 1.5), 1.8, Stroke::new(1.0, faint));
+            p.circle_stroke(r.right_bottom() - vec2(1.5, 1.5), 1.8, Stroke::new(1.0, faint));
+        }
+        AddKind::Triangle => {
+            p.add(egui::Shape::convex_polygon(tri(r).to_vec(), faint, s));
+        }
+        AddKind::Quad => {
+            let q = vec![r.left_bottom(), r.right_bottom() + vec2(-2.0, 0.0), r.right_top(), r.left_top() + vec2(2.0, 0.0)];
+            p.add(egui::Shape::convex_polygon(q, faint, s));
+        }
+    }
 }
 
 /// The Edges icon: a thin triangle with one side bold, dots at its ends.
@@ -170,13 +203,31 @@ impl App {
             type_button(ui, self, T_CONDS, Action::SelectConds, "conditional lines (LDraw type 5)", "5");
             ui.add_space(3.0);
             ui.separator();
-            // Draw: add lines and faces; while on, where it draws.
+            // Draw: the poly tool, faces only; while on, where it draws.
             let tip = format!(
-                "Draw{}\nClick from an open edge to add a triangle (the next one makes a quad when flat); away from edges, click a line. Drag an edge to extrude it. F fills along a hole, B bridges two edges, Shift+click deletes. Snaps to vertices, edges, then the grid; Ctrl: no snapping; X/Y/Z lock; type a length",
+                "Draw{}\nFaces only. Click from an open edge to add a triangle (the next one beside it makes a quad when flat); away from edges, three clicks are a triangle's corners. Drag an edge to extrude it. F fills along a hole, B bridges two edges, Shift+click deletes. Snaps to vertices, edges, then the grid; Ctrl: no snapping; X/Y/Z lock; type a length",
                 key(self, Action::ToggleDraw)
             );
-            if icon_button(ui, self.tools.draw.on, &tip, paint_pen).clicked() {
+            let drawing = self.tools.draw.on && self.tools.draw.add.is_none();
+            if icon_button(ui, drawing, &tip, paint_pen).clicked() {
                 self.queue(Action::ToggleDraw);
+            }
+            // Add (Shift+A): one button per kind; the running one is lit.
+            {
+                use super::add::AddKind;
+                for (kind, a) in [
+                    (AddKind::Vertex, Action::AddVertex),
+                    (AddKind::Line, Action::AddLine),
+                    (AddKind::Cond, Action::AddCond),
+                    (AddKind::Triangle, Action::AddTriangle),
+                    (AddKind::Quad, Action::AddQuad),
+                ] {
+                    let on = self.tools.draw.add == Some(kind);
+                    let tip = format!("Add {}{}\nThe selected vertices first, then click the rest; stays on until Esc", kind.label().to_lowercase(), key(self, a));
+                    if icon_button(ui, on, &tip, |p, r, fg, faint| paint_add(p, r, fg, faint, kind)).clicked() {
+                        self.queue(a);
+                    }
+                }
             }
             if self.tools.draw.on {
                 use super::draw::PlaneChoice;
@@ -420,13 +471,7 @@ impl App {
 
     pub(super) fn select_menu(&mut self, ui: &mut egui::Ui) {
         use Action::*;
-        for a in [SelectAll, SelectNone, SelectInverse] {
-            self.menu_item(ui, a);
-        }
-        ui.separator();
-        for a in [SelectConnected, SelectSameColour, SelectSameType] {
-            self.menu_item(ui, a);
-        }
+        self.select_tools_menu(ui);
         ui.separator();
         ui.label(RichText::new("A CLICK PICKS").small().weak());
         for a in [ModeVertices, ModeEdges, SelectFaces, SelectLines, SelectConds, ModePrimitives] {
@@ -438,7 +483,10 @@ impl App {
 
     pub(super) fn geometry_menu(&mut self, ui: &mut egui::Ui) {
         use Action::*;
-        for a in [Move, Create, CreateCond] {
+        self.menu_item(ui, Move);
+        ui.menu_button("Add", |ui| self.add_menu_items(ui));
+        ui.separator();
+        for a in [Extrude, ExtrudeIndividual, Bevel, BevelVertices] {
             self.menu_item(ui, a);
         }
         ui.separator();
@@ -583,9 +631,52 @@ impl App {
         }
     }
 
+    /// How much of the view's right side the floating sidebar covers.
+    pub(super) fn sidebar_inset(&self, view: Rect) -> f32 {
+        if self.settings.sidebar { self.sidebar_width(view) + SIDEBAR_GAP } else { 0.0 }
+    }
+
+    fn sidebar_width(&self, view: Rect) -> f32 {
+        self.settings.sidebar_width.clamp(180.0, (view.width() - 60.0).max(180.0))
+    }
+
+    /// The sidebar, floating over the top right of the 3D view (Blender's
+    /// region overlap): as tall as its contents, see-through, and wider or
+    /// narrower by dragging its left edge.
+    pub(super) fn floating_sidebar(&mut self, ui: &egui::Ui, view: Rect) {
+        if !self.settings.sidebar {
+            return;
+        }
+        let w = self.sidebar_width(view);
+        let top_right = view.right_top() + vec2(-SIDEBAR_GAP, SIDEBAR_GAP);
+        let fill = ui.visuals().panel_fill.gamma_multiply(0.9);
+        let stroke = egui::Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color.gamma_multiply(0.6));
+        let shown = egui::Area::new(egui::Id::unique("ldps-view-sidebar"))
+            .pivot(egui::Align2::RIGHT_TOP)
+            .fixed_pos(top_right)
+            .constrain_to(view)
+            .show(ui.ctx(), |ui| {
+                egui::Frame::new().fill(fill).stroke(stroke).corner_radius(6).inner_margin(egui::Margin::symmetric(8, 6)).show(ui, |ui| {
+                    ui.set_width(w - 16.0);
+                    ui.set_max_height(view.height() - 2.0 * SIDEBAR_GAP - 12.0);
+                    self.sidebar(ui);
+                });
+            });
+        // Drag the left edge to change the width.
+        let r = shown.response.rect;
+        let edge = Rect::from_min_max(r.left_top() - vec2(3.0, 0.0), r.left_bottom() + vec2(3.0, 0.0));
+        let resp = ui.interact(edge, egui::Id::unique("ldps-sidebar-edge"), Sense::drag()).on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+        if resp.dragged() {
+            self.settings.sidebar_width = (w - resp.drag_delta().x).clamp(180.0, 600.0);
+        }
+        if resp.drag_stopped() {
+            self.save_settings();
+        }
+    }
+
     /// The sidebar's content.
     pub(super) fn sidebar(&mut self, ui: &mut egui::Ui) {
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
             ui.add_space(4.0);
             match self.settings.sidebar_tab {
                 1 => self.tool_tab(ui),
@@ -720,7 +811,8 @@ impl App {
         if !self.viewport.options.axes {
             return;
         }
-        let centre = v.rect.right_top() + vec2(-48.0, 48.0);
+        // Left of the floating sidebar, as in Blender.
+        let centre = v.rect.right_top() + vec2(-48.0 - self.sidebar_inset(v.rect), 48.0);
         let base = v.eye + v.forward * 50.0;
         let Some(b) = project(&v.view_proj, v.rect, base.to_array()) else { return };
         let painter = ui.painter_at(v.rect);
@@ -830,3 +922,6 @@ impl App {
         painter.text(pos, egui::Align2::LEFT_TOP, text, font, col);
     }
 }
+
+/// Space between the floating sidebar and the view's edges.
+const SIDEBAR_GAP: f32 = 6.0;

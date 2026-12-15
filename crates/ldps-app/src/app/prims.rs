@@ -39,6 +39,7 @@ pub struct PrimState {
     gen_res: Resolution,
     gen_n: u32,
     gen_k: u32,
+    pub find: super::findprims::FindState,
 }
 
 impl Default for PrimState {
@@ -66,6 +67,7 @@ impl Default for PrimState {
             gen_res: Resolution::Standard,
             gen_n: 4,
             gen_k: 1,
+            find: Default::default(),
         }
     }
 }
@@ -323,6 +325,8 @@ impl App {
         if insert {
             self.prims_insert();
         }
+        ui.separator();
+        egui::CollapsingHeader::new("Find primitives in the geometry").default_open(true).show(ui, |ui| self.find_ui(ui));
         ui.separator();
         let open = egui::CollapsingHeader::new("Generate a primitive file (Primgen)")
             .open(self.panes.prims.show_primgen.then_some(true))

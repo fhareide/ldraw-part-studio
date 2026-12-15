@@ -217,7 +217,7 @@ impl App {
                     self.menu_item(ui, a);
                 }
                 ui.separator();
-                for a in [InlineSubfile, MakeSubfile, SymmetrySplit, Primgen] {
+                for a in [InlineSubfile, MakeSubfile, SymmetrySplit, Primgen, FindPrimitives] {
                     self.menu_item(ui, a);
                 }
                 ui.separator();
@@ -266,8 +266,13 @@ impl App {
     pub(super) fn status_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             let fresh = self.status_time.elapsed().as_secs() < 8;
-            let msg = RichText::new(&self.status);
-            ui.label(if fresh { msg } else { msg.weak() });
+            // In Draw, once the last message is old, what a click would do.
+            if self.tools.draw.on && !fresh && !self.tools.draw.hint.is_empty() {
+                ui.label(RichText::new(&self.tools.draw.hint).weak());
+            } else {
+                let msg = RichText::new(&self.status);
+                ui.label(if fresh { msg } else { msg.weak() });
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let errors = self.issues.iter().filter(|i| i.severity == ldps_core::Severity::Error).count();
                 let warnings = self.issues.iter().filter(|i| i.severity == ldps_core::Severity::Warning).count();
@@ -405,16 +410,40 @@ impl App {
                     let pan = if self.viewport.options.middle_orbit { "Right-drag" } else { "Middle-drag" };
                     egui::Grid::new("mouse").num_columns(2).striped(true).show(ui, |ui| {
                         for (k, v) in [
-                            ("Click", "Pick (Shift adds, Ctrl toggles)"),
+                            ("Click", "Pick (Shift adds or takes off)"),
+                            ("Ctrl + click", "Shortest path from the last pick"),
+                            ("Double-click / Alt + click", "Edge loop (Ctrl+Alt: ring)"),
                             ("Drag left to right", "Box select, fully inside"),
                             ("Drag right to left", "Box select, touching"),
                             ("Shift / Ctrl + drag", "Add to / remove from the selection"),
                             (orbit, "Orbit"),
-                            ("Alt + drag", "Orbit"),
+                            (if self.viewport.options.middle_orbit { "Alt while orbiting" } else { "Alt + drag" }, if self.viewport.options.middle_orbit { "Snap to the nearest axis view" } else { "Orbit" }),
                             (pan, "Pan"),
                             ("Shift + orbit drag", "Pan"),
+                            ("Ctrl + orbit drag", "Zoom"),
                             ("Wheel", "Zoom"),
                             ("While moving: X Y Z", "Lock to an axis"),
+                            ("While bevelling: wheel", "Segments"),
+                            ("While bevelling: S / W", "Type the segments / width"),
+                        ] {
+                            ui.label(k);
+                            ui.label(v);
+                            ui.end_row();
+                        }
+                    });
+                    ui.add_space(8.0);
+                    ui.strong(if self.settings.emulate_numpad { "Views (numpad or top-row digits)" } else { "Views (numpad)" });
+                    egui::Grid::new("numpad").num_columns(2).striped(true).show(ui, |ui| {
+                        for (k, v) in [
+                            ("1 / 3 / 7", "Front / right / top"),
+                            ("Ctrl + 1 / 3 / 7", "Back / left / bottom"),
+                            ("9", "The opposite side"),
+                            ("2 4 6 8", "Orbit 15°"),
+                            ("Ctrl + 2 4 6 8", "Pan"),
+                            ("5", "Perspective / orthographic"),
+                            ("+ / -", "Zoom"),
+                            (". (numpad)", "Frame the selection"),
+                            ("Home", "Frame all"),
                         ] {
                             ui.label(k);
                             ui.label(v);

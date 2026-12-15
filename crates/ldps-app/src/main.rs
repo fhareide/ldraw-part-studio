@@ -5,6 +5,7 @@ mod app;
 mod dock;
 mod editor;
 mod history;
+mod numpad;
 mod settings;
 mod viewport;
 

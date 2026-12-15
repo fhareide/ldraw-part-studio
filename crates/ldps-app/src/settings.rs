@@ -23,7 +23,7 @@ pub enum MouseScheme {
 }
 
 /// The current settings version, for `Settings::migrate`.
-const SETTINGS_VERSION: u32 = 2;
+const SETTINGS_VERSION: u32 = 4;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -59,6 +59,9 @@ pub struct Settings {
 
     // 3D view
     pub mouse: MouseScheme,
+    /// The top-row digits change the view like the numpad (for keyboards
+    /// without one); the select modes then need other keys.
+    pub emulate_numpad: bool,
     pub invert_zoom: bool,
     pub zoom_to_mouse: bool,
     pub move_adjacent: bool,
@@ -82,6 +85,8 @@ pub struct Settings {
     /// The 3D view's sidebar (as in Blender), and its tab: 0 Item, 1 Tool, 2 View.
     pub sidebar: bool,
     pub sidebar_tab: u8,
+    /// Width of the sidebar floating over the 3D view, in points.
+    pub sidebar_width: f32,
     pub line_width: f32,
     pub ortho_views: bool,
     pub cond_own_colour: bool,
@@ -136,7 +141,8 @@ impl Default for Settings {
             editor_line_numbers: true,
             editor_highlight_line: true,
             editor_group_colours: true,
-            mouse: MouseScheme::RightOrbit,
+            mouse: MouseScheme::MiddleOrbit,
+            emulate_numpad: false,
             invert_zoom: false,
             zoom_to_mouse: true,
             move_adjacent: true,
@@ -153,6 +159,7 @@ impl Default for Settings {
             inline_edit: true,
             sidebar: true,
             sidebar_tab: 0,
+            sidebar_width: 250.0,
             line_width: 1.5,
             ortho_views: true,
             cond_own_colour: true,
@@ -220,6 +227,15 @@ impl Settings {
         if self.version < 2 && self.background_dark == [30, 32, 38] {
             // The old near-black default hid the (dark) edge lines.
             self.background_dark = [58, 61, 68];
+        }
+        if self.version < 3 && self.mouse == MouseScheme::RightOrbit {
+            // Blender's mouse became the default; right-drag was the old one.
+            self.mouse = MouseScheme::MiddleOrbit;
+        }
+        if self.version < 4 {
+            // Dots on every vertex in every mode were on for some; vertex
+            // dots now belong to vertex mode, as in Blender.
+            self.show_vertex_dots = false;
         }
         self.version = SETTINGS_VERSION;
     }

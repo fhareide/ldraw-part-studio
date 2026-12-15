@@ -18,10 +18,13 @@ pub mod header_edit;
 pub mod import;
 pub mod library;
 pub mod mesh;
+pub mod meshops;
 pub mod model;
+pub mod primfind;
 pub mod primitives;
 pub mod round;
 pub mod tools;
+pub mod topo;
 
 pub use check::{CheckConfig, Context, Issue, Severity, check};
 pub use decimal::Dec;

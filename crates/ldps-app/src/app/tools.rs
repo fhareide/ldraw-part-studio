@@ -13,7 +13,7 @@ use eframe::egui;
 use egui::{Color32, Pos2, Stroke};
 use glam::{DMat3, DVec3};
 use ldps_core::edit::{
-    Axis, centre, cond_text, delete_lines, flip_winding, map_vertices, merge_vertices, polygon_text, snap_value, transform_lines,
+    Axis, centre, delete_lines, flip_winding, map_vertices, merge_vertices, snap_value, transform_lines,
     transform_lines_adjacent, transform_vertex, transform_vertices, vertex_users,
 };
 use ldps_core::mesh::Affine;
@@ -47,7 +47,7 @@ pub fn type_mask(k: &Kind) -> u8 {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default, PartialEq, Debug)]
 pub struct Selection {
     /// Selected lines (from the text cursor or a pick in 3D).
     pub lines: BTreeSet<usize>,
@@ -95,6 +95,20 @@ pub struct Grab {
     dirty: bool,
     /// A number typed while it runs: LDU, degrees or a factor, exactly.
     typed: String,
+    /// Extruding: what is pulled out (the move is the offset), and the new
+    /// vertices it made last, to select when it is done.
+    extrude: Option<Extrude>,
+    extrude_moved: Vec<Vertex>,
+}
+
+/// What an extrude pulls out.
+#[derive(Clone)]
+pub(super) enum Extrude {
+    /// Groups of face lines, each with its normal; one group for a region,
+    /// one per face for individual faces (each moves along its own normal).
+    Faces { groups: Vec<(Vec<usize>, DVec3)>, individual: bool },
+    /// Edges into quads; `facing` orients quads on edges with no face.
+    Edges { edges: Vec<(Vertex, Vertex)>, facing: DVec3 },
 }
 
 impl Grab {
@@ -148,6 +162,16 @@ pub struct ToolState {
     /// The floating vertex window: its numbers, and the selection they are for.
     pub float_edit: [f64; 3],
     pub float_key: Vec<Vertex>,
+    /// Blender's select tools: loops, similar, by trait.
+    pub select: super::select::SelectState,
+    /// Bevel under way, and the last one for its box.
+    pub bevel: super::modeling::BevelState,
+    /// The Shift+A menu, open at this point.
+    pub add_menu: Option<Pos2>,
+    /// The last item added, for its box.
+    pub add_last: Option<super::add::LastAdd>,
+    /// The colour new faces get (Colours panel, clicked with nothing selected).
+    pub new_colour: u32,
 }
 
 impl ToolState {
@@ -200,6 +224,11 @@ impl Default for ToolState {
             scale_by: 1.0,
             move_adjacent: true,
             verts_cache: (u64::MAX, vec![]),
+            select: Default::default(),
+            bevel: Default::default(),
+            add_menu: None,
+            add_last: None,
+            new_colour: 16,
         }
     }
 }
@@ -283,6 +312,18 @@ impl App {
     }
 
     /// Whether a vertex is the file's own (it can be moved), not one drawn by a subfile.
+    /// The file's helper vertices (`0 !LPE VERTEX`).
+    pub(super) fn helper_vertices(&self) -> Vec<Vertex> {
+        self.doc
+            .lines
+            .iter()
+            .filter_map(|l| match l.kind {
+                Kind::Helper([v]) => Some(v),
+                _ => None,
+            })
+            .collect()
+    }
+
     pub(super) fn is_own_vertex(&mut self, v: &Vertex) -> bool {
         self.vertices().contains(v)
     }
@@ -400,38 +441,6 @@ impl App {
         self.sel.verts = self.sel.verts.iter().map(snap).collect();
     }
 
-    /// New line from the selected vertices (in pick order). Triangles and
-    /// quads are turned to face the camera, so they are correct for BFC.
-    pub(super) fn create_from_selection(&mut self, cond: bool, eye: DVec3) {
-        let mut v = self.sel.verts.clone();
-        let text = if cond {
-            match <[Vertex; 4]>::try_from(v.as_slice()) {
-                Ok(a) => Some(cond_text(&a)),
-                Err(_) => None,
-            }
-        } else {
-            if v.len() >= 3 {
-                let p: Vec<DVec3> = v.iter().map(|x| DVec3::from(x.f())).collect();
-                let n = (p[1] - p[0]).cross(p[2] - p[0]);
-                if n.dot(eye - p[0]) < 0.0 {
-                    v[1..].reverse();
-                }
-            }
-            polygon_text(if v.len() == 2 { "24" } else { "16" }, &v)
-        };
-        let Some(text) = text else {
-            self.status = if cond {
-                "Conditional line: select 2 end points, then 2 control points".into()
-            } else {
-                "Create: select 2 (line), 3 (triangle) or 4 (quad) vertices".into()
-            };
-            return;
-        };
-        let at = self.sel.lines.iter().next_back().map_or(self.doc.lines.len(), |l| l + 1);
-        self.commit_edits(&[TextEdit::insert(at, text)], "Create");
-        self.sel.lines = [at].into();
-    }
-
     pub(super) fn set_vertex(&mut self, to: [f64; 3]) {
         let Some(&from) = self.sel.verts.first() else { return };
         if !self.is_own_vertex(&from) {
@@ -470,6 +479,8 @@ impl App {
             by_drag,
             dirty: true,
             typed: String::new(),
+            extrude: None,
+            extrude_moved: vec![],
         });
         self.status = if by_drag {
             format!("{}: Ctrl off the grid, Shift finer, Esc or right-click cancels", kind.label())
@@ -569,9 +580,14 @@ impl App {
                 (affine_about(DMat3::from_axis_angle(axis.normalize(), deg.to_radians()), c), deg, format!("Rotate {deg:.2}°"))
             }),
             Xform::Scale => cs.map(|cs| {
-                let f = pos.distance(cs) as f64 / (g.start.distance(cs) as f64).max(1.0);
+                // How far along the line from the middle to where the drag
+                // began: towards the middle shrinks to 0 (flat, or all on a
+                // line with an axis lock) and stays there past it, rather than
+                // growing again. A typed number can still be negative.
+                let (d0, d) = (g.start - cs, pos - cs);
+                let f = (d.dot(d0) as f64 / (d0.length_sq() as f64).max(1.0)).max(0.0);
                 let step = if fine { 0.01 } else { 0.1 };
-                let f = typed.unwrap_or_else(|| snap(f, step).max(if free { 1e-3 } else { step }));
+                let f = typed.unwrap_or_else(|| if free { f } else { snap(f, step) });
                 let lock = g.lock.map(|l| (g.basis(l.orient()).col(l.axis()), matches!(l, Lock::Plane(..))));
                 (affine_about(scale_matrix(f, lock), c), f, format!("Scale {f:.3}"))
             }),
@@ -579,7 +595,30 @@ impl App {
         if let Some((xf, amount, label)) = made
             && (g.dirty || xf.0 != g.xf.0)
         {
-            let edits = self.edits_for(&g.base_doc, &g.target, &xf);
+            let edits = match &g.extrude {
+                None => self.edits_for(&g.base_doc, &g.target, &xf),
+                Some(ex) => {
+                    let d = DVec3::from(xf.apply([0.0; 3]));
+                    let places = self.config.precision.coords;
+                    let along = |n: DVec3| if matches!(g.lock, Some(Lock::Axis(..))) { amount } else { d.dot(n) };
+                    let r = match ex {
+                        Extrude::Faces { groups, individual: false } => {
+                            let lines = groups.iter().flat_map(|(l, _)| l.clone()).collect();
+                            ldps_core::meshops::extrude_faces(&g.base_doc, &[(lines, d.to_array())], places)
+                        }
+                        Extrude::Faces { groups, individual: true } => {
+                            let gs: Vec<(Vec<usize>, [f64; 3])> = groups.iter().map(|(l, n)| (l.clone(), (*n * along(*n)).to_array())).collect();
+                            ldps_core::meshops::extrude_faces(&g.base_doc, &gs, places)
+                        }
+                        Extrude::Edges { edges, facing } => {
+                            let colour = self.tools.new_colour.to_string();
+                            ldps_core::meshops::extrude_edges(&g.base_doc, edges, d.to_array(), facing.to_array(), &colour, places)
+                        }
+                    };
+                    g.extrude_moved = r.moved;
+                    r.edits
+                }
+            };
             let mut doc = g.base_doc.clone();
             doc.apply(&edits);
             self.text = doc.to_text();
@@ -601,17 +640,76 @@ impl App {
 
     pub(super) fn finish_grab(&mut self, keep: bool) {
         let Some(g) = self.tools.grab.take() else { return };
+        let label = if g.extrude.is_some() { "Extrude" } else { g.kind.label() };
         if keep && g.xf.0 != Affine::IDENTITY.0 {
-            self.history.record(&g.base_text, g.kind.label());
+            self.history.record(&g.base_text, label);
             self.last_text = self.text.clone();
-            let places = self.config.precision.coords;
-            self.sel.verts = self.sel.verts.iter().map(|v| transform_vertex(v, &g.xf, places)).collect();
-            self.status = format!("{} done", g.kind.label());
+            if g.extrude.is_some() {
+                // The new geometry is selected, as in Blender.
+                let moved: HashSet<Vertex> = g.extrude_moved.iter().copied().collect();
+                if self.tools.mode == EditMode::Primitives {
+                    self.sel.lines = (0..self.doc.lines.len())
+                        .filter(|&i| {
+                            let l = &self.doc.lines[i];
+                            matches!(l.kind, Kind::Tri(_) | Kind::Quad(_)) && l.kind.vertices().iter().all(|v| moved.contains(v))
+                        })
+                        .collect();
+                } else {
+                    self.sel.verts = g.extrude_moved.clone();
+                }
+            } else {
+                let places = self.config.precision.coords;
+                self.sel.verts = self.sel.verts.iter().map(|v| transform_vertex(v, &g.xf, places)).collect();
+            }
+            self.status = format!("{label} done");
         } else {
             self.text = g.base_text;
             self.rebuild();
-            self.status = format!("{} cancelled", g.kind.label());
+            self.status = format!("{label} cancelled");
         }
+    }
+
+    /// E (Alt+E: each face on its own): pull the selected faces, or else
+    /// edges, out, following the mouse along the normal.
+    pub(super) fn begin_extrude(&mut self, individual: bool) {
+        let Some(pos) = self.tools.last_pointer.or(self.tools.view_rect.map(|r| r.center())) else {
+            self.status = "Extrude: use it over the 3D view".into();
+            return;
+        };
+        let t = self.topo();
+        let faces = self.sel_faces(&t);
+        let normal_of = |f: usize| DVec3::from(ldps_core::meshops::face_normal(self.doc.lines[t.faces[f].line].kind.vertices()));
+        let (ex, normal) = if !faces.is_empty() {
+            let mut fs: Vec<usize> = faces.into_iter().collect();
+            fs.sort();
+            let n: DVec3 = fs.iter().map(|&f| normal_of(f)).sum::<DVec3>().try_normalize().unwrap_or(DVec3::NEG_Y);
+            let groups = if individual {
+                fs.iter().map(|&f| (vec![t.faces[f].line], normal_of(f))).collect()
+            } else {
+                vec![(fs.iter().map(|&f| t.faces[f].line).collect(), n)]
+            };
+            (Extrude::Faces { groups, individual }, Some(n))
+        } else {
+            let es: Vec<(Vertex, Vertex)> = self.sel_edges(&t).into_iter().map(|e| (t.verts[t.edges[e].a], t.verts[t.edges[e].b])).collect();
+            if es.is_empty() {
+                self.status = "Extrude: select faces or edges first".into();
+                return;
+            }
+            let c = self.viewport.camera;
+            let facing = c.eye() - c.target;
+            (Extrude::Edges { edges: es, facing }, None)
+        };
+        self.start_grab(pos, Xform::Move, None, false);
+        let Some(g) = &mut self.tools.grab else { return };
+        g.extrude = Some(ex);
+        if let Some(n) = normal {
+            // Along the faces' normal, as in Blender.
+            let x = if n.x.abs() < 0.9 { DVec3::X } else { DVec3::Y };
+            let x = (x - n * x.dot(n)).normalize();
+            g.normal = DMat3::from_cols(x, n.cross(x), n);
+            g.lock = Some(Lock::Axis(2, Orient::Normal));
+        }
+        self.status = "Extrude: move the mouse, or type a length; X/Y/Z lock another way; click or Enter keeps, Esc cancels".into();
     }
 
     /// The gizmo's handles on the selection, in the chosen orientation.
@@ -624,7 +722,7 @@ impl App {
     /// Pick what is under a screen position: a vertex in vertex mode, a line
     /// otherwise (edges first, then faces). Only what can be seen, unless
     /// X-ray is on.
-    fn pick_at(&mut self, v: &ViewResult, pos: Pos2) -> Option<PickHit> {
+    pub(super) fn pick_at(&mut self, v: &ViewResult, pos: Pos2) -> Option<PickHit> {
         let xray = self.settings.xray;
         match self.tools.mode {
             EditMode::Vertices => {
@@ -855,6 +953,10 @@ impl App {
         if hover.is_some() {
             self.tools.last_pointer = hover;
         }
+        if self.bevel_frame(ui, v) {
+            self.overlay(ui, v);
+            return;
+        }
         if self.tools.draw.on && self.tools.grab.is_none() {
             self.draw_interaction(ui, v);
             self.overlay(ui, v);
@@ -892,7 +994,7 @@ impl App {
                         g.dirty = true;
                     }
                 }
-                if !g.by_drag {
+                if !g.by_drag && g.extrude.is_none() {
                     for (k, kind) in [(egui::Key::G, Xform::Move), (egui::Key::R, Xform::Rotate), (egui::Key::S, Xform::Scale)] {
                         if key(k) && g.kind != kind {
                             g.kind = kind;
@@ -996,8 +1098,42 @@ impl App {
                 c => c,
             };
             let over_gizmo = self.tools.hot.is_some() || on_pill;
+            // L: what is joined to the part under the mouse.
+            if std::mem::take(&mut self.tools.select.linked_pending)
+                && let Some(p) = hover
+            {
+                self.select_linked_under(v, p);
+            }
+            // Double-click or Alt+click: an edge loop (Ctrl+Alt: a ring).
+            // Our own double-click: two clicks in the same place (egui's
+            // also counts two clicks far apart).
+            let double = match (resp.clicked(), resp.interact_pointer_pos()) {
+                (true, Some(p)) => {
+                    let now = ui.input(|i| i.time);
+                    let d = self.tools.select.last_click.is_some_and(|(q, t)| now - t < 0.4 && q.distance(p) < 6.0);
+                    self.tools.select.last_click = if d { None } else { Some((p, now)) };
+                    d
+                }
+                _ => false,
+            };
+            let loop_click = double || (alt && resp.clicked());
+            let loop_modes = matches!(self.tools.mode, EditMode::Edges | EditMode::Vertices);
+            // The first click of a double-click puts the gizmo right there:
+            // the loop wins over it.
+            let click = if loop_click && loop_modes && !on_pill && carried.is_none() {
+                if let Some(p) = resp.interact_pointer_pos() {
+                    self.loop_click(v, p, alt && ctrl, shift);
+                }
+                None
+            } else {
+                click
+            };
             if let Some((pos, ctrl, shift)) = click.filter(|_| !over_gizmo) {
                 let hit = self.pick_at(v, pos);
+                // Ctrl+click: the shortest path from the last pick (Blender).
+                if ctrl && !shift && let Some(h) = &hit && self.path_click(h) {
+                    return self.overlay(ui, v);
+                }
                 match hit {
                     Some(PickHit::Vertex(x)) => {
                         if !(ctrl || shift) {
@@ -1059,9 +1195,30 @@ impl App {
         let (vp, rect) = (v.view_proj, v.rect);
         let vert_mode = self.tools.mode == EditMode::Vertices;
         let face_mode = self.tools.mode == EditMode::Primitives && self.tools.types == T_FACES;
-        let need_occ = (vert_mode || face_mode || self.settings.show_vertex_dots) && !self.settings.xray;
-        let all: Vec<[f64; 3]> =
-            if vert_mode || self.settings.show_vertex_dots { self.vertices().iter().map(|x| x.f()).collect() } else { vec![] };
+        // As in Blender: vertex dots in vertex mode, face dots only in X-ray
+        // (where every face can be picked through), none in the other modes
+        // unless "dots on all vertices" is on in Overlays.
+        let face_dots = face_mode && self.settings.xray;
+        let need_occ = (vert_mode || self.settings.show_vertex_dots) && !self.settings.xray;
+        let helpers: HashSet<Vertex> = self.helper_vertices().into_iter().collect();
+        let all: Vec<[f64; 3]> = if vert_mode || self.settings.show_vertex_dots {
+            self.vertices().iter().filter(|x| !helpers.contains(x)).map(|x| x.f()).collect()
+        } else {
+            vec![]
+        };
+        // Helper vertices (0 !LPE VERTEX): a small cross in every mode, so
+        // they are not taken for corners; selected ones in the selection colour.
+        {
+            let s = (self.tools.marker_size * 0.9).max(3.5);
+            for h in &helpers {
+                if let Some(p) = project(&vp, rect, h.f()) {
+                    let c = if self.sel.verts.contains(h) { hl } else { Color32::from_rgb(120, 220, 255) };
+                    let st = Stroke::new(1.6, c);
+                    painter.line_segment([p + egui::vec2(-s, -s), p + egui::vec2(s, s)], st);
+                    painter.line_segment([p + egui::vec2(-s, s), p + egui::vec2(s, -s)], st);
+                }
+            }
+        }
         let subs: Vec<[f64; 3]> = if vert_mode { self.sub_vertices().iter().map(|(x, _)| x.f()).collect() } else { vec![] };
         let occ = need_occ.then(|| Occluder::with_context(&self.mesh, v, self.settings.inline_edit));
         let seen = |p: [f64; 3]| occ.as_ref().is_none_or(|o| o.visible(p));
@@ -1095,8 +1252,8 @@ impl App {
                 }
             }
         }
-        // Face mode: a dot in the middle of every face of this file.
-        if face_mode {
+        // Face mode in X-ray: a dot in the middle of every face of this file.
+        if face_dots {
             let accent = ui.visuals().selection.stroke.color;
             for (i, l) in self.doc.lines.iter().enumerate() {
                 let pts: Vec<[f64; 3]> = match &l.kind {
@@ -1437,7 +1594,7 @@ enum BoxOp {
     Remove,
 }
 
-enum PickHit {
+pub(super) enum PickHit {
     Vertex(Vertex),
     Edge(Vertex, Vertex),
     Line(usize),

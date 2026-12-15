@@ -42,6 +42,7 @@ const ITEMS: &[(Page, &str, &str)] = &[
     (Page::Editor, "Line numbers", "gutter"),
     (Page::Editor, "Highlight the current line", "cursor row"),
     (Page::View3D, "Mouse buttons", "orbit rotate pan blender cad right middle"),
+    (Page::View3D, "Emulate numpad", "keypad views laptop blender top row digits"),
     (Page::View3D, "Zoom towards the mouse", "wheel scroll cursor"),
     (Page::View3D, "Invert wheel zoom", "scroll direction reverse"),
     (Page::View3D, "Background (dark theme)", "colour color"),
@@ -237,17 +238,32 @@ fn page_editor(ui: &mut Ui, d: &mut Settings, f: &str) {
 
 fn page_view(ui: &mut Ui, d: &mut Settings, f: &str) {
     section(ui, "Mouse", |ui| {
-        row(ui, f, "Mouse buttons", "Left always selects. Alt+left-drag orbits in both schemes.", |ui| {
-            egui::ComboBox::from_id_salt("mouse")
-                .selected_text(match d.mouse {
-                    MouseScheme::RightOrbit => "Right orbits, middle pans",
-                    MouseScheme::MiddleOrbit => "Middle orbits, right pans",
-                })
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut d.mouse, MouseScheme::RightOrbit, "Right orbits, middle pans");
-                    ui.selectable_value(&mut d.mouse, MouseScheme::MiddleOrbit, "Middle orbits, right pans");
-                });
-        });
+        row(
+            ui,
+            f,
+            "Mouse buttons",
+            "Left always selects. Blender: middle-drag orbits, Shift+middle pans, Ctrl+middle zooms, Alt while orbiting snaps to the nearest axis view. Right orbits: Alt+left-drag orbits too.",
+            |ui| {
+                egui::ComboBox::from_id_salt("mouse")
+                    .selected_text(match d.mouse {
+                        MouseScheme::RightOrbit => "Right orbits, middle pans",
+                        MouseScheme::MiddleOrbit => "Middle orbits (Blender)",
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut d.mouse, MouseScheme::MiddleOrbit, "Middle orbits (Blender)");
+                        ui.selectable_value(&mut d.mouse, MouseScheme::RightOrbit, "Right orbits, middle pans");
+                    });
+            },
+        );
+        row(
+            ui,
+            f,
+            "Emulate numpad",
+            "The top-row digits change the view like the numpad: 1 front, 3 right, 7 top (Ctrl: the opposite side), 2 4 6 8 orbit, 5 perspective, 9 the other side. The select modes then need other keys.",
+            |ui| {
+                ui.checkbox(&mut d.emulate_numpad, "");
+            },
+        );
         row(ui, f, "Zoom towards the mouse", "Otherwise the wheel zooms towards the centre.", |ui| {
             ui.checkbox(&mut d.zoom_to_mouse, "");
         });
@@ -412,6 +428,7 @@ fn reset_page(page: Page, d: &mut Settings, km: &mut Keymap) {
         }
         Page::View3D => {
             d.mouse = def.mouse;
+            d.emulate_numpad = def.emulate_numpad;
             d.zoom_to_mouse = def.zoom_to_mouse;
             d.invert_zoom = def.invert_zoom;
             d.pick_radius = def.pick_radius;
@@ -491,6 +508,7 @@ fn copy_page(page: Page, src: &Settings, dst: &mut Settings) {
         }
         Page::View3D => {
             dst.mouse = s.mouse;
+            dst.emulate_numpad = s.emulate_numpad;
             dst.zoom_to_mouse = s.zoom_to_mouse;
             dst.invert_zoom = s.invert_zoom;
             dst.pick_radius = s.pick_radius;
@@ -650,7 +668,7 @@ impl App {
                     for &(page, name, _) in PAGES {
                         let hits = page_hits(&f, page);
                         let changed = page_changed(page, &st.draft, &st.original, &st.keymap, &st.original_keymap);
-                        let mut label = RichText::new(format!("{}{name}", if changed { "● " } else { "" }));
+                        let mut label = RichText::new(format!("{}{name}", if changed { "• " } else { "" }));
                         if !f.is_empty() && hits == 0 {
                             label = label.weak();
                         }

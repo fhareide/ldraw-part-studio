@@ -213,7 +213,7 @@ impl App {
                             self.geo.last_open ^= true;
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            close = ui.add(egui::Button::new("✕").frame(false)).on_hover_text("Done").clicked();
+                            close = ui.add(egui::Button::new("🗙").frame(false)).on_hover_text("Done").clicked();
                         });
                     });
                     if !self.geo.last_open {

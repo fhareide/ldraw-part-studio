@@ -534,7 +534,7 @@ impl MeshBuilder<'_> {
                     let colour = self.face(l.colour.unwrap_or(Colour::EDGE), f.main);
                     mesh.conds.push(MeshCond { p: v.map(|x| f.xf.apply(x.f())), colour, source, owner });
                 }
-                Kind::Empty | Kind::Invalid(_) => {}
+                Kind::Empty | Kind::Invalid(_) | Kind::Helper(_) => {}
             }
         }
     }

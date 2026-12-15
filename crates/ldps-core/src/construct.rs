@@ -713,6 +713,7 @@ pub fn inline_lines(r: &SubfileRef, colour: &str, invert: bool, sub: &Document, 
                 }
                 out.push(format_kind(&pick(&l.colour_raw), &Kind::Quad(t)));
             }
+            Kind::Helper(q) => out.push(format_kind("", &Kind::Helper(q.map(|x| v(&x))))),
             Kind::Empty | Kind::Invalid(_) => {}
         }
     }

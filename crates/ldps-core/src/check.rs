@@ -227,6 +227,10 @@ pub fn check(doc: &Document, ctx: &Context, cfg: &CheckConfig) -> Vec<Issue> {
             }
             Kind::Tri(v) => check_tri(i, v, cfg, &mut out),
             Kind::Quad(v) => check_quad(i, l, v, cfg, &mut out),
+            Kind::Helper(_) => out.push(
+                issue(i, Severity::Warning, "helper-vertex", "helper vertex (0 !LPE VERTEX): remove before submitting")
+                    .with_fix("Remove every helper vertex", helper_removal(doc)),
+            ),
             Kind::Empty | Kind::Invalid(_) => {}
         }
 
@@ -440,6 +444,11 @@ pub fn apply_fixes(doc: &mut Document, issues: &[Issue], wanted: impl Fn(&Issue)
     n
 }
 
+/// Edits that delete every helper vertex (`0 !LPE VERTEX`) in the file.
+pub fn helper_removal(doc: &Document) -> Vec<TextEdit> {
+    (0..doc.lines.len()).filter(|&i| matches!(doc.lines[i].kind, Kind::Helper(_))).map(TextEdit::delete).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -456,6 +465,15 @@ mod tests {
     #[test]
     fn clean_geometry_passes() {
         assert!(codes("0 t\n0 BFC CERTIFY CCW\n4 16 0 0 0 1 0 0 1 1 0 0 1 0\n3 16 0 0 0 1 0 0 0 1 0\n2 24 0 0 0 1 0 0\n").is_empty());
+    }
+
+    #[test]
+    fn helper_vertices_are_flagged_with_a_fix_for_all() {
+        let text = "0 t\n0 BFC CERTIFY CCW\n0 !LPE VERTEX 1 2 3\n3 16 0 0 0 1 0 0 0 1 0\n0 !LPE VERTEX 4 5 6\n";
+        let issues = run(text);
+        let h: Vec<_> = issues.iter().filter(|i| i.code == "helper-vertex").collect();
+        assert_eq!(h.len(), 2);
+        assert_eq!(helper_removal(&Document::parse(text)).len(), 2);
     }
 
     #[test]

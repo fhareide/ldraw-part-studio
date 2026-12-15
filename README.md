@@ -36,10 +36,27 @@ cargo run --release -p ldps-app -- path/to/part.dat
 - Problems are listed in their own panel; click one to jump to its line, or use
   its fix button.
 - Controls: left-click picks, left-drag selects with a box (left to right:
-  fully inside; right to left: touching; Shift adds, Ctrl removes). Right-drag
-  or Alt+left-drag orbits; middle-drag, Shift+right-drag or Alt+Shift+left-drag
-  pans (Settings can swap right and middle); the wheel zooms towards the mouse.
-  Help > Keyboard shortcuts lists everything.
+  fully inside; right to left: touching; Shift adds, Ctrl removes). The mouse
+  works like Blender's:
+  - middle-drag orbits, Shift+middle pans and Ctrl+middle zooms;
+  - holding Alt while orbiting snaps to the nearest axis view;
+  - the wheel zooms towards the mouse.
+
+  The sidebar (T, or the tabs on the right edge) floats over the view as in
+  Blender; drag its left edge to change its width.
+
+  Settings > 3D view can switch to right-drag orbiting. Then Alt+left-drag also
+  orbits and middle-drag pans. Help > Keyboard shortcuts lists everything.
+- **Numpad views, as in Blender:**
+  - 1, 3 and 7 show the front, right and top; with Ctrl, the back, left and
+    bottom. 9 shows the opposite side.
+  - 2, 4, 6 and 8 orbit 15°; with Ctrl they pan.
+  - 5 switches perspective and orthographic; + and - zoom.
+  - Numpad . frames the selection and Home frames everything.
+  - The top-row digits stay the select modes. Settings > 3D view > Emulate
+    numpad makes them change the view instead, for keyboards without a numpad.
+    On Windows the app tells the numpad from the top row; elsewhere, use
+    Emulate numpad.
 
 ### The window
 
@@ -75,13 +92,18 @@ cargo run --release -p ldps-app -- path/to/part.dat
   conditional lines say so), lighting.
 - **3D view header** (as in Blender): what a click picks (vertices 1, edge
   lines 2, conditional lines 3, faces and subfiles 4, everything 5;
-  Shift-click combines types), grid step, X-ray (Alt+Z: pick through faces),
+  Shift-click combines types), grid step, X-ray (Alt+Z: faces half
+  see-through, picking goes through them, and in face mode every face shows a
+  dot in its middle to click, as in Blender),
   Persp/Ortho (O), an **Overlays** popover (edge and conditional lines, wires
   on faces, BFC colours, dots on all vertices (V), axis gizmo, the part around
   a subfile, statistics) and shading buttons: wireframe, solid, solid smooth
   (Unlit is in View > Shading). The normal view is solid with thin wires on
   every face.
-- **Edit in place** (E, the header button after the select icons): a click
+- **Dots, as in Blender:** vertex mode shows a dot on every vertex; edge and
+  line modes show none; face dots show only in X-ray. Overlays > dots on all
+  vertices shows them in every mode.
+- **Edit in place** (Tab, the header button after the select icons): a click
   on a subfile of your own (open in a tab or next to the part; never a library
   file or primitive) switches the editor to that file and selects there; the
   text editor, selection and undo follow, and the camera stays where it is.
@@ -101,17 +123,65 @@ cargo run --release -p ldps-app -- path/to/part.dat
   - **Axis locks:** X, Y or Z locks to that axis in the file's own axes. Pressing it again locks to the same axis in the chosen orientation (Normal while that is Global), and a third press removes the lock. Shift+X/Y/Z locks to the plane of the other two axes.
   - **Guide line:** a locked axis shows a line through the selection, with ticks where a move can land and longer ticks every stud (20 LDU).
   - **Snapping:** moves follow the grid, turns go in 15° steps and scales in steps of 0.1. Shift gives finer steps (a tenth of the grid, 1°, 0.01); Ctrl gives no steps.
-- **Draw** (D, or the pen button), like Blender's Poly Build:
+- **Draw** (D, or the pen button), a poly tool like Blender's Poly Build. It makes faces only, never edge or conditional lines:
   - **Faces from edges:** a click near an open edge (a face's border, or an edge line with no face) adds a triangle from it, with a preview. The next click on the triangle's new side makes the pair a quad when the four points are flat.
-  - **Lines:** away from open edges, clicks draw a chain of edge lines. Enter, a right-click or Esc ends the chain.
+  - **Free faces:** away from open edges, three clicks are a new triangle's corners (with a preview); a fourth beside its new side makes it a quad when flat. Esc or a right-click drops corners already clicked. As in Add, 1 to 3 selected vertices are the first corners when Draw starts, and the box at the bottom left changes the last face's points, colour and winding.
   - **Extrude:** dragging an open edge pulls out a quad.
   - **Fill and bridge:** F fills the next face along a hole. B on one edge and then B on another bridges the two.
+  - **On an edge:** a click splits the edge there, with the faces and the edge and conditional lines on it, and the new vertex is a free face's first corner. A corner that lands on an edge splits it too. Lines already on a split edge are split with it; none are added.
+  - **Fixed base:** Alt+click an open edge to lock it. The preview then stays on it wherever the pointer goes, and the next click places the triangle's third point. Alt+click it again, or Esc, to let it go.
+  - **Hints:** the status bar says what a click, a drag and Shift+click would do where the pointer is. The grid round the pointer is sized on screen, so it stays small on tiny parts.
   - **Delete:** Shift+click deletes the line or face under the pointer.
   - **Snapping:** points snap to vertices, then to edges and their middles, then to the grid on the working plane. Ctrl turns snapping off, X/Y/Z lock the direction from the last point, and a typed number sets the length.
   - **Working plane:** by default, the face under the pointer, otherwise the world plane facing the view. It can also be a fixed world plane, the selection's plane, or a picked face. A patch of grid shows it around the pointer.
-  - **Edge lines:** new faces get edge lines on open edges and folds, and conditional lines on gentle folds. Lines that end up inside a flat surface are removed.
+  - **No lines:** edge and conditional lines come from Add (Shift+A) or the Edger (Geometry tools).
+- **Add** (Shift+A, or the five icons after the pen on the 3D view's top
+  bar), after LDPE: Vertex, Line, Conditional line, Triangle and Quad
+  ([decisions](docs/add-tools-decisions.md)). The running one's icon is lit;
+  clicking it again stops it.
+  - **Points:** the selected vertices are used first, in pick order; clicks
+    give the rest, with Draw's snapping (vertices and helper vertices, edges
+    and their middles, the grid), X/Y/Z locks and typed lengths, and a
+    preview.
+  - **Stays on:** one item after another, each its own undo step, until Esc
+    or a right-click (the first Esc drops points already clicked). Lines
+    chain.
+  - **Vertex:** a helper vertex, saved the LDPE way as `0 !LPE VERTEX x y z`.
+    It draws a small cross in every mode, can be picked in vertex mode, moved
+    with G/R/S and deleted, and stays when lines are built on it. The checks
+    list each one as "remove before submitting", with a fix that removes them
+    all (also Shift+A > Remove helper vertices).
+  - **Conditional line:** on an edge between two faces, the control points
+    come from the faces; elsewhere, click the two control points.
+  - **Triangle and quad:** they face the camera. A quad whose points cross is
+    reordered; a bent or dented one becomes two triangles, and the status bar
+    says so.
+  - **Afterwards:** the box at the bottom left changes the last item's
+    points, its colour and (faces) its winding, still as one undo step.
+- **Colour for new faces:** click a colour in the Colours panel with nothing
+  selected; it gets a white dot. Add, Draw and extruded edges with no face
+  use it (16 at start). Lines are always 24; extruded sides keep their face's
+  colour.
+- **Extrude** (E), as in Blender: the selected faces come out as one piece,
+  with sides from their border, following the mouse along their normal. Alt+E
+  pulls each face out along its own normal. With edges selected (and no
+  faces), E pulls them into quads that move freely. A typed number sets the
+  length; X/Y/Z lock another way; a click or Enter keeps it, Esc cancels. The
+  new faces or vertices are selected afterwards. Edge lines on edges inside
+  the pulled faces go with them; no lines are added.
+- **Bevel** (Ctrl+B; Ctrl+Shift+B for vertices), as in Blender: the selected
+  edges between two faces are cut off along their length, flat or rounded.
+  The mouse sets the width (from the selection's middle), the wheel sets the
+  segments; type a width, or S and then the segments (W goes back to the
+  width). A click or Enter keeps it. The box at the bottom left then changes
+  the width, the segments and the profile (0.5 round, 0.25 straight, higher
+  squarer, lower hollow); each change is still one undo step. Several edges
+  meeting at a corner close it with a face. Edge lines on a bevelled edge go
+  with it, and lines along the edges next to it are shortened to the new
+  corners; no lines are added. Vertex bevel cuts the corner off each selected
+  vertex.
 - **Gizmo** on the selection: arrows to move, rings to rotate, or handles to scale. Drag one to work along that axis; the middle handle moves freely, scales evenly, or (the outer ring) turns about the view.
-  - **Switching:** the header buttons or Shift+G/R/S pick the gizmo, and picking the one shown hides it.
+  - **Switching:** the header buttons, or Shift+R/S for rotate and scale, pick the gizmo, and picking the one shown hides it. (Shift+G is Select similar, as in Blender.)
   - **Orientation:** Global (the file's axes), Local (a selected subfile's own axes) or Normal (along the selected faces' normal, with X along a selected edge). Pick it in the header, press comma, or click its name under the gizmo.
 - **Select modes change the view** (as in Blender): vertex mode puts a clear
   dot on every vertex (faint where hidden behind faces); edge line and
@@ -129,8 +199,9 @@ cargo run --release -p ldps-app -- path/to/part.dat
   Intersector runs from a menu, its options float over the bottom left of the
   3D view; changing one runs the tool again in place of its last step.
 - **Views:** Front, Top, Left, Iso and the others snap to an orthographic view
-  (top and bottom look exactly straight down and up); orbiting goes back to
-  perspective. O switches between the two by hand.
+  (top and bottom look exactly straight down and up). An Alt snap does the
+  same, and orbiting away goes back to perspective, like Blender's Auto
+  Perspective. O or Numpad 5 switches between the two by hand.
 - Settings, the layout and the keymap live in `%APPDATA%\LDraw Part Studio`,
   `~/Library/Application Support/LDraw Part Studio` or
   `~/.config/ldraw-part-studio`.
@@ -170,15 +241,33 @@ universal macOS `.app` in a `.dmg` and a Linux tarball.
 Every 3D edit is written back to the text as line edits and is one undo step
 (Ctrl+Z / Ctrl+Y cover typing and 3D edits alike).
 
-- **Modes:** 1 = primitives (pick lines), 2 = vertices. Ctrl/Shift+click adds
-  to the selection, a left-drag box selects in either mode, Esc clears.
+- **Modes:** 1 vertices, 2 edges, 3 faces and subfiles, 4 edge lines,
+  5 conditional lines, 6 everything. Shift+click adds or takes off, a left-drag
+  box selects in every mode, Esc clears.
+- **Selecting as in Blender** (the Select menu):
+  - **Clicks:** a double-click or Alt+click on an edge selects its loop (in
+    edge and vertex modes); Shift adds it, Ctrl+Alt+click selects the ring.
+    Ctrl+click selects the shortest path from the last pick, along edges or
+    across faces.
+  - **Loops:** through quads, a loop goes straight across each corner. Over
+    triangles it carries on along the straightest edge and stops at a sharp
+    turn. A border edge follows the border round.
+  - **Linked:** L adds what is joined to the part under the mouse, and Ctrl+L
+    what is joined to the selection.
+  - **More and less:** Ctrl+Numpad + and - grow or shrink the selection by one
+    ring.
+  - **Select similar (Shift+G):** coplanar, same normal, area or perimeter for
+    faces; same length or direction for edges; same colour or type for lines.
+  - **By trait:** sharp edges, non-manifold (open) edges, loose geometry,
+    triangles, quads. Also checker deselect and select random.
+  - **Adjust afterwards:** a box at the bottom left changes the threshold,
+    angle or ratio of the last of these, as in Blender.
 - **Move (G):** moves the selection with the mouse, live in the text. X/Y/Z
   lock an axis, the grid snaps the offset, click or Enter finishes, Esc or
   right-click cancels.
 - **Shared vertices:** moving a vertex moves it in every line that uses that
   exact point, so corners stay joined.
-- **Tools:** Create (N) a line, triangle or quad from 2-4 picked vertices
-  (turned to face the camera, so BFC is right); Cond for conditional lines;
+- **Tools:** Add (Shift+A, below) for new lines and faces;
   Merge (M) onto the first vertex; Snap to grid; Flip (W) winding, or
   INVERTNEXT for subfiles; Delete.
 - **Selection panel:** numeric move, rotate, scale and mirror about the
@@ -209,6 +298,43 @@ It follows the library's rules and checks every file name against your library:
 
 The lines are shown before they go in, with notes on any split, and are
 inserted after the selection as one undo step.
+
+#### Find primitives in the geometry
+
+Imported and drawn parts arrive as plain triangles, quads and lines. The
+**Find primitives** section of the Primitives panel (also Tools > Find
+primitives in the geometry) looks through the selection, or the whole part
+when nothing is selected, for what a library primitive draws:
+
+- circles, arcs, discs, negative discs, chords, rings, cones, and plain, open
+  and closed cylinders, at 8, 16 or 48 segments;
+- studs and stud tubes (`stud.dat`, `stud2a.dat`, `stud4a.dat`, ...) as a
+  whole.
+
+Every find is checked against the real library file:
+
+- every face it replaces must lie on the primitive, and together they must
+  cover it;
+- every edge line the primitive draws must already be there;
+- conditional lines it adds are fine, and the list says how many.
+
+The **Tolerance** (0.05 LDU by default) says how far the geometry may be from
+the primitive. Each find shows how far off it was.
+
+The finds are listed with a tick box each:
+
+- Clicking one selects its lines in the view and the editor.
+- **Replace** swaps the ticked ones for type 1 lines as one undo step.
+- Centres and radii are rounded to the numbers the author meant (6, not
+  6.00006), and matrices are kept plain and never mirrored.
+- Faces wound the other way get `0 BFC INVERTNEXT`.
+
+Circles with a segment count that has no primitive (24, 32, ...) are found
+too. They are marked **changes shape**, drawn with 16 or 48 segments, and left
+unticked.
+
+From the command line: `ldps prims part.dat` lists the finds, and `--write`
+replaces those that keep the shape.
 
 ### Header
 
@@ -297,9 +423,13 @@ with the edger's angle, in the same undo step.
 - **Split into mirrored subpart** (SymSplitter): for a part that is symmetric
   across a plane, lines whose mirror image is also in the file move to a new
   subpart, and both halves become two references to it, one mirrored. Studs
-  stay in the part, because a mirrored stud mirrors its logo.
+  stay in the part, because a mirrored stud mirrors its logo. By default the
+  plane goes through the middle of the part along the chosen axis (untick
+  "middle" to give a value), and faces and lines crossing it are cut there
+  first, so the two halves meet at the plane instead of overlapping.
 
-New subparts open in a tab drawn inside the part, unsaved until you save them.
+New subparts open in a tab drawn inside the part, unsaved until you save
+them; you stay in the file you were editing.
 
 - **Measure** (I): the distance between two selected vertices, the angle at
   the middle of three, the length of an edge line or the angle between two.

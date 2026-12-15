@@ -159,6 +159,14 @@ impl Camera {
         }
     }
 
+    /// Orbiting away from an axis view goes back to perspective.
+    fn leave_view_ortho(&mut self) {
+        if self.ortho_from_view {
+            self.ortho = false;
+            self.ortho_from_view = false;
+        }
+    }
+
     /// Point the camera at a box, keeping the angle.
     pub fn frame(&mut self, lo: DVec3, hi: DVec3) {
         self.target = (lo + hi) * 0.5;
@@ -260,6 +268,8 @@ pub struct ViewOptions {
     pub context: bool,
     /// ... see-through, or (when editing in place) as solid as the rest.
     pub fade_context: bool,
+    /// X-ray (as Blender's): every face half see-through.
+    pub xray: bool,
     /// Smooth shading where conditional lines mark a curved surface.
     pub smooth: bool,
     /// Thin outlines of every triangle and quad over the shaded faces.
@@ -301,6 +311,7 @@ impl Default for ViewOptions {
             floor: true,
             context: true,
             fade_context: true,
+            xray: false,
             smooth: true,
             face_wires: true,
             all_conds: false,
@@ -316,6 +327,15 @@ impl Default for ViewOptions {
             invert_zoom: false,
         }
     }
+}
+
+/// The axis view nearest to a camera direction (yaw and pitch in radians):
+/// top or bottom when it looks down or up more than 45°, else the nearest of
+/// front, right, back and left.
+pub fn snap_to_axis_view(yaw: f64, pitch: f64) -> (f64, f64) {
+    let quarter = std::f64::consts::FRAC_PI_2;
+    let yaw = (yaw / quarter).round() * quarter;
+    if pitch.abs() > quarter / 2.0 { (yaw, quarter * pitch.signum()) } else { (yaw, 0.0) }
 }
 
 /// Standard views, as camera yaw and pitch in degrees.
@@ -352,9 +372,14 @@ pub struct Viewport {
     pub model: DMat4,
     gpu: Option<Gpu>,
     mesh_version: u64,
+    /// X-ray as the faces were last built.
+    built_xray: bool,
     selection_key: (u64, Vec<usize>),
     radius: f64,
     framed: bool,
+    /// While orbiting: where the drag has taken the camera, before any Alt
+    /// snap to an axis view (yaw, pitch).
+    orbit_raw: Option<(f64, f64)>,
 }
 
 /// The view this frame, for the app to handle clicks, drags and overlays.
@@ -485,8 +510,11 @@ impl Gpu {
         };
         use wgpu::CompareFunction::{Always, LessEqual};
         use wgpu::PrimitiveTopology::TriangleList;
-        // Faces are pushed back a little so edge lines on them always win.
-        let face_bias = wgpu::DepthBiasState { constant: 2, slope_scale: 1.5, clamp: 0.0 };
+        // Lines are lifted towards the eye in the shader (`lifted_z`) so they
+        // win over the faces they lie on. Faces get only a tiny constant push:
+        // a slope-scaled one grew without bound at grazing angles and let the
+        // faces behind show through.
+        let face_bias = wgpu::DepthBiasState { constant: 2, slope_scale: 0.0, clamp: 0.0 };
         let none = wgpu::DepthBiasState::default();
         Gpu {
             tri_opaque: make("faces", "vs_tri", "fs_tri", &tri_layout, TriangleList, true, LessEqual, face_bias),
@@ -610,6 +638,9 @@ fn corner_normals(mesh: &Mesh, smooth: bool) -> Vec<[DVec3; 3]> {
 const CONTEXT_FACE_ALPHA: u8 = 60;
 const CONTEXT_LINE_ALPHA: u8 = 80;
 
+/// How solid faces are in X-ray (Blender's default is 0.5).
+const XRAY_ALPHA: u8 = 110;
+
 fn faded(c: [u8; 4], alpha: u8) -> [u8; 4] {
     let mut c = rgba(c);
     c[3] = c[3].min(alpha);
@@ -671,9 +702,11 @@ impl Default for Viewport {
             model: DMat4::IDENTITY,
             gpu: None,
             mesh_version: u64::MAX,
+            built_xray: false,
             selection_key: (u64::MAX, vec![]),
             radius: 100.0,
             framed: false,
+            orbit_raw: None,
         }
     }
 }
@@ -694,6 +727,36 @@ impl Viewport {
             self.camera.ortho = true;
             self.camera.ortho_from_view = true;
         }
+    }
+
+    /// Turn round the target by these angles (radians): yaw to the right,
+    /// pitch upwards. Leaves an axis view's automatic orthographic.
+    pub fn orbit_by(&mut self, yaw: f64, pitch: f64) {
+        let half = std::f64::consts::FRAC_PI_2;
+        self.camera.yaw += yaw;
+        self.camera.pitch = (self.camera.pitch + pitch).clamp(-half, half);
+        self.camera.leave_view_ortho();
+    }
+
+    /// Look from the opposite side (Blender's Numpad 9).
+    pub fn opposite(&mut self) {
+        self.camera.yaw += std::f64::consts::PI;
+        self.camera.pitch = -self.camera.pitch;
+    }
+
+    /// Move the view by a fraction of its height: right and up.
+    pub fn pan_by(&mut self, right: f64, up: f64) {
+        let eye = self.camera.eye();
+        let fwd = (self.camera.target - eye).normalize();
+        let r = fwd.cross(self.camera.up_hint()).normalize();
+        let u = r.cross(fwd);
+        let h = self.camera.distance * (self.camera.fov_y * 0.5).tan() * 2.0;
+        self.camera.target += (r * right + u * up) * h;
+    }
+
+    /// Zoom: `f` below 1 comes closer.
+    pub fn zoom_by(&mut self, f: f64) {
+        self.camera.distance = (self.camera.distance * f).max(0.5);
     }
 
     /// Switch between orthographic and perspective by hand (this sticks).
@@ -750,14 +813,22 @@ impl Viewport {
         let gpu = self.gpu.get_or_insert_with(|| Gpu::new(&rs.device));
         gpu.ensure_targets(rs, size);
 
-        if self.mesh_version != mesh_version {
+        if self.mesh_version != mesh_version || self.built_xray != self.options.xray {
             self.mesh_version = mesh_version;
+            self.built_xray = self.options.xray;
             let normals = corner_normals(mesh, self.options.smooth);
             // The part around an edited subfile is drawn see-through.
             let fade = self.options.fade_context;
-            let solid = |i: usize| mesh.tris[i].colour[3] == 255 && !(fade && mesh.tris[i].source == CONTEXT);
+            let xray = self.options.xray;
+            let solid = |i: usize| !xray && mesh.tris[i].colour[3] == 255 && !(fade && mesh.tris[i].source == CONTEXT);
             let opaque = tri_vertices(mesh, &normals, fade, solid);
-            let trans = tri_vertices(mesh, &normals, fade, |i| !solid(i));
+            let mut trans = tri_vertices(mesh, &normals, fade, |i| !solid(i));
+            if xray {
+                // Half see-through, as Blender's X-ray.
+                for t in &mut trans {
+                    t.color[3] = t.color[3].min(XRAY_ALPHA);
+                }
+            }
             let edges: Vec<LineInst> = mesh.lines.iter().map(|l| LineInst::new(l.p, line_colour(l.source, l.colour, fade), EDGE)).collect();
             // Conditional lines: which ones show is decided per frame on the GPU.
             let conds: Vec<LineInst> = mesh
@@ -834,23 +905,43 @@ impl Viewport {
         // Left button is for selecting. Orbit: right-drag or Alt+left-drag.
         // Pan: middle-drag, Shift+right-drag or Alt+Shift+left-drag.
         let d = response.drag_delta();
-        let (alt, shift) = ui.input(|i| (i.modifiers.alt, i.modifiers.shift));
+        let (alt, shift, ctrl) = ui.input(|i| (i.modifiers.alt, i.modifiers.shift, i.modifiers.command));
         let (orbit_button, pan_button) = if self.options.middle_orbit {
             (egui::PointerButton::Middle, egui::PointerButton::Secondary)
         } else {
             (egui::PointerButton::Secondary, egui::PointerButton::Middle)
         };
-        let pan = response.dragged_by(pan_button)
-            || (response.dragged_by(orbit_button) && shift)
-            || (response.dragged_by(egui::PointerButton::Primary) && alt && shift);
-        let orbit = !pan && (response.dragged_by(orbit_button) || (response.dragged_by(egui::PointerButton::Primary) && alt));
+        // Alt+left-drag orbits only with right-button orbiting: with Blender's
+        // mouse, Alt is for snapping while orbiting.
+        let alt_left = !self.options.middle_orbit && response.dragged_by(egui::PointerButton::Primary) && alt;
+        let pan = response.dragged_by(pan_button) || (response.dragged_by(orbit_button) && shift) || (alt_left && shift);
+        let zoom = !pan && response.dragged_by(orbit_button) && ctrl;
+        let orbit = !pan && !zoom && (response.dragged_by(orbit_button) || alt_left);
         if orbit {
-            if self.camera.ortho_from_view && d != egui::Vec2::ZERO {
-                self.camera.ortho = false;
-                self.camera.ortho_from_view = false;
+            let (yaw, pitch) = self.orbit_raw.get_or_insert((self.camera.yaw, self.camera.pitch));
+            *yaw -= d.x as f64 * 0.01;
+            *pitch = (*pitch + d.y as f64 * 0.01).clamp(-1.55, 1.55);
+            let raw = (*yaw, *pitch);
+            if alt && !alt_left {
+                // Snap to the nearest axis view, orthographic like one.
+                let (y, p) = snap_to_axis_view(raw.0, raw.1);
+                self.camera.yaw = y;
+                self.camera.pitch = p;
+                if self.options.ortho_views && !self.camera.ortho {
+                    self.camera.ortho = true;
+                    self.camera.ortho_from_view = true;
+                }
+            } else {
+                if d != egui::Vec2::ZERO {
+                    self.camera.leave_view_ortho();
+                }
+                (self.camera.yaw, self.camera.pitch) = raw;
             }
-            self.camera.yaw -= d.x as f64 * 0.01;
-            self.camera.pitch = (self.camera.pitch + d.y as f64 * 0.01).clamp(-1.55, 1.55);
+        } else {
+            self.orbit_raw = None;
+        }
+        if zoom {
+            self.camera.distance = (self.camera.distance * (d.y as f64 * 0.01).exp()).max(0.5);
         } else if pan {
             let eye = self.camera.eye();
             let fwd = (self.camera.target - eye).normalize();
@@ -983,6 +1074,14 @@ mod camera_tests {
 
     fn rect() -> egui::Rect {
         egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(400.0, 300.0))
+    }
+
+    #[test]
+    fn the_shader_compiles() {
+        let module = naga::front::wgsl::parse_str(include_str!("shader.wgsl")).unwrap_or_else(|e| panic!("{}", e.emit_to_string("")));
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+            .validate(&module)
+            .unwrap_or_else(|e| panic!("{e:?}"));
     }
 
     #[test]

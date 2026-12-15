@@ -30,6 +30,9 @@ pub struct BuildState {
     pub reduce_flat_deg: f64,
     pub sym_axis: usize,
     pub sym_at: f64,
+    /// The mirror plane goes through the middle of the part (its bounds
+    /// along the axis), rather than at `sym_at`.
+    pub sym_middle: bool,
 }
 
 impl Default for BuildState {
@@ -46,6 +49,7 @@ impl Default for BuildState {
             reduce_flat_deg: 0.5,
             sym_axis: 0,
             sym_at: 0.0,
+            sym_middle: true,
         }
     }
 }
@@ -200,7 +204,7 @@ impl App {
         let text = construct::subfile_text(&name, &title, &author, &licence, &lines);
         self.commit_edits(&edits, "Move to subfile");
         let n = lines.len();
-        self.new_subfile_tab(&name, path, text, Some(first));
+        self.new_subfile_tab_behind(&name, path, text, Some(first));
         self.status = format!("Moved {n} line(s) to {name}: save it with Save all");
     }
 
@@ -221,18 +225,54 @@ impl App {
             self.status = "Symmetry split: save the part first, so the subpart has a folder to go in".into();
             return;
         };
-        let b = &self.geo.build;
-        let s = construct::symmetry_split(&self.doc, b.sym_axis, b.sym_at, &name);
+        let axis = self.geo.build.sym_axis;
+        let at = if self.geo.build.sym_middle {
+            match self.part_middle(axis) {
+                Some(m) => m,
+                None => {
+                    self.status = "Symmetry split: the part has no geometry".into();
+                    return;
+                }
+            }
+        } else {
+            self.geo.build.sym_at
+        };
+        // Cut what crosses the plane first, so the halves meet there and
+        // pair up instead of a face lying across both.
+        let mut doc = self.doc.clone();
+        let cut = ldps_core::tools::slice(&doc, None, ldps_core::tools::Plane::axis(axis, at), self.config.precision);
+        doc.apply(&cut.edits);
+        let s = construct::symmetry_split(&doc, axis, at, &name);
         if s.half.is_empty() {
-            self.status = "Symmetry split: no mirrored pairs of lines found across that plane".into();
+            self.status = format!("Symmetry split: no mirrored pairs of lines found across {} = {at}", ["X", "Y", "Z"][axis]);
             return;
         }
         let first = s.edits.last().map(|e| e.line as u32);
         let (author, licence) = self.author();
         let text = construct::subfile_text(&name, &self.doc_title(), &author, &licence, &s.half);
-        self.commit_edits(&s.edits, "Symmetry split");
-        self.new_subfile_tab(&name, path, text, first);
-        self.status = format!("{}: save it with Save all", s.summary);
+        doc.apply(&s.edits);
+        self.commit(doc.to_text(), "Symmetry split");
+        self.new_subfile_tab_behind(&name, path, text, first);
+        self.status = format!("{} (mirrored across {} = {at}): save it with Save all", s.summary, ["X", "Y", "Z"][axis]);
+    }
+
+    /// The middle of this file's geometry along an axis, rounded to the
+    /// precision used for coordinates.
+    pub(super) fn part_middle(&self, axis: usize) -> Option<f64> {
+        let (lo, hi) = self.mesh.bounds_of(|s| s != ldps_core::mesh::CONTEXT)?;
+        let m = (lo[axis] + hi[axis]) * 0.5;
+        let k = 10f64.powi(self.config.precision.coords as i32);
+        Some((m * k).round() / k)
+    }
+
+    /// Open a new subfile's tab, but stay in the file it came from.
+    fn new_subfile_tab_behind(&mut self, name: &str, path: std::path::PathBuf, text: String, root_line: Option<u32>) {
+        let here = self.tabs.current().id;
+        self.new_subfile_tab(name, path, text, root_line);
+        if let Some(i) = self.tabs.index_of(here) {
+            self.activate(i);
+        }
+        self.rebuild();
     }
 
     /// Distance between two selected vertices, the angle at the middle of
@@ -351,8 +391,15 @@ impl App {
         ui.horizontal(|ui| {
             ui.label("Symmetric across");
             axis_picker(ui, &mut self.geo.build.sym_axis);
-            ui.label("=");
-            ui.add(egui::DragValue::new(&mut self.geo.build.sym_at).speed(0.1).max_decimals(4));
+            ui.checkbox(&mut self.geo.build.sym_middle, "middle")
+                .on_hover_text("Mirror through the middle of the part; faces crossing it are cut there first");
+            if self.geo.build.sym_middle {
+                let m = self.part_middle(self.geo.build.sym_axis).map_or("-".into(), |m| format!("= {m}"));
+                ui.label(egui::RichText::new(m).weak());
+            } else {
+                ui.label("=");
+                ui.add(egui::DragValue::new(&mut self.geo.build.sym_at).speed(0.1).max_decimals(4));
+            }
         });
         if run(ui, "Split into mirrored subpart") {
             self.run_construct(Action::SymmetrySplit);
