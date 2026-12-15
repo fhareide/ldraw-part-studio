@@ -2,11 +2,14 @@ struct Uniforms {
     view_proj: mat4x4<f32>,
     eye: vec4<f32>,
     light: vec4<f32>,
-    // x: BFC view (1 = on), y: highlight alpha, z: lighting (1 = on)
+    // x: BFC view (1 = on), y: unused, z: lighting (1 = on)
     params: vec4<f32>,
     highlight: vec4<f32>,
+    // x, y: view size in pixels, z: line width in pixels, w: show every conditional line
+    view: vec4<f32>,
+    // Conditional lines: rgb, and a = 1 to draw them all in this colour.
+    cond: vec4<f32>,
 };
-
 @group(0) @binding(0) var<uniform> u: Uniforms;
 
 struct TriIn {
@@ -54,7 +57,7 @@ fn fs_tri(i: TriOut) -> @location(0) vec4<f32> {
     }
     let key = max(dot(n, normalize(u.light.xyz)), 0.0);
     let head = max(dot(n, to_eye), 0.0);
-    let shade = 0.35 + 0.4 * key + 0.3 * head;
+    let shade = select(1.0, 0.35 + 0.4 * key + 0.3 * head, u.params.z > 0.5);
     return vec4<f32>(min(base.rgb * shade, vec3<f32>(1.0)), base.a);
 }
 
@@ -63,9 +66,18 @@ fn fs_overlay(i: TriOut) -> @location(0) vec4<f32> {
     return u.highlight;
 }
 
+// Lines are drawn as screen-space quads (6 vertices per line instance), so
+// they can be wider than one pixel on every platform.
+//
+// kind 0: edge line; 1: conditional line, shown only when its two control
+// points project to the same side of it (as LDraw specifies); 2: highlight.
 struct LineIn {
-    @location(0) pos: vec3<f32>,
-    @location(1) color: vec4<f32>,
+    @location(0) a: vec3<f32>,
+    @location(1) b: vec3<f32>,
+    @location(2) c: vec3<f32>,
+    @location(3) d: vec3<f32>,
+    @location(4) color: vec4<f32>,
+    @location(5) kind: u32,
 };
 
 struct LineOut {
@@ -73,11 +85,54 @@ struct LineOut {
     @location(0) color: vec4<f32>,
 };
 
-@vertex
-fn vs_line(v: LineIn) -> LineOut {
+fn hidden_line() -> LineOut {
     var o: LineOut;
-    o.clip = u.view_proj * vec4<f32>(v.pos, 1.0);
-    o.color = v.color;
+    o.clip = vec4<f32>(0.0, 0.0, 0.0, 0.0);
+    o.color = vec4<f32>(0.0);
+    return o;
+}
+
+@vertex
+fn vs_line(v: LineIn, @builtin(vertex_index) vi: u32) -> LineOut {
+    let ca = u.view_proj * vec4<f32>(v.a, 1.0);
+    let cb = u.view_proj * vec4<f32>(v.b, 1.0);
+    if (ca.w <= 1e-6 || cb.w <= 1e-6) {
+        return hidden_line();
+    }
+    let pa = ca.xy / ca.w;
+    let pb = cb.xy / cb.w;
+    if (v.kind == 1u && u.view.w < 0.5) {
+        let cc = u.view_proj * vec4<f32>(v.c, 1.0);
+        let cd = u.view_proj * vec4<f32>(v.d, 1.0);
+        if (cc.w <= 1e-6 || cd.w <= 1e-6) {
+            return hidden_line();
+        }
+        let n = vec2<f32>(pa.y - pb.y, pb.x - pa.x);
+        // Zero counts as shown, like LDPartEditor.
+        if (dot(n, cc.xy / cc.w - pa) * dot(n, cd.xy / cd.w - pa) < 0.0) {
+            return hidden_line();
+        }
+    }
+    let half_vp = max(u.view.xy * 0.5, vec2<f32>(1.0));
+    var dir = (pb - pa) * half_vp;
+    let len = length(dir);
+    dir = select(vec2<f32>(1.0, 0.0), dir / len, len > 1e-6);
+    let nrm = vec2<f32>(-dir.y, dir.x);
+    // Two triangles: (0,-) (1,-) (1,+)  (0,-) (1,+) (0,+)
+    let ends = array<f32, 6>(0.0, 1.0, 1.0, 0.0, 1.0, 0.0);
+    let sides = array<f32, 6>(-1.0, -1.0, 1.0, -1.0, 1.0, 1.0);
+    let end = ends[vi];
+    let side = sides[vi];
+    let width = u.view.z * select(1.0, 1.8, v.kind == 2u);
+    var p = select(ca, cb, end > 0.5);
+    // Widen sideways and extend the ends by half the width, so joints close.
+    let off = (nrm * side + dir * (end * 2.0 - 1.0)) * width * 0.5;
+    p = vec4<f32>(p.xy + off / half_vp * p.w, p.z, p.w);
+    var o: LineOut;
+    o.clip = p;
+    // Conditional lines may have a colour of their own (keeping any fading).
+    let own = v.kind == 1u && u.cond.a > 0.5;
+    o.color = select(v.color, vec4<f32>(u.cond.rgb, v.color.a), own);
     return o;
 }
 

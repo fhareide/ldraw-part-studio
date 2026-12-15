@@ -1,0 +1,234 @@
+//! Every command in the app, with its label and default shortcut.
+//!
+//! Menus, the command palette and keyboard shortcuts all go through
+//! [`Action`], so a command has one name, one shortcut (which the user can
+//! change in Settings) and one place where it runs.
+
+use eframe::egui::{Key, KeyboardShortcut, Modifiers};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+macro_rules! actions {
+    ($($name:ident: $label:literal, $group:literal, $key:expr;)*) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+        pub enum Action { $($name),* }
+
+        impl Action {
+            pub const ALL: &'static [Action] = &[$(Action::$name),*];
+
+            pub fn label(self) -> &'static str {
+                match self { $(Action::$name => $label),* }
+            }
+
+            /// The menu or area the command belongs to, for grouping.
+            pub fn group(self) -> &'static str {
+                match self { $(Action::$name => $group),* }
+            }
+
+            pub fn default_shortcut(self) -> Option<KeyboardShortcut> {
+                match self { $(Action::$name => $key),* }
+            }
+        }
+    };
+}
+
+const NONE: Modifiers = Modifiers::NONE;
+const CMD: Modifiers = Modifiers::COMMAND;
+const SHIFT: Modifiers = Modifiers::SHIFT;
+const CMD_SHIFT: Modifiers = Modifiers { shift: true, ..Modifiers::COMMAND };
+const ALT: Modifiers = Modifiers::ALT;
+
+const fn k(m: Modifiers, key: Key) -> Option<KeyboardShortcut> {
+    Some(KeyboardShortcut::new(m, key))
+}
+
+actions! {
+    New: "New part", "File", k(CMD, Key::N);
+    Open: "Open...", "File", k(CMD, Key::O);
+    Save: "Save", "File", k(CMD, Key::S);
+    SaveAs: "Save as...", "File", k(CMD_SHIFT, Key::S);
+    SaveAll: "Save all", "File", k(Modifiers { alt: true, ..Modifiers::COMMAND }, Key::S);
+    OpenSubfile: "Open subfile in context", "File", k(ALT, Key::Enter);
+    CloseTab: "Close tab", "File", k(CMD, Key::W);
+    NextTab: "Next tab", "File", k(CMD, Key::Tab);
+    PrevTab: "Previous tab", "File", k(CMD_SHIFT, Key::Tab);
+    Reload: "Reload from disk", "File", None;
+    RevealFile: "Show in folder", "File", None;
+    Settings: "Settings...", "File", k(CMD, Key::Comma);
+    Quit: "Exit", "File", k(CMD, Key::Q);
+
+    Undo: "Undo", "Edit", k(CMD, Key::Z);
+    Redo: "Redo", "Edit", k(CMD, Key::Y);
+    Delete: "Delete", "Edit", k(NONE, Key::Delete);
+    Duplicate: "Duplicate lines", "Edit", k(CMD, Key::D);
+    ToggleMoveAdjacent: "Move adjacent data", "Edit", None;
+    SelectAll: "Select all", "Edit", k(CMD, Key::A);
+    SelectNone: "Select none", "Edit", k(CMD_SHIFT, Key::A);
+    SelectInverse: "Invert selection", "Edit", k(CMD, Key::I);
+    SelectConnected: "Select connected", "Edit", k(ALT, Key::C);
+    SelectSameColour: "Select same colour", "Edit", k(ALT, Key::S);
+    SelectSameType: "Select same type", "Edit", None;
+    ModePrimitives: "Select primitives", "Edit", k(NONE, Key::Num1);
+    ModeVertices: "Select vertices", "Edit", k(NONE, Key::Num2);
+    CommandPalette: "Command palette...", "Edit", k(CMD_SHIFT, Key::P);
+
+    FrameAll: "Frame all", "View", k(NONE, Key::F);
+    FrameSelection: "Frame selection", "View", k(SHIFT, Key::F);
+    ViewFront: "Front", "View", k(NONE, Key::F1);
+    ViewBack: "Back", "View", k(SHIFT, Key::F1);
+    ViewLeft: "Left", "View", k(NONE, Key::F2);
+    ViewRight: "Right", "View", k(SHIFT, Key::F2);
+    ViewTop: "Top", "View", k(NONE, Key::F3);
+    ViewBottom: "Bottom", "View", k(SHIFT, Key::F3);
+    ViewIso: "Isometric", "View", k(NONE, Key::F4);
+    ToggleEdges: "Edge lines", "View", None;
+    ToggleConds: "Conditional lines", "View", None;
+    ToggleBfc: "BFC colours", "View", k(NONE, Key::B);
+    ToggleAxes: "Axes indicator", "View", None;
+    ToggleFaces: "Wireframe", "View", k(NONE, Key::Z);
+    ToggleOrtho: "Orthographic", "View", k(NONE, Key::Num5);
+    ToggleAllConds: "Show every conditional line", "View", k(SHIFT, Key::C);
+    ToggleLighting: "Lighting", "View", None;
+    ToggleSmooth: "Smooth shading", "View", None;
+    ToggleContext: "Show the part around a subfile", "View", None;
+    NextCopy: "Next copy of the subfile", "View", None;
+    ZoomIn: "Zoom interface in", "View", k(CMD, Key::Plus);
+    ZoomOut: "Zoom interface out", "View", k(CMD, Key::Minus);
+    ZoomReset: "Reset interface zoom", "View", k(CMD, Key::Num0);
+
+    Move: "Move", "Geometry", k(NONE, Key::G);
+    Create: "Create line/triangle/quad", "Geometry", k(NONE, Key::N);
+    CreateCond: "Create conditional line", "Geometry", k(SHIFT, Key::N);
+    Merge: "Merge onto first vertex", "Geometry", k(NONE, Key::M);
+    MergeAverage: "Merge to average", "Geometry", k(SHIFT, Key::M);
+    SnapToGrid: "Snap to grid", "Geometry", None;
+    Flip: "Flip winding", "Geometry", k(NONE, Key::W);
+    MirrorX: "Mirror X", "Geometry", None;
+    MirrorY: "Mirror Y", "Geometry", None;
+    MirrorZ: "Mirror Z", "Geometry", None;
+
+    Edger: "Add missing edges (Edger)", "Tools", None;
+    Unificator: "Merge close vertices (Unificator)", "Tools", None;
+    Rectifier: "Join triangles into quads (Rectifier)", "Tools", None;
+    Slice: "Slice along a plane", "Tools", None;
+    Intersector: "Intersect selection", "Tools", None;
+    FixAll: "Fix all problems", "Tools", None;
+    RoundAll: "Round all numbers", "Tools", None;
+
+    ResetLayout: "Reset layout", "Window", None;
+    FocusText: "Go to text editor", "Window", k(CMD, Key::E);
+    FocusView: "Go to 3D view", "Window", k(CMD, Key::R);
+
+    Shortcuts: "Keyboard shortcuts", "Help", k(NONE, Key::F12);
+    LdrawSpec: "LDraw file format specification", "Help", None;
+    About: "About LDraw Part Studio", "Help", None;
+}
+
+/// Shortcuts the user changed: the action maps to its new shortcut, or to
+/// `None` when they removed it. Everything else keeps the default.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Keymap {
+    pub overrides: BTreeMap<Action, Option<Binding>>,
+}
+
+/// A shortcut in a form that serialises cleanly, like `"Ctrl+Shift+S"`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Binding(pub String);
+
+impl Binding {
+    pub fn from_shortcut(s: KeyboardShortcut) -> Binding {
+        Binding(shortcut_text(s))
+    }
+
+    pub fn to_shortcut(&self) -> Option<KeyboardShortcut> {
+        let mut m = Modifiers::NONE;
+        let mut key = None;
+        for part in self.0.split('+') {
+            match part.trim() {
+                "Ctrl" | "Cmd" => m |= Modifiers::COMMAND,
+                "Shift" => m |= Modifiers::SHIFT,
+                "Alt" | "Option" => m |= Modifiers::ALT,
+                k => key = Key::from_name(k),
+            }
+        }
+        key.map(|k| KeyboardShortcut::new(m, k))
+    }
+}
+
+/// A shortcut as text, like `Ctrl+Shift+S` (`Cmd+Shift+S` on a Mac).
+pub fn shortcut_text(s: KeyboardShortcut) -> String {
+    let mac = cfg!(target_os = "macos");
+    let mut out = String::new();
+    if s.modifiers.command || s.modifiers.ctrl {
+        out.push_str(if mac { "Cmd+" } else { "Ctrl+" });
+    }
+    if s.modifiers.alt {
+        out.push_str(if mac { "Option+" } else { "Alt+" });
+    }
+    if s.modifiers.shift {
+        out.push_str("Shift+");
+    }
+    out.push_str(s.logical_key.name());
+    out
+}
+
+impl Keymap {
+    pub fn shortcut(&self, a: Action) -> Option<KeyboardShortcut> {
+        match self.overrides.get(&a) {
+            Some(b) => b.as_ref().and_then(|b| b.to_shortcut()),
+            None => a.default_shortcut(),
+        }
+    }
+
+    pub fn text(&self, a: Action) -> String {
+        self.shortcut(a).map(shortcut_text).unwrap_or_default()
+    }
+
+    pub fn set(&mut self, a: Action, s: Option<KeyboardShortcut>) {
+        if s == a.default_shortcut() {
+            self.overrides.remove(&a);
+        } else {
+            self.overrides.insert(a, s.map(Binding::from_shortcut));
+        }
+    }
+
+    /// Other actions already using a shortcut.
+    pub fn conflicts(&self, a: Action, s: KeyboardShortcut) -> Vec<Action> {
+        Action::ALL.iter().copied().filter(|&b| b != a && self.shortcut(b) == Some(s)).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn binding_round_trip() {
+        for a in Action::ALL {
+            if let Some(s) = a.default_shortcut() {
+                let b = Binding::from_shortcut(s);
+                assert_eq!(b.to_shortcut(), Some(s), "{a:?} {}", b.0);
+            }
+        }
+    }
+
+    #[test]
+    fn defaults_have_no_conflicts() {
+        let km = Keymap::default();
+        for &a in Action::ALL {
+            if let Some(s) = km.shortcut(a) {
+                assert!(km.conflicts(a, s).is_empty(), "{a:?} clashes with {:?}", km.conflicts(a, s));
+            }
+        }
+    }
+
+    #[test]
+    fn override_and_reset() {
+        let mut km = Keymap::default();
+        km.set(Action::Save, None);
+        assert_eq!(km.shortcut(Action::Save), None);
+        km.set(Action::Save, Action::Save.default_shortcut());
+        assert!(km.overrides.is_empty());
+    }
+}

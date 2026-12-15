@@ -9,6 +9,10 @@ license.workspace = true
 bytemuck = { version = "1.25.2", features = ["derive"] }
 eframe = { version = "0.38", default-features = false, features = ["wgpu", "default_fonts", "accesskit", "persistence"] }
 egui-wgpu = "0.38"
+egui_tiles = "0.19"
 glam = "0.34.3"
 ldps-core = { version = "0.1.0", path = "../ldps-core" }
 rfd = "0.18"
+ron = "0.12"
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true

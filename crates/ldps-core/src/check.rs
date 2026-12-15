@@ -2,9 +2,7 @@
 //! safe, a fix expressed as text edits (so the editor can preview and undo it
 //! like any other edit).
 
-use crate::geometry::{
-    QuadShape, V3, corner_angle, min_triangle_angle, quad_shape, quad_warp_deg,
-};
+use crate::geometry::{QuadShape, V3, corner_angle, min_triangle_angle, quad_shape, quad_warp_deg};
 use crate::header::{Header, check_header};
 use crate::library::Library;
 use crate::model::{Colour, Document, Kind, Line, TextEdit, Vertex, format_kind, normalize_name};
@@ -36,7 +34,7 @@ pub struct Issue {
     pub fix: Option<Fix>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct CheckConfig {
     /// A triangle (or quad corner) with an angle below this is collinear.
     pub collinear_deg: f64,
@@ -114,7 +112,10 @@ fn qv(v: &Vertex) -> [i64; 3] {
     v.f().map(|c| (c * 1e6).round() as i64)
 }
 
-fn duplicate_key(l: &Line) -> Option<(u8, Option<Colour>, Vec<[i64; 3]>, String)> {
+/// What makes two lines duplicates: type, colour, sorted vertices and file.
+type DuplicateKey = (u8, Option<Colour>, Vec<[i64; 3]>, String);
+
+fn duplicate_key(l: &Line) -> Option<DuplicateKey> {
     let ty = l.kind.line_type()?;
     let (verts, file) = match &l.kind {
         Kind::Ref(r) => {
@@ -200,11 +201,7 @@ pub fn check(doc: &Document, ctx: &Context, cfg: &CheckConfig) -> Vec<Issue> {
                 if own_name.as_deref() == Some(target.as_str()) {
                     out.push(issue(i, Severity::Error, "self-reference", "file references itself"));
                 } else if let Some(lib) = ctx.library {
-                    let local = || {
-                        ctx.base_dir.is_some_and(|d| {
-                            d.join(target.replace('/', std::path::MAIN_SEPARATOR_STR)).is_file()
-                        })
-                    };
+                    let local = || ctx.base_dir.is_some_and(|d| d.join(target.replace('/', std::path::MAIN_SEPARATOR_STR)).is_file());
                     if lib.resolve(&r.file).is_none() && !embedded.contains(&target) && !local() {
                         out.push(issue(i, Severity::Error, "missing-file", format!("'{}' was not found in the library", r.file)));
                     }
@@ -244,34 +241,27 @@ pub fn check(doc: &Document, ctx: &Context, cfg: &CheckConfig) -> Vec<Issue> {
             }
         }
 
-        if cfg.check_precision {
-            if let Some(text) = round_line(l, cfg.precision) {
-                out.push(
-                    issue(
-                        i,
-                        Severity::Info,
-                        "precision",
-                        format!(
-                            "more than {} decimals{}",
-                            cfg.precision.coords,
-                            if matches!(l.kind, Kind::Ref(_)) {
-                                format!(" (matrix: {})", cfg.precision.matrix)
-                            } else {
-                                String::new()
-                            }
-                        ),
-                    )
-                    .with_fix("Round", vec![TextEdit::replace(i, text)]),
-                );
-            }
+        if cfg.check_precision
+            && let Some(text) = round_line(l, cfg.precision)
+        {
+            out.push(
+                issue(
+                    i,
+                    Severity::Info,
+                    "precision",
+                    format!(
+                        "more than {} decimals{}",
+                        cfg.precision.coords,
+                        if matches!(l.kind, Kind::Ref(_)) { format!(" (matrix: {})", cfg.precision.matrix) } else { String::new() }
+                    ),
+                )
+                .with_fix("Round", vec![TextEdit::replace(i, text)]),
+            );
         }
     }
 
     if has_geometry && certify.is_none() && !is_mpd && header.is_library_file() {
-        let nocertify = doc
-            .lines
-            .iter()
-            .any(|l| matches!(l.kind.meta(), Some(("BFC", r)) if r.starts_with("NOCERTIFY")));
+        let nocertify = doc.lines.iter().any(|l| matches!(l.kind.meta(), Some(("BFC", r)) if r.starts_with("NOCERTIFY")));
         if !nocertify {
             out.push(Issue {
                 line: None,
@@ -290,10 +280,10 @@ fn check_colour(i: usize, l: &Line, c: Colour, ctx: &Context, out: &mut Vec<Issu
         if !lib.colours.is_valid(c) {
             out.push(issue(i, Severity::Error, "unknown-colour", format!("colour '{}' is not in LDConfig.ldr", l.colour_raw)));
         }
-    } else if let Colour::Direct(v) = c {
-        if v >> 24 != 2 {
-            out.push(issue(i, Severity::Error, "unknown-colour", format!("'{}' is not a 0x2RRGGBB direct colour", l.colour_raw)));
-        }
+    } else if let Colour::Direct(v) = c
+        && v >> 24 != 2
+    {
+        out.push(issue(i, Severity::Error, "unknown-colour", format!("'{}' is not a 0x2RRGGBB direct colour", l.colour_raw)));
     }
     if c == Colour::EDGE && matches!(l.kind, Kind::Tri(_) | Kind::Quad(_)) {
         out.push(
@@ -303,14 +293,7 @@ fn check_colour(i: usize, l: &Line, c: Colour, ctx: &Context, out: &mut Vec<Issu
     }
 }
 
-fn check_meta(
-    doc: &Document,
-    i: usize,
-    l: &Line,
-    certify: &mut Option<usize>,
-    first_geometry: Option<usize>,
-    out: &mut Vec<Issue>,
-) {
+fn check_meta(doc: &Document, i: usize, l: &Line, certify: &mut Option<usize>, first_geometry: Option<usize>, out: &mut Vec<Issue>) {
     let Some(("BFC", rest)) = l.kind.meta() else { return };
     let words: Vec<&str> = rest.split_whitespace().collect();
     let valid = matches!(
@@ -352,7 +335,7 @@ fn check_meta(
     }
 }
 
-fn check_tri(i: usize, v:&[Vertex; 3], cfg: &CheckConfig, out: &mut Vec<Issue>) {
+fn check_tri(i: usize, v: &[Vertex; 3], cfg: &CheckConfig, out: &mut Vec<Issue>) {
     if !identical_pairs(v).is_empty() {
         out.push(
             issue(i, Severity::Error, "identical-vertices", "triangle has identical vertices")
@@ -374,14 +357,11 @@ fn check_quad(i: usize, l: &Line, v: &[Vertex; 4], cfg: &CheckConfig, out: &mut 
     if !pairs.is_empty() {
         let mut e = issue(i, Severity::Error, "identical-vertices", "quad has identical vertices");
         // One repeated neighbour: the quad is really a triangle.
-        if let [(a, b)] = pairs.as_slice() {
-            if b - a == 1 || (*a == 0 && *b == 3) {
-                let keep: Vec<Vertex> = (0..4).filter(|k| k != b).map(|k| v[k]).collect();
-                e = e.with_fix(
-                    "Replace with a triangle",
-                    vec![TextEdit::replace(i, tri_text(l, keep.try_into().unwrap()))],
-                );
-            }
+        if let [(a, b)] = pairs.as_slice()
+            && (b - a == 1 || (*a == 0 && *b == 3))
+        {
+            let keep: Vec<Vertex> = (0..4).filter(|k| k != b).map(|k| v[k]).collect();
+            e = e.with_fix("Replace with a triangle", vec![TextEdit::replace(i, tri_text(l, keep.try_into().unwrap()))]);
         }
         out.push(e);
         return;

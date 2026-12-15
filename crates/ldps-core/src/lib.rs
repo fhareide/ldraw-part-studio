@@ -1,4 +1,4 @@
-﻿//! LDraw Part Studio core.
+//! LDraw Part Studio core.
 //!
 //! - [`model`]: lossless document model; the text is the source of truth.
 //! - [`decimal`]: exact decimal numbers, so rounding never suffers float error.

@@ -1,4 +1,4 @@
-﻿//! Geometry tools: edger, unificator, rectifier, plane slicer and intersector.
+//! Geometry tools: edger, unificator, rectifier, plane slicer and intersector.
 //!
 //! Each tool reads the document and returns text edits plus a short summary,
 //! so it previews, applies and undoes like any other edit. Tools act on the
@@ -12,6 +12,11 @@ use crate::round::Precision;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// Which lines a tool acts on: `None` means the whole document.
+/// Line segments, for example the edges around a scope.
+pub type Segments = Vec<[[f64; 3]; 2]>;
+/// Triangles, for example the faces around a scope.
+pub type Triangles = Vec<[[f64; 3]; 3]>;
+
 pub type Scope<'a> = Option<&'a BTreeSet<usize>>;
 
 #[derive(Clone, Debug, Default)]
@@ -29,11 +34,7 @@ fn in_scope(scope: Scope, i: usize) -> bool {
 fn insert_point(doc: &Document, scope: Scope) -> usize {
     match scope.and_then(|s| s.iter().next_back()) {
         Some(&last) => (last + 1).min(doc.lines.len()),
-        None => doc
-            .lines
-            .iter()
-            .rposition(|l| l.kind.is_geometry())
-            .map_or(doc.lines.len(), |i| i + 1),
+        None => doc.lines.iter().rposition(|l| l.kind.is_geometry()).map_or(doc.lines.len(), |i| i + 1),
     }
 }
 
@@ -191,19 +192,10 @@ pub fn edger(doc: &Document, scope: Scope, around: Surroundings, opts: EdgerOpti
             _ => hard.push(format_kind("24", &Kind::Line([e.a, e.b]))),
         }
     }
-    let summary = format!(
-        "Edger: {} edge line(s) ({} on open boundaries), {} conditional line(s)",
-        hard.len(),
-        bounds,
-        conds.len()
-    );
+    let summary = format!("Edger: {} edge line(s) ({} on open boundaries), {} conditional line(s)", hard.len(), bounds, conds.len());
     let mut lines = hard;
     lines.extend(conds);
-    let edits = if lines.is_empty() {
-        vec![]
-    } else {
-        vec![TextEdit { line: insert_point(doc, scope), remove: 0, insert: lines }]
-    };
+    let edits = if lines.is_empty() { vec![] } else { vec![TextEdit { line: insert_point(doc, scope), remove: 0, insert: lines }] };
     ToolResult { edits, summary }
 }
 
@@ -285,10 +277,7 @@ impl SegIndex {
     fn cells(&self, s: [V3; 2]) -> ([i64; 3], [i64; 3]) {
         let c = |v: f64| (v / self.cell).floor() as i64;
         let pad = COLLINEAR_TOL * 2.0;
-        (
-            [0, 1, 2].map(|k| c(s[0][k].min(s[1][k]) - pad)),
-            [0, 1, 2].map(|k| c(s[0][k].max(s[1][k]) + pad)),
-        )
+        ([0, 1, 2].map(|k| c(s[0][k].min(s[1][k]) - pad)), [0, 1, 2].map(|k| c(s[0][k].max(s[1][k]) + pad)))
     }
 
     /// Segments whose cells touch the bounding box of `s` (each once).
@@ -510,8 +499,7 @@ pub fn rectify(doc: &Document, scope: Scope, opts: RectifierOptions) -> ToolResu
                 continue;
             }
             let corners = (0..4).map(|n| corner_angle(&f, n));
-            let (min_corner, max_corner) =
-                corners.fold((f64::INFINITY, 0.0_f64), |(lo, hi), c| (lo.min(c), hi.max(c)));
+            let (min_corner, max_corner) = corners.fold((f64::INFINITY, 0.0_f64), |(lo, hi), c| (lo.min(c), hi.max(c)));
             if min_corner < opts.min_corner_deg || max_corner > 180.0 - opts.min_corner_deg {
                 continue;
             }
@@ -547,7 +535,7 @@ pub fn rectify(doc: &Document, scope: Scope, opts: RectifierOptions) -> ToolResu
 
 // ---------------------------------------------------------------- slicing
 
-/// A plane `nÂ·p = d`.
+/// A plane `n·p = d`.
 #[derive(Clone, Copy, Debug)]
 pub struct Plane {
     pub n: V3,
@@ -591,7 +579,15 @@ impl Pt {
 /// `None` when the plane does not cross the polygon.
 fn split_polygon(poly: &[Pt], plane: &Plane, places: u32) -> Option<(Vec<Pt>, Vec<Pt>)> {
     let d: Vec<f64> = poly.iter().map(|p| plane.dist(p.f)).collect();
-    let side = |x: f64| if x > ON_PLANE { 1 } else if x < -ON_PLANE { -1 } else { 0 };
+    let side = |x: f64| {
+        if x > ON_PLANE {
+            1
+        } else if x < -ON_PLANE {
+            -1
+        } else {
+            0
+        }
+    };
     if !(d.iter().any(|&x| side(x) > 0) && d.iter().any(|&x| side(x) < 0)) {
         return None;
     }
@@ -839,10 +835,10 @@ pub fn intersect(doc: &Document, selected: &BTreeSet<usize>, opts: IntersectOpti
             if let Some(pl) = face_plane(&pts[&b]) {
                 cuts.entry(a).or_default().push(pl);
             }
-            if opts.both_ways {
-                if let Some(pl) = face_plane(&pts[&a]) {
-                    cuts.entry(b).or_default().push(pl);
-                }
+            if opts.both_ways
+                && let Some(pl) = face_plane(&pts[&a])
+            {
+                cuts.entry(b).or_default().push(pl);
             }
         }
     }
@@ -860,10 +856,7 @@ pub fn intersect(doc: &Document, selected: &BTreeSet<usize>, opts: IntersectOpti
         added = lines.len();
         edits.push(TextEdit { line: insert_point(doc, Some(selected)), remove: 0, insert: lines });
     }
-    ToolResult {
-        edits,
-        summary: format!("Intersector: {} crossing(s), split {n} face(s), added {added} edge line(s)", segments.len()),
-    }
+    ToolResult { edits, summary: format!("Intersector: {} crossing(s), split {n} face(s), added {added} edge line(s)", segments.len()) }
 }
 
 #[cfg(test)]
@@ -885,7 +878,7 @@ mod tests {
         let doc = Document::parse(CUBE_TOP);
         let r = edger(&doc, None, Surroundings::default(), EdgerOptions::default(), Precision::default());
         let out = run(CUBE_TOP, &r);
-        // Shared edge folds 90Â°: a hard edge. 6 open edges become boundary lines.
+        // Shared edge folds 90°: a hard edge. 6 open edges become boundary lines.
         assert!(out.contains("2 24 10 0 10 -10 0 10") || out.contains("2 24 -10 0 10 10 0 10"), "{out}");
         assert_eq!(out.lines().filter(|l| l.starts_with("2 ")).count(), 7, "{out}");
         // Running it again adds nothing.

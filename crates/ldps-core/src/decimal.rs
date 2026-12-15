@@ -99,11 +99,7 @@ impl Dec {
 
     /// Round to at most `places` decimals, half away from zero.
     pub fn round(&self, places: u32) -> Dec {
-        if self.s <= places {
-            *self
-        } else {
-            Dec::new(div_round(self.m, self.s - places), places)
-        }
+        if self.s <= places { *self } else { Dec::new(div_round(self.m, self.s - places), places) }
     }
 
     pub fn neg(&self) -> Dec {
@@ -204,11 +200,7 @@ impl fmt::Display for Dec {
         }
         let digits = self.m.unsigned_abs().to_string();
         let s = self.s as usize;
-        let padded = if digits.len() <= s {
-            format!("{}{}", "0".repeat(s + 1 - digits.len()), digits)
-        } else {
-            digits
-        };
+        let padded = if digits.len() <= s { format!("{}{}", "0".repeat(s + 1 - digits.len()), digits) } else { digits };
         let (int, frac) = padded.split_at(padded.len() - s);
         if self.m < 0 {
             f.write_str("-")?;

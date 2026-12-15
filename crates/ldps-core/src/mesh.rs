@@ -54,10 +54,33 @@ impl Affine {
         Affine(r)
     }
 
+    /// The inverse transform, or None for a singular matrix.
+    pub fn inverse(&self) -> Option<Affine> {
+        let d = self.det();
+        if d.abs() < 1e-12 {
+            return None;
+        }
+        let m = &self.0;
+        let (a, b, c, e, f, g, h, i, j) = (m[0], m[1], m[2], m[4], m[5], m[6], m[8], m[9], m[10]);
+        let r = [
+            (f * j - g * i) / d,
+            (c * i - b * j) / d,
+            (b * g - c * f) / d,
+            (g * h - e * j) / d,
+            (a * j - c * h) / d,
+            (c * e - a * g) / d,
+            (e * i - f * h) / d,
+            (b * h - a * i) / d,
+            (a * f - b * e) / d,
+        ];
+        let t = [m[3], m[7], m[11]];
+        let tx = |row: usize| -(r[row * 3] * t[0] + r[row * 3 + 1] * t[1] + r[row * 3 + 2] * t[2]);
+        Some(Affine([r[0], r[1], r[2], tx(0), r[3], r[4], r[5], tx(1), r[6], r[7], r[8], tx(2)]))
+    }
+
     pub fn det(&self) -> f64 {
         let m = &self.0;
-        m[0] * (m[5] * m[10] - m[6] * m[9]) - m[1] * (m[4] * m[10] - m[6] * m[8])
-            + m[2] * (m[4] * m[9] - m[5] * m[8])
+        m[0] * (m[5] * m[10] - m[6] * m[9]) - m[1] * (m[4] * m[10] - m[6] * m[8]) + m[2] * (m[4] * m[9] - m[5] * m[8])
     }
 }
 
@@ -93,23 +116,64 @@ pub struct MeshCond {
     pub source: u32,
 }
 
+/// `source` of primitives that only give context: they belong to the file
+/// around the one being edited (see [`Focus`]).
+pub const CONTEXT: u32 = u32::MAX;
+
+/// Edit one subfile in the context of the part that uses it. The part is
+/// built as usual, but the subfile's primitives get its own line numbers as
+/// `source`, everything else gets [`CONTEXT`], and the whole mesh is moved
+/// into the coordinates of one copy of the subfile, so that edits to the
+/// subfile's text line up with what is drawn.
+#[derive(Clone, Debug)]
+pub struct Focus {
+    /// The subfile, as a normalised reference name (`s/3001s01.dat`).
+    pub name: String,
+    /// Draw around this copy (an index into [`Mesh::instances`]) ...
+    pub index: Option<usize>,
+    /// ... or else the first copy that comes from this line of the top file.
+    pub root_line: Option<u32>,
+}
+
+/// One place where the focused subfile is used.
+#[derive(Clone, Copy, Debug)]
+pub struct Instance {
+    /// Subfile coordinates to top-file coordinates.
+    pub xf: Affine,
+    /// The line of the top file it comes from.
+    pub root_line: u32,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Mesh {
     pub tris: Vec<MeshTri>,
     pub lines: Vec<MeshLine>,
     pub conds: Vec<MeshCond>,
+    /// The sides of every triangle and quad (not the diagonal a quad is split
+    /// along), in the face's colour: what a wireframe view draws.
+    pub outlines: Vec<MeshLine>,
     /// Referenced files that could not be found.
     pub missing: Vec<String>,
+    /// With a [`Focus`]: every copy of the subfile, and which one the mesh
+    /// is drawn around (None when the subfile is not used at all).
+    pub instances: Vec<Instance>,
+    pub active_instance: Option<usize>,
 }
 
 impl Mesh {
     pub fn bounds(&self) -> Option<(P3, P3)> {
+        self.bounds_of(|_| true)
+    }
+
+    /// Bounds of the primitives whose `source` passes `keep`.
+    pub fn bounds_of(&self, keep: impl Fn(u32) -> bool) -> Option<(P3, P3)> {
         let pts = self
             .tris
             .iter()
+            .filter(|t| keep(t.source))
             .flat_map(|t| t.p)
-            .chain(self.lines.iter().flat_map(|l| l.p))
-            .chain(self.conds.iter().flat_map(|c| [c.p[0], c.p[1]]));
+            .chain(self.lines.iter().filter(|l| keep(l.source)).flat_map(|l| l.p))
+            .chain(self.conds.iter().filter(|c| keep(c.source)).flat_map(|c| [c.p[0], c.p[1]]));
         let mut b: Option<(P3, P3)> = None;
         for p in pts {
             let (lo, hi) = b.get_or_insert((p, p));
@@ -124,11 +188,11 @@ impl Mesh {
     /// The nearest triangle hit by a ray: its source line and distance.
     pub fn pick(&self, origin: P3, dir: P3) -> Option<(u32, f64)> {
         let mut best: Option<(u32, f64)> = None;
-        for t in &self.tris {
-            if let Some(d) = ray_triangle(origin, dir, &t.p) {
-                if best.is_none_or(|(_, b)| d < b) {
-                    best = Some((t.source, d));
-                }
+        for t in self.tris.iter().filter(|t| t.source != CONTEXT) {
+            if let Some(d) = ray_triangle(origin, dir, &t.p)
+                && best.is_none_or(|(_, b)| d < b)
+            {
+                best = Some((t.source, d));
             }
         }
         best
@@ -188,9 +252,7 @@ impl SubfileCache {
         self.docs
             .entry(cache_key)
             .or_insert_with(|| {
-                let path = local
-                    .filter(|p| p.is_file())
-                    .or_else(|| lib.and_then(|l| l.resolve(&key)).map(Path::to_path_buf))?;
+                let path = local.filter(|p| p.is_file()).or_else(|| lib.and_then(|l| l.resolve(&key)).map(Path::to_path_buf))?;
                 let bytes = std::fs::read(path).ok()?;
                 Some(Arc::new(Document::from_bytes(&bytes)))
             })
@@ -218,9 +280,7 @@ fn sections(doc: &Document) -> (std::ops::Range<usize>, HashMap<String, std::ops
     for (k, (start, name)) in starts.iter().enumerate() {
         let end = starts.get(k + 1).map_or(doc.lines.len(), |s| s.0);
         // A NOFILE line ends a section early.
-        let end = (start + 1..end)
-            .find(|&i| matches!(doc.lines[i].kind.meta(), Some(("NOFILE", _))))
-            .unwrap_or(end);
+        let end = (start + 1..end).find(|&i| matches!(doc.lines[i].kind.meta(), Some(("NOFILE", _)))).unwrap_or(end);
         if k == 0 {
             main = *start..end;
         }
@@ -236,6 +296,10 @@ pub struct MeshBuilder<'a> {
     /// The colour that 16 means at the top level.
     pub main_colour: Colour,
     pub cache: &'a mut SubfileCache,
+    /// Files open in the editor, by normalised reference name: these are used
+    /// instead of the copies on disk, so unsaved edits show everywhere.
+    pub open: Option<&'a HashMap<String, &'a Document>>,
+    pub focus: Option<Focus>,
 }
 
 struct Frame<'d> {
@@ -248,6 +312,10 @@ struct Frame<'d> {
     /// The top-level line everything in this frame belongs to (None at the top).
     source: Option<u32>,
     depth: u32,
+    /// Inside the focused subfile (or there is no focus).
+    in_focus: bool,
+    /// The top-file line this frame comes from.
+    root_line: Option<u32>,
 }
 
 const MAX_DEPTH: u32 = 48;
@@ -256,6 +324,7 @@ impl MeshBuilder<'_> {
     pub fn build(&mut self, doc: &Document) -> Mesh {
         let mut mesh = Mesh::default();
         let (main, embedded) = sections(doc);
+        let focused = self.focus.is_some();
         let frame = Frame {
             doc,
             range: main,
@@ -263,12 +332,24 @@ impl MeshBuilder<'_> {
             main: self.main_colour,
             invert: false,
             parent_certified: true,
-            source: None,
+            source: focused.then_some(CONTEXT),
             depth: 0,
+            in_focus: !focused,
+            root_line: None,
         };
         self.expand(&frame, &embedded, &mut mesh);
         mesh.missing.sort();
         mesh.missing.dedup();
+        if let Some(focus) = &self.focus {
+            let pick = focus
+                .index
+                .filter(|&i| i < mesh.instances.len())
+                .or_else(|| mesh.instances.iter().position(|i| Some(i.root_line) == focus.root_line));
+            mesh.active_instance = pick.or((!mesh.instances.is_empty()).then_some(0));
+            if let Some(inv) = mesh.active_instance.and_then(|k| mesh.instances[k].xf.inverse()) {
+                move_mesh(&mut mesh, &inv);
+            }
+        }
         mesh
     }
 
@@ -289,11 +370,11 @@ impl MeshBuilder<'_> {
             if l.kind.is_geometry() {
                 break;
             }
-            if let Some(("BFC", rest)) = l.kind.meta() {
-                if rest.starts_with("CERTIFY") {
-                    certified = true;
-                    ccw = !rest.ends_with("CW") || rest.ends_with("CCW");
-                }
+            if let Some(("BFC", rest)) = l.kind.meta()
+                && rest.starts_with("CERTIFY")
+            {
+                certified = true;
+                ccw = !rest.ends_with("CW") || rest.ends_with("CCW");
             }
         }
         let certified = certified && f.parent_certified;
@@ -327,6 +408,12 @@ impl MeshBuilder<'_> {
                     let child_main = if c == Colour::MAIN || c == Colour::EDGE { f.main } else { c };
                     let key = normalize_name(&r.file);
                     let xf = f.xf.mul(&Affine::from_ref(r));
+                    let root_line = f.root_line.unwrap_or((f.range.start + k) as u32);
+                    // Entering the focused subfile: its lines are the ones being edited.
+                    let enters = !f.in_focus && self.focus.as_ref().is_some_and(|fc| fc.name == key);
+                    if enters {
+                        mesh.instances.push(Instance { xf, root_line });
+                    }
                     let child = |doc, range| Frame {
                         doc,
                         range,
@@ -334,10 +421,15 @@ impl MeshBuilder<'_> {
                         main: child_main,
                         invert: child_invert,
                         parent_certified: certified && clip,
-                        source: Some(source),
+                        source: if enters { None } else { Some(source) },
                         depth: f.depth + 1,
+                        in_focus: f.in_focus || enters,
+                        root_line: Some(root_line),
                     };
-                    if let Some(range) = embedded.get(&key) {
+                    if let Some(doc) = self.open.and_then(|o| o.get(&key)).copied() {
+                        let (main, embedded) = sections(doc);
+                        self.expand(&child(doc, main), &embedded, mesh);
+                    } else if let Some(range) = embedded.get(&key) {
                         self.expand(&child(f.doc, range.clone()), embedded, mesh);
                     } else if let Some(sub) = self.cache.get(self.library, self.base_dir, &r.file) {
                         let (main, _) = sections(&sub);
@@ -361,6 +453,9 @@ impl MeshBuilder<'_> {
                     if v.len() == 4 {
                         push(v[2], v[3], v[0]);
                     }
+                    for k in 0..v.len() {
+                        mesh.outlines.push(MeshLine { p: [v[k], v[(k + 1) % v.len()]], colour, source });
+                    }
                 }
                 Kind::Line(v) => {
                     let colour = self.face(l.colour.unwrap_or(Colour::EDGE), f.main);
@@ -373,6 +468,26 @@ impl MeshBuilder<'_> {
                 Kind::Empty | Kind::Invalid(_) => {}
             }
         }
+    }
+}
+
+/// Move every point of the mesh, keeping faces facing the same way.
+fn move_mesh(mesh: &mut Mesh, xf: &Affine) {
+    let flip = xf.det() < 0.0;
+    for t in &mut mesh.tris {
+        t.p = t.p.map(|p| xf.apply(p));
+        if flip {
+            t.p.swap(1, 2);
+        }
+    }
+    for l in &mut mesh.lines {
+        l.p = l.p.map(|p| xf.apply(p));
+    }
+    for c in &mut mesh.conds {
+        c.p = c.p.map(|p| xf.apply(p));
+    }
+    for l in &mut mesh.outlines {
+        l.p = l.p.map(|p| xf.apply(p));
     }
 }
 
@@ -389,6 +504,8 @@ mod tests {
             base_dir: None,
             main_colour: Colour::Code(16),
             cache: &mut cache,
+            open: None,
+            focus: None,
         };
         b.build(&Document::parse(text))
     }
@@ -402,6 +519,8 @@ mod tests {
         let m = build("0 t\n4 16 0 0 0 1 0 0 1 1 0 0 1 0\n2 24 0 0 0 1 0 0\n");
         assert_eq!(m.tris.len(), 2);
         assert!(m.tris.iter().all(|t| t.source == 1));
+        // A wireframe shows the quad's four sides, not its diagonal.
+        assert_eq!(m.outlines.len(), 4);
         assert_eq!(m.lines[0].source, 2);
         assert_eq!(m.tris[0].winding, Winding::Unknown);
     }
@@ -449,5 +568,55 @@ mod tests {
         assert_eq!(m.missing, ["nope.dat"]);
         assert_eq!(m.pick([2., 2., -5.], [0., 0., 1.]).map(|p| p.0), Some(1));
         assert_eq!(m.pick([20., 2., -5.], [0., 0., 1.]), None);
+    }
+
+    #[test]
+    fn inverse_undoes_a_transform() {
+        let a = Affine([0., 0., -2., 5., 0., 1., 0., -3., 1., 0., 0., 7.]);
+        let p = [1.5, -2.0, 4.0];
+        let q = a.inverse().unwrap().apply(a.apply(p));
+        assert!((0..3).all(|k| (q[k] - p[k]).abs() < 1e-9));
+        assert!(Affine([0.; 12]).inverse().is_none());
+    }
+
+    #[test]
+    fn focus_draws_the_part_around_one_copy_of_a_subfile() {
+        // The part uses the subfile twice: moved, and mirrored in X.
+        let sub = Document::parse("0 BFC CERTIFY CCW\n3 16 0 0 0 1 0 0 0 1 0\n2 24 0 0 0 1 0 0\n");
+        let part = Document::parse(
+            "0 BFC CERTIFY CCW\n1 16 10 0 0 1 0 0 0 1 0 0 0 1 s/sub.dat\n1 16 -10 0 0 -1 0 0 0 1 0 0 0 1 s/sub.dat\n4 16 0 0 9 1 0 9 1 1 9 0 1 9\n",
+        );
+        let open: HashMap<String, &Document> = [("s/sub.dat".to_string(), &sub)].into();
+        let colours = Colours::default();
+        let mut cache = SubfileCache::default();
+        let mut build = |root_line| {
+            let focus = Some(Focus { name: "s/sub.dat".into(), index: None, root_line });
+            let mut b = MeshBuilder {
+                library: None,
+                colours: &colours,
+                base_dir: None,
+                main_colour: Colour::Code(16),
+                cache: &mut cache,
+                open: Some(&open),
+                focus,
+            };
+            b.build(&part)
+        };
+        let m = build(Some(2));
+        assert_eq!(m.instances.len(), 2);
+        assert_eq!(m.active_instance, Some(1));
+        // The subfile's lines keep their own numbers; the rest is context.
+        assert_eq!(m.tris.iter().filter(|t| t.source == 1).count(), 2);
+        assert_eq!(m.tris.iter().filter(|t| t.source == CONTEXT).count(), 2);
+        assert_eq!(m.lines.iter().filter(|l| l.source == 2).count(), 2);
+        // Drawn in the mirrored copy's own coordinates, still facing +Z.
+        let own = m.tris.iter().find(|t| t.source == 1 && t.p.iter().all(|p| p[0].abs() < 1.5)).unwrap();
+        assert_eq!(own.p[0], [0., 0., 0.]);
+        assert!(normal_z(own) > 0.0);
+        // The context quad was mirrored along with it.
+        assert!(m.tris.iter().filter(|t| t.source == CONTEXT).all(|t| t.p.iter().all(|p| p[2] == 9.0 && p[0] <= -10.0)));
+        // Without a line to prefer, the first copy is used; context is never picked.
+        assert_eq!(build(None).active_instance, Some(0));
+        assert_eq!(m.pick([20.5, 0.5, -5.], [0., 0., 1.]), None);
     }
 }

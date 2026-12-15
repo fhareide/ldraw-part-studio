@@ -1,13 +1,13 @@
-﻿//! The 3D view: orbit camera, wgpu renderer drawing to an offscreen texture,
+//! The 3D view: orbit camera, wgpu renderer drawing to an offscreen texture,
 //! highlight of selected lines, and picking.
 
-use eframe::egui;
 use bytemuck::{Pod, Zeroable};
+use eframe::egui;
 use egui_wgpu::wgpu;
 use egui_wgpu::wgpu::util::DeviceExt;
-use glam::{DMat4, DVec3, DVec4, Mat4, Vec3};
-use ldps_core::mesh::{Mesh, Winding};
-use std::collections::HashSet;
+use glam::{DMat4, DVec3, DVec4, Vec3};
+use ldps_core::mesh::{CONTEXT, Mesh, Winding};
+use std::collections::{HashMap, HashSet};
 
 const SAMPLES: u32 = 4;
 const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -22,11 +22,28 @@ struct TriVertex {
     flags: u32,
 }
 
+/// One line, drawn as a screen-space quad. `c` and `d` are the control
+/// points of a conditional line (unused otherwise).
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
-struct LineVertex {
-    pos: [f32; 3],
+struct LineInst {
+    a: [f32; 3],
+    b: [f32; 3],
+    c: [f32; 3],
+    d: [f32; 3],
     color: [u8; 4],
+    kind: u32,
+}
+
+const EDGE: u32 = 0;
+const COND: u32 = 1;
+const HIGHLIGHT: u32 = 2;
+
+impl LineInst {
+    fn new(p: [[f64; 3]; 2], color: [u8; 4], kind: u32) -> LineInst {
+        let (a, b) = (f3(p[0]), f3(p[1]));
+        LineInst { a, b, c: a, d: b, color, kind }
+    }
 }
 
 #[repr(C)]
@@ -37,6 +54,8 @@ struct Uniforms {
     light: [f32; 4],
     params: [f32; 4],
     highlight: [f32; 4],
+    view: [f32; 4],
+    cond: [f32; 4],
 }
 
 /// Right-handed view matrix (camera looks down its -Z).
@@ -64,6 +83,18 @@ fn perspective_rh(fov_y: f64, aspect: f64, near: f64, far: f64) -> DMat4 {
     )
 }
 
+/// Right-handed orthographic projection with depth 0..1 (wgpu); `h` is half
+/// the visible height.
+fn orthographic_rh(h: f64, aspect: f64, near: f64, far: f64) -> DMat4 {
+    let d = near - far;
+    DMat4::from_cols(
+        DVec4::new(1.0 / (h * aspect), 0.0, 0.0, 0.0),
+        DVec4::new(0.0, 1.0 / h, 0.0, 0.0),
+        DVec4::new(0.0, 0.0, 1.0 / d, 0.0),
+        DVec4::new(0.0, 0.0, near / d, 1.0),
+    )
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Camera {
     pub target: DVec3,
@@ -73,6 +104,10 @@ pub struct Camera {
     /// Radians above the horizon.
     pub pitch: f64,
     pub fov_y: f64,
+    /// Orthographic instead of perspective.
+    pub ortho: bool,
+    /// Ortho came from picking a standard view: orbiting goes back to perspective.
+    pub ortho_from_view: bool,
 }
 
 impl Default for Camera {
@@ -83,6 +118,8 @@ impl Default for Camera {
             yaw: (-35f64).to_radians(),
             pitch: 30f64.to_radians(),
             fov_y: 30f64.to_radians(),
+            ortho: false,
+            ortho_from_view: false,
         }
     }
 }
@@ -90,19 +127,33 @@ impl Default for Camera {
 impl Camera {
     /// LDraw: -Y is up, the front of a part faces -Z.
     pub fn eye(&self) -> DVec3 {
-        let dir = DVec3::new(
-            self.pitch.cos() * self.yaw.sin(),
-            -self.pitch.sin(),
-            -self.pitch.cos() * self.yaw.cos(),
-        );
+        let dir = DVec3::new(self.pitch.cos() * self.yaw.sin(), -self.pitch.sin(), -self.pitch.cos() * self.yaw.cos());
         self.target + dir * self.distance
     }
 
+    /// Which way is up on screen (before it is made square to the view).
+    /// Looking straight down (or up) it is the way the camera faced before it
+    /// tilted: away from the viewer, level with the ground; otherwise -Y.
+    pub fn up_hint(&self) -> DVec3 {
+        if std::f64::consts::FRAC_PI_2 - self.pitch.abs() < 1e-3 {
+            DVec3::new(-self.yaw.sin(), 0.0, self.yaw.cos()) * self.pitch.signum()
+        } else {
+            DVec3::NEG_Y
+        }
+    }
+
     pub fn view_proj(&self, aspect: f64, radius: f64) -> DMat4 {
-        let view = look_at_rh(self.eye(), self.target, DVec3::NEG_Y);
-        let near = (self.distance - radius * 2.0).max(self.distance * 0.01).max(0.01);
+        let view = look_at_rh(self.eye(), self.target, self.up_hint());
         let far = self.distance + radius * 2.0 + 10.0;
-        perspective_rh(self.fov_y, aspect.max(0.01), near, far) * view
+        if self.ortho {
+            // The same size at the target as the perspective view, so switching does not jump.
+            let h = self.distance * (self.fov_y * 0.5).tan();
+            let near = self.distance - radius * 2.0 - 10.0;
+            orthographic_rh(h, aspect.max(0.01), near, far) * view
+        } else {
+            let near = (self.distance - radius * 2.0).max(self.distance * 0.01).max(0.01);
+            perspective_rh(self.fov_y, aspect.max(0.01), near, far) * view
+        }
     }
 
     /// Point the camera at a box, keeping the angle.
@@ -148,6 +199,15 @@ impl Buf {
             pass.draw(0..self.count, 0..1);
         }
     }
+
+    /// Draw line instances: six vertices (two triangles) each.
+    fn draw_lines<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, pipeline: &'a wgpu::RenderPipeline) {
+        if let Some(b) = &self.buffer {
+            pass.set_pipeline(pipeline);
+            pass.set_vertex_buffer(0, b.slice(..));
+            pass.draw(0..6, 0..self.count);
+        }
+    }
 }
 
 struct Gpu {
@@ -163,6 +223,7 @@ struct Gpu {
     opaque: Buf,
     trans: Buf,
     edge: Buf,
+    wire: Buf,
     cond: Buf,
     sel_tris: Buf,
     sel_lines: Buf,
@@ -173,11 +234,83 @@ pub struct ViewOptions {
     pub edges: bool,
     pub conds: bool,
     pub lighting: bool,
+    /// Draw faces; off is a wireframe: the sides of every face, edge and
+    /// conditional lines.
+    pub faces: bool,
+    /// Standard views (front, top, ...) are orthographic.
+    pub ortho_views: bool,
+    /// Draw conditional lines in `cond_colour` instead of their LDraw colour,
+    /// to tell them from edge lines.
+    pub cond_own_colour: bool,
+    pub cond_colour: [u8; 3],
+    /// Draw the part around a subfile that is being edited.
+    pub context: bool,
+    /// Smooth shading where conditional lines mark a curved surface.
+    pub smooth: bool,
+    /// Show every conditional line, not only those LDraw would draw from here.
+    pub all_conds: bool,
+    /// Line width in points (scaled for high-DPI screens).
+    pub line_width: f32,
+    /// Small X/Y/Z indicator in the corner.
+    pub axes: bool,
+    /// Background for dark and light themes.
+    pub background_dark: [u8; 3],
+    pub background_light: [u8; 3],
+    /// Middle-drag orbits and Shift+middle pans (Blender style), instead of
+    /// right-drag orbiting and middle-drag panning.
+    pub middle_orbit: bool,
+    pub zoom_to_mouse: bool,
+    pub invert_zoom: bool,
 }
 
 impl Default for ViewOptions {
     fn default() -> Self {
-        ViewOptions { bfc: false, edges: true, conds: true, lighting: true }
+        ViewOptions {
+            bfc: false,
+            edges: true,
+            conds: true,
+            lighting: true,
+            faces: true,
+            ortho_views: true,
+            cond_own_colour: true,
+            cond_colour: [70, 140, 255],
+            context: true,
+            smooth: true,
+            all_conds: false,
+            line_width: 1.5,
+            axes: true,
+            background_dark: [30, 32, 38],
+            background_light: [232, 234, 238],
+            middle_orbit: false,
+            zoom_to_mouse: true,
+            invert_zoom: false,
+        }
+    }
+}
+
+/// Standard views, as camera yaw and pitch in degrees.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StdView {
+    Front,
+    Back,
+    Left,
+    Right,
+    Top,
+    Bottom,
+    Iso,
+}
+
+impl StdView {
+    fn angles(self) -> (f64, f64) {
+        match self {
+            StdView::Front => (0.0, 0.0),
+            StdView::Back => (180.0, 0.0),
+            StdView::Left => (-90.0, 0.0),
+            StdView::Right => (90.0, 0.0),
+            StdView::Top => (0.0, 90.0),
+            StdView::Bottom => (0.0, -90.0),
+            StdView::Iso => (-45.0, 35.264),
+        }
     }
 }
 
@@ -207,10 +340,7 @@ pub fn project(vp: &DMat4, rect: egui::Rect, p: [f64; 3]) -> Option<egui::Pos2> 
         return None;
     }
     let (x, y) = (c.x / c.w, c.y / c.w);
-    Some(egui::pos2(
-        rect.left() + ((x + 1.0) * 0.5) as f32 * rect.width(),
-        rect.top() + ((1.0 - y) * 0.5) as f32 * rect.height(),
-    ))
+    Some(egui::pos2(rect.left() + ((x + 1.0) * 0.5) as f32 * rect.width(), rect.top() + ((1.0 - y) * 0.5) as f32 * rect.height()))
 }
 
 /// World-space ray under a screen position: origin and unit direction.
@@ -229,9 +359,10 @@ fn rgba(c: [u8; 4]) -> [u8; 4] {
 }
 
 fn vertex_layouts() -> (wgpu::VertexBufferLayout<'static>, wgpu::VertexBufferLayout<'static>) {
-    const TRI: [wgpu::VertexAttribute; 4] =
-        wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Unorm8x4, 3 => Uint32];
-    const LINE: [wgpu::VertexAttribute; 2] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Unorm8x4];
+    const TRI: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Unorm8x4, 3 => Uint32];
+    const LINE: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
+        0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32x3, 4 => Unorm8x4, 5 => Uint32
+    ];
     (
         wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<TriVertex>() as u64,
@@ -239,8 +370,8 @@ fn vertex_layouts() -> (wgpu::VertexBufferLayout<'static>, wgpu::VertexBufferLay
             attributes: &TRI,
         },
         wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<LineVertex>() as u64,
-            step_mode: wgpu::VertexStepMode::Vertex,
+            array_stride: std::mem::size_of::<LineInst>() as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
             attributes: &LINE,
         },
     )
@@ -257,11 +388,7 @@ impl Gpu {
             entries: &[wgpu::BindGroupLayoutEntry {
                 binding: 0,
                 visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
+                ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
                 count: None,
             }],
         });
@@ -324,16 +451,16 @@ impl Gpu {
             })
         };
         use wgpu::CompareFunction::{Always, LessEqual};
-        use wgpu::PrimitiveTopology::{LineList, TriangleList};
+        use wgpu::PrimitiveTopology::TriangleList;
         // Faces are pushed back a little so edge lines on them always win.
         let face_bias = wgpu::DepthBiasState { constant: 2, slope_scale: 1.5, clamp: 0.0 };
         let none = wgpu::DepthBiasState::default();
         Gpu {
             tri_opaque: make("faces", "vs_tri", "fs_tri", &tri_layout, TriangleList, true, LessEqual, face_bias),
             tri_trans: make("transparent faces", "vs_tri", "fs_tri", &tri_layout, TriangleList, false, LessEqual, face_bias),
-            lines: make("lines", "vs_line", "fs_line", &line_layout, LineList, true, LessEqual, none),
+            lines: make("lines", "vs_line", "fs_line", &line_layout, TriangleList, true, LessEqual, none),
             overlay_tri: make("highlight faces", "vs_tri", "fs_overlay", &tri_layout, TriangleList, false, Always, none),
-            overlay_line: make("highlight lines", "vs_line", "fs_line", &line_layout, LineList, false, Always, none),
+            overlay_line: make("highlight lines", "vs_line", "fs_line", &line_layout, TriangleList, false, Always, none),
             uniforms,
             bind_group,
             targets: None,
@@ -341,6 +468,7 @@ impl Gpu {
             opaque: Buf::empty(),
             trans: Buf::empty(),
             edge: Buf::empty(),
+            wire: Buf::empty(),
             cond: Buf::empty(),
             sel_tris: Buf::empty(),
             sel_lines: Buf::empty(),
@@ -376,10 +504,7 @@ impl Gpu {
         let mut renderer = rs.renderer.write();
         match self.texture_id {
             Some(id) => renderer.update_egui_texture_from_wgpu_texture(device, &targets.resolve, wgpu::FilterMode::Linear, id),
-            None => {
-                self.texture_id =
-                    Some(renderer.register_native_texture(device, &targets.resolve, wgpu::FilterMode::Linear))
-            }
+            None => self.texture_id = Some(renderer.register_native_texture(device, &targets.resolve, wgpu::FilterMode::Linear)),
         }
         self.targets = Some(targets);
     }
@@ -389,17 +514,86 @@ fn f3(p: [f64; 3]) -> [f32; 3] {
     [p[0] as f32, p[1] as f32, p[2] as f32]
 }
 
-fn tri_vertices(mesh: &Mesh, keep: impl Fn(usize) -> bool) -> Vec<TriVertex> {
+type PosKey = [i64; 3];
+
+fn pos_key(p: [f64; 3]) -> PosKey {
+    p.map(|v| (v * 1000.0).round() as i64)
+}
+
+/// Per-corner normals. With `smooth`, a corner shared with other faces takes
+/// the average of their normals where the surface is meant to be curved:
+/// the corner ends a conditional line (LDraw's sign of a smooth surface) and
+/// the faces bend less than 60° from each other. Otherwise faces are flat.
+fn corner_normals(mesh: &Mesh, smooth: bool) -> Vec<[DVec3; 3]> {
+    let face: Vec<DVec3> = mesh
+        .tris
+        .iter()
+        .map(|t| {
+            let a = DVec3::from(t.p[0]);
+            (DVec3::from(t.p[1]) - a).cross(DVec3::from(t.p[2]) - a)
+        })
+        .collect();
+    let unit: Vec<DVec3> = face.iter().map(|n| n.normalize_or_zero()).collect();
+    if !smooth || mesh.conds.is_empty() {
+        return unit.iter().map(|&n| [n; 3]).collect();
+    }
+    let curved: HashSet<PosKey> = mesh.conds.iter().flat_map(|c| [pos_key(c.p[0]), pos_key(c.p[1])]).collect();
+    let mut at: HashMap<PosKey, Vec<usize>> = HashMap::new();
+    for (i, t) in mesh.tris.iter().enumerate() {
+        for p in t.p {
+            let k = pos_key(p);
+            if curved.contains(&k) {
+                at.entry(k).or_default().push(i);
+            }
+        }
+    }
+    let cos_limit = 60f64.to_radians().cos();
+    mesh.tris
+        .iter()
+        .enumerate()
+        .map(|(i, t)| {
+            let n = unit[i];
+            t.p.map(|p| {
+                let Some(others) = at.get(&pos_key(p)) else { return n };
+                // Faces of either winding: compare unsigned, flip to match.
+                let sum: DVec3 = others
+                    .iter()
+                    .map(|&j| {
+                        let d = unit[j].dot(n);
+                        if d.abs() >= cos_limit { face[j] * d.signum() } else { DVec3::ZERO }
+                    })
+                    .sum();
+                let s = sum.normalize_or_zero();
+                if s == DVec3::ZERO { n } else { s }
+            })
+        })
+        .collect()
+}
+
+/// How strongly the part around an edited subfile is drawn.
+const CONTEXT_FACE_ALPHA: u8 = 60;
+const CONTEXT_LINE_ALPHA: u8 = 80;
+
+fn faded(c: [u8; 4], alpha: u8) -> [u8; 4] {
+    let mut c = rgba(c);
+    c[3] = c[3].min(alpha);
+    c
+}
+
+fn line_colour(source: u32, c: [u8; 4]) -> [u8; 4] {
+    if source == CONTEXT { faded(c, CONTEXT_LINE_ALPHA) } else { rgba(c) }
+}
+
+fn tri_vertices(mesh: &Mesh, normals: &[[DVec3; 3]], keep: impl Fn(usize) -> bool) -> Vec<TriVertex> {
     let mut out = Vec::new();
     for (i, t) in mesh.tris.iter().enumerate() {
         if !keep(i) {
             continue;
         }
-        let a = DVec3::from(t.p[0]);
-        let n = (DVec3::from(t.p[1]) - a).cross(DVec3::from(t.p[2]) - a).normalize_or_zero();
         let flags = (t.winding == Winding::Ccw) as u32;
-        for p in t.p {
-            out.push(TriVertex { pos: f3(p), normal: f3(n.into()), color: rgba(t.colour), flags });
+        let color = if t.source == CONTEXT { faded(t.colour, CONTEXT_FACE_ALPHA) } else { rgba(t.colour) };
+        for (k, p) in t.p.into_iter().enumerate() {
+            out.push(TriVertex { pos: f3(p), normal: f3(normals[i][k].into()), color, flags });
         }
     }
     out
@@ -425,6 +619,30 @@ impl Viewport {
         self.framed = false;
     }
 
+    /// Look from a standard direction, keeping the target and distance. With
+    /// `ortho_views` the view snaps to orthographic until the next orbit.
+    pub fn set_view(&mut self, v: StdView) {
+        let (yaw, pitch) = v.angles();
+        self.camera.yaw = yaw.to_radians();
+        self.camera.pitch = pitch.to_radians();
+        if self.options.ortho_views && !self.camera.ortho {
+            self.camera.ortho = true;
+            self.camera.ortho_from_view = true;
+        }
+    }
+
+    /// Switch between orthographic and perspective by hand (this sticks).
+    pub fn toggle_ortho(&mut self) {
+        self.camera.ortho ^= true;
+        self.camera.ortho_from_view = false;
+    }
+
+    /// Frame a box (for example the selection).
+    pub fn frame_box(&mut self, lo: [f64; 3], hi: [f64; 3]) {
+        self.camera.frame(DVec3::from(lo), DVec3::from(hi));
+        self.framed = true;
+    }
+
     pub fn ui(
         &mut self,
         ui: &mut egui::Ui,
@@ -442,20 +660,36 @@ impl Viewport {
 
         if self.mesh_version != mesh_version {
             self.mesh_version = mesh_version;
-            let opaque = tri_vertices(mesh, |i| mesh.tris[i].colour[3] == 255);
-            let trans = tri_vertices(mesh, |i| mesh.tris[i].colour[3] < 255);
-            let edges: Vec<LineVertex> = mesh
-                .lines
+            let normals = corner_normals(mesh, self.options.smooth);
+            // The part around an edited subfile is drawn see-through.
+            let solid = |i: usize| mesh.tris[i].colour[3] == 255 && mesh.tris[i].source != CONTEXT;
+            let opaque = tri_vertices(mesh, &normals, solid);
+            let trans = tri_vertices(mesh, &normals, |i| !solid(i));
+            let edges: Vec<LineInst> = mesh.lines.iter().map(|l| LineInst::new(l.p, line_colour(l.source, l.colour), EDGE)).collect();
+            // Conditional lines: which ones show is decided per frame on the GPU.
+            let conds: Vec<LineInst> = mesh
+                .conds
                 .iter()
-                .flat_map(|l| l.p.map(|p| LineVertex { pos: f3(p), color: rgba(l.colour) }))
+                .map(|c| {
+                    let [a, b, c0, c1] = c.p.map(f3);
+                    LineInst { a, b, c: c0, d: c1, color: line_colour(c.source, c.colour), kind: COND }
+                })
                 .collect();
+            gpu.cond.set(&rs.device, &conds, "cond lines");
             gpu.opaque.set(&rs.device, &opaque, "faces");
             gpu.trans.set(&rs.device, &trans, "transparent faces");
             gpu.edge.set(&rs.device, &edges, "edges");
+            let wire: Vec<LineInst> = mesh.outlines.iter().map(|l| LineInst::new(l.p, line_colour(l.source, l.colour), EDGE)).collect();
+            gpu.wire.set(&rs.device, &wire, "wireframe");
             if let Some((lo, hi)) = mesh.bounds() {
                 let (lo, hi) = (DVec3::from(lo), DVec3::from(hi));
-                self.radius = ((hi - lo).length() * 0.5).max(1.0);
+                // Generous, so the part around a subfile is not clipped when the
+                // camera looks at the subfile rather than the middle of the part.
+                self.radius = ((hi - lo).length() * 0.5 + ((lo + hi) * 0.5).length()).max(1.0);
                 if !self.framed {
+                    // Inside a part, frame the subfile being edited.
+                    let own = mesh.active_instance.and_then(|_| mesh.bounds_of(|s| s != CONTEXT));
+                    let (lo, hi) = own.map_or((lo, hi), |(a, b)| (DVec3::from(a), DVec3::from(b)));
                     self.camera.frame(lo, hi);
                     self.framed = true;
                 }
@@ -467,89 +701,108 @@ impl Viewport {
         if self.selection_key.0 != mesh_version || self.selection_key.1 != selection {
             self.selection_key = (mesh_version, selection.to_vec());
             let selected: HashSet<u32> = selection.iter().map(|&l| l as u32).collect();
-            let tris = tri_vertices(mesh, |i| selected.contains(&mesh.tris[i].source));
+            let flat = corner_normals(mesh, false);
+            let tris = tri_vertices(mesh, &flat, |i| selected.contains(&mesh.tris[i].source));
             let hl = [255, 200, 40, 255];
-            let lines: Vec<LineVertex> = mesh
+            let lines: Vec<LineInst> = mesh
                 .lines
                 .iter()
                 .filter(|l| selected.contains(&l.source))
-                .flat_map(|l| l.p)
-                .chain(mesh.conds.iter().filter(|c| selected.contains(&c.source)).flat_map(|c| [c.p[0], c.p[1]]))
-                .map(|p| LineVertex { pos: f3(p), color: hl })
+                .map(|l| l.p)
+                .chain(mesh.conds.iter().filter(|c| selected.contains(&c.source)).map(|c| [c.p[0], c.p[1]]))
+                .map(|p| LineInst::new(p, hl, HIGHLIGHT))
                 .collect();
             gpu.sel_tris.set(&rs.device, &tris, "highlight faces");
             gpu.sel_lines.set(&rs.device, &lines, "highlight lines");
         }
 
         // Camera controls.
+        // Left button is for selecting. Orbit: right-drag or Alt+left-drag.
+        // Pan: middle-drag, Shift+right-drag or Alt+Shift+left-drag.
         let d = if allow_orbit { response.drag_delta() } else { egui::Vec2::ZERO };
-        if response.dragged_by(egui::PointerButton::Primary) && !ui.input(|i| i.modifiers.shift) {
+        let (alt, shift) = ui.input(|i| (i.modifiers.alt, i.modifiers.shift));
+        let (orbit_button, pan_button) = if self.options.middle_orbit {
+            (egui::PointerButton::Middle, egui::PointerButton::Secondary)
+        } else {
+            (egui::PointerButton::Secondary, egui::PointerButton::Middle)
+        };
+        let pan = response.dragged_by(pan_button)
+            || (response.dragged_by(orbit_button) && shift)
+            || (response.dragged_by(egui::PointerButton::Primary) && alt && shift);
+        let orbit = !pan && (response.dragged_by(orbit_button) || (response.dragged_by(egui::PointerButton::Primary) && alt));
+        if orbit {
+            if self.camera.ortho_from_view && d != egui::Vec2::ZERO {
+                self.camera.ortho = false;
+                self.camera.ortho_from_view = false;
+            }
             self.camera.yaw -= d.x as f64 * 0.01;
             self.camera.pitch = (self.camera.pitch + d.y as f64 * 0.01).clamp(-1.55, 1.55);
-        } else if response.dragged_by(egui::PointerButton::Secondary)
-            || response.dragged_by(egui::PointerButton::Middle)
-            || response.dragged_by(egui::PointerButton::Primary)
-        {
+        } else if pan {
             let eye = self.camera.eye();
             let fwd = (self.camera.target - eye).normalize();
-            let right = fwd.cross(DVec3::NEG_Y).normalize();
+            let right = fwd.cross(self.camera.up_hint()).normalize();
             let up = right.cross(fwd);
             let scale = self.camera.distance * (self.camera.fov_y * 0.5).tan() * 2.0 / rect.height() as f64;
             self.camera.target += (-right * d.x as f64 + up * d.y as f64) * scale;
         }
         if response.hovered() {
-            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+            let mut scroll = ui.input(|i| i.smooth_scroll_delta.y);
+            if self.options.invert_zoom {
+                scroll = -scroll;
+            }
             if scroll != 0.0 {
-                self.camera.distance = (self.camera.distance * (-scroll as f64 * 0.002).exp()).max(0.5);
+                let old = self.camera.distance;
+                let new = (old * (-scroll as f64 * 0.002).exp()).max(0.5);
+                // Zoom towards the point under the mouse: move the target
+                // along with it, on the plane through the target.
+                if let Some(pos) = response.hover_pos().filter(|_| self.options.zoom_to_mouse) {
+                    let aspect = rect.width() as f64 / rect.height().max(1.0) as f64;
+                    let vp = self.camera.view_proj(aspect, self.radius);
+                    let (o, dir) = ray(&vp, rect, pos);
+                    let fwd = (self.camera.target - self.camera.eye()).normalize();
+                    let den = dir.dot(fwd);
+                    if den.abs() > 1e-9 {
+                        let hit = o + dir * ((self.camera.target - o).dot(fwd) / den);
+                        self.camera.target += (hit - self.camera.target) * (1.0 - new / old);
+                    }
+                }
+                self.camera.distance = new;
             }
         }
 
         let aspect = rect.width() as f64 / rect.height().max(1.0) as f64;
         let vp = self.camera.view_proj(aspect, self.radius);
 
-        // Conditional lines: shown when both control points are on the same side.
-        let conds: Vec<LineVertex> = if self.options.conds {
-            let project = |p: [f64; 3]| {
-                let c = vp * DVec4::new(p[0], p[1], p[2], 1.0);
-                (c.x / c.w, c.y / c.w)
-            };
-            mesh.conds
-                .iter()
-                .filter(|c| {
-                    let [p0, p1, c0, c1] = c.p.map(project);
-                    let side = |q: (f64, f64)| (p1.0 - p0.0) * (q.1 - p0.1) - (p1.1 - p0.1) * (q.0 - p0.0);
-                    side(c0) * side(c1) > 0.0
-                })
-                .flat_map(|c| [c.p[0], c.p[1]].map(|p| LineVertex { pos: f3(p), color: rgba(c.colour) }))
-                .collect()
-        } else {
-            vec![]
-        };
-        gpu.cond.set(&rs.device, &conds, "cond lines");
-
         let eye = self.camera.eye();
         let light = (Vec3::new(-0.4, -1.0, -0.6)).normalize();
         let dark = ui.visuals().dark_mode;
         let u = Uniforms {
-            view_proj: Mat4::from(vp.as_mat4()).to_cols_array_2d(),
+            view_proj: vp.as_mat4().to_cols_array_2d(),
             eye: [eye.x as f32, eye.y as f32, eye.z as f32, 1.0],
             light: [light.x, light.y, light.z, 0.0],
             params: [self.options.bfc as u32 as f32, 0.0, self.options.lighting as u32 as f32, 0.0],
             highlight: [1.0, 0.75, 0.1, 0.45],
+            view: [size[0] as f32, size[1] as f32, (self.options.line_width * ppp).max(1.0), self.options.all_conds as u32 as f32],
+            cond: {
+                let [r, g, b] = self.options.cond_colour.map(|c| c as f32 / 255.0);
+                [r, g, b, self.options.cond_own_colour as u32 as f32]
+            },
         };
         rs.queue.write_buffer(&gpu.uniforms, 0, bytemuck::bytes_of(&u));
 
         let targets = gpu.targets.as_ref().unwrap();
         let mut encoder = rs.device.create_command_encoder(&Default::default());
         {
-            let bg = if dark { 0.13 } else { 0.94 };
+            let c = if dark { self.options.background_dark } else { self.options.background_light };
+            // The target is plain Rgba8Unorm, shown as is: bytes map straight across.
+            let lin = |b: u8| b as f64 / 255.0;
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("ldps 3d"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &targets.msaa,
                     resolve_target: Some(&targets.resolve),
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color { r: bg, g: bg + 0.01, b: bg + 0.03, a: 1.0 }),
+                        load: wgpu::LoadOp::Clear(wgpu::Color { r: lin(c[0]), g: lin(c[1]), b: lin(c[2]), a: 1.0 }),
                         store: wgpu::StoreOp::Discard,
                     },
                     depth_slice: None,
@@ -562,25 +815,70 @@ impl Viewport {
                 ..Default::default()
             });
             pass.set_bind_group(0, &gpu.bind_group, &[]);
-            gpu.opaque.draw(&mut pass, &gpu.tri_opaque);
-            if self.options.edges {
-                gpu.edge.draw(&mut pass, &gpu.lines);
+            if self.options.faces {
+                gpu.opaque.draw(&mut pass, &gpu.tri_opaque);
             }
-            gpu.cond.draw(&mut pass, &gpu.lines);
-            gpu.trans.draw(&mut pass, &gpu.tri_trans);
+            if !self.options.faces {
+                gpu.wire.draw_lines(&mut pass, &gpu.lines);
+            }
+            if self.options.edges {
+                gpu.edge.draw_lines(&mut pass, &gpu.lines);
+            }
+            if self.options.conds {
+                gpu.cond.draw_lines(&mut pass, &gpu.lines);
+            }
+            if self.options.faces {
+                gpu.trans.draw(&mut pass, &gpu.tri_trans);
+            }
             gpu.sel_tris.draw(&mut pass, &gpu.overlay_tri);
-            gpu.sel_lines.draw(&mut pass, &gpu.overlay_line);
+            gpu.sel_lines.draw_lines(&mut pass, &gpu.overlay_line);
         }
         rs.queue.submit([encoder.finish()]);
 
         if let Some(id) = gpu.texture_id {
-            ui.painter().image(
-                id,
-                rect,
-                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                egui::Color32::WHITE,
-            );
+            ui.painter().image(id, rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
         }
         ViewResult { response, rect, view_proj: vp, eye, forward: (self.camera.target - eye).normalize() }
+    }
+}
+
+#[cfg(test)]
+mod camera_tests {
+    use super::*;
+
+    fn rect() -> egui::Rect {
+        egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(400.0, 300.0))
+    }
+
+    #[test]
+    fn orthographic_rays_are_parallel_and_the_target_is_centred() {
+        let mut v = Viewport::default();
+        v.set_view(StdView::Front);
+        assert!(v.camera.ortho);
+        let vp = v.camera.view_proj(4.0 / 3.0, 50.0);
+        let (_, a) = ray(&vp, rect(), egui::pos2(10.0, 10.0));
+        let (_, b) = ray(&vp, rect(), egui::pos2(390.0, 290.0));
+        assert!(a.distance(b) < 1e-9);
+        // The front view looks along +Z, at the front of the part.
+        assert!(a.distance(DVec3::Z) < 1e-9);
+        let c = project(&vp, rect(), [0.0, 0.0, 0.0]).unwrap();
+        assert!((c.x - 200.0).abs() < 1e-3 && (c.y - 150.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn top_view_is_straight_down_with_the_front_at_the_bottom() {
+        let mut v = Viewport::default();
+        v.set_view(StdView::Top);
+        let vp = v.camera.view_proj(4.0 / 3.0, 50.0);
+        let (_, d) = ray(&vp, rect(), egui::pos2(200.0, 150.0));
+        // Down is +Y in LDraw.
+        assert!(d.distance(DVec3::Y) < 1e-9);
+        let front = project(&vp, rect(), [0.0, 0.0, -10.0]).unwrap();
+        let back = project(&vp, rect(), [0.0, 0.0, 10.0]).unwrap();
+        assert!(front.y > back.y);
+        // Switching by hand turns it off for good.
+        v.camera.ortho_from_view = true;
+        v.toggle_ortho();
+        assert!(!v.camera.ortho && !v.camera.ortho_from_view);
     }
 }

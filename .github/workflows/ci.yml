@@ -1,0 +1,42 @@
+name: CI
+
+# Runs by hand (Actions tab, or `gh workflow run ci -f windows=true -f macos=true`), to save
+# Actions minutes: Windows minutes bill at 2x and macOS at 10x. Release calls it before building.
+on:
+  workflow_dispatch:
+    inputs:
+      linux: { description: "Check on Linux", type: boolean, default: true }
+      windows: { description: "Check on Windows (2x minutes)", type: boolean, default: false }
+      macos: { description: "Check on macOS (10x minutes)", type: boolean, default: false }
+  workflow_call:
+    inputs:
+      linux: { type: boolean, default: true }
+      windows: { type: boolean, default: false }
+      macos: { type: boolean, default: false }
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+        exclude:
+          - os: ${{ !inputs.windows && 'windows-latest' || 'none' }}
+          - os: ${{ !inputs.macos && 'macos-latest' || 'none' }}
+          - os: ${{ !inputs.linux && 'ubuntu-latest' || 'none' }}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Linux window-system headers
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libudev-dev
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace

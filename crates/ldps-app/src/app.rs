@@ -1,60 +1,55 @@
-﻿//! The main window: text editor, 3D view and issues, all driven by one text.
+//! The application: one LDraw file, shown as text and in 3D, kept in sync.
 //!
-//! The text in the editor is the only state. Every change re-parses it,
-//! re-checks it and rebuilds the mesh (subfiles stay cached). The cursor or
-//! selection in the text highlights the matching geometry in 3D, and a click
-//! in 3D selects the line that drew what was clicked.
+//! The text is the only document state. Every change re-parses it,
+//! re-checks it and rebuilds the mesh (subfiles stay cached). Everything the
+//! user can do is an [`Action`], run from menus, the tool bars, the command
+//! palette or a shortcut, and every edit is one undo step.
+//!
+//! The window is a menu bar, a tool bar, a status bar and dockable panels
+//! (see [`crate::dock`]). Settings, the layout and recent files are saved in
+//! the user's config folder.
 
 mod geo;
+mod panes;
+mod settings_ui;
+mod shell;
+mod tabs;
 mod tools;
 
-use crate::editor::{Palette, highlight, line_char_range, line_of_char};
+use crate::actions::{Action, Keymap};
+use crate::dock::{Dock, Pane};
 use crate::history::History;
-use crate::viewport::Viewport;
-use tools::{Selection, ToolState};
+use crate::settings::{Settings, Theme, config_dir};
+use crate::viewport::{StdView, Viewport};
 use eframe::egui;
-use egui::text::{CCursor, CCursorRange};
-use egui::{Color32, FontId, RichText};
 use ldps_core::check::apply_fixes;
 use ldps_core::colours::Colours;
 use ldps_core::library::find_library;
 use ldps_core::mesh::{Mesh, MeshBuilder, SubfileCache};
 use ldps_core::model::{Colour, Eol};
 use ldps_core::round::round_document;
-use ldps_core::{CheckConfig, Context, Document, Issue, Library, Severity, check};
+use ldps_core::{CheckConfig, Context, Document, Issue, Library, Precision, Severity, check};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
+use tools::{EditMode, Selection, ToolState};
 
-const NEW_PART: &str = "0 Untitled part
-0 Name: untitled.dat
-0 Author: Your Name [username]
-0 !LDRAW_ORG Unofficial_Part
-0 !LICENSE Licensed under CC BY 4.0 : see CAreadme.txt
-
-0 BFC CERTIFY CCW
-
-1 16 0 0 0 1 0 0 0 1 0 0 0 1 stud.dat
-4 16 -10 0 -10 10 0 -10 10 0 10 -10 0 10
-4 16 -10 0 10 10 0 10 10 4 10 -10 4 10
-2 24 -10 0 -10 10 0 -10
-2 24 10 0 -10 10 0 10
-2 24 10 0 10 -10 0 10
-2 24 -10 0 10 -10 0 -10
-";
+/// What to do once the user has answered "save changes?".
+#[derive(Clone, Debug)]
+enum AfterSave {
+    /// Read the file again into the current tab.
+    Reload(PathBuf),
+    CloseTab,
+    Quit,
+}
 
 pub struct App {
+    // Document
     path: Option<PathBuf>,
     text: String,
     saved_text: String,
     eol: Eol,
-    library: Option<Arc<Library>>,
-    colours: Colours,
-    cache: SubfileCache,
-    config: CheckConfig,
-    main_colour: u32,
-
     doc: Document,
     issues: Vec<Issue>,
     marks: HashMap<usize, Severity>,
@@ -62,6 +57,14 @@ pub struct App {
     version: u64,
     build_ms: f64,
 
+    // Library and checking
+    library: Option<Arc<Library>>,
+    colours: Colours,
+    cache: SubfileCache,
+    config: CheckConfig,
+    main_colour: u32,
+
+    // Editing
     sel: Selection,
     tools: ToolState,
     geo: geo::GeoState,
@@ -71,36 +74,69 @@ pub struct App {
     /// The editor cursor range last frame, to notice when it moves.
     last_cursor: Option<(usize, usize)>,
     cursor_line: usize,
-    /// Select this line range in the editor on the next frame.
     /// Select this line range in the editor; `true` also moves keyboard focus there.
     jump: Option<(usize, usize, bool)>,
+    highlight_cache: Option<(u64, bool, f32, u64, Arc<egui::Galley>)>,
+
+    // Shell
+    render_state: Option<egui_wgpu::RenderState>,
     viewport: Viewport,
-    show_info: bool,
+    dock: Dock,
+    settings: Settings,
+    keymap: Keymap,
+    /// Commands chosen this frame, run once drawing is done.
+    queued: Vec<Action>,
     status: String,
-    highlight_cache: Option<(u64, bool, Arc<egui::Galley>)>,
+    status_time: Instant,
+    shell: shell::ShellState,
+    settings_ui: settings_ui::SettingsUi,
+    panes: panes::PaneState,
+    confirm: Option<AfterSave>,
+    allow_close: bool,
+    last_title: String,
+    last_autosave: Instant,
+    tabs: tabs::Tabs,
+}
+
+fn new_part(s: &Settings) -> String {
+    format!(
+        "0 Untitled part\n0 Name: untitled.dat\n0 Author: {}\n0 !LDRAW_ORG Unofficial_Part\n0 !LICENSE {}\n\n0 BFC CERTIFY CCW\n\n",
+        s.author_line(),
+        s.default_licence
+    )
+}
+
+fn open_library(s: &Settings) -> Option<Arc<Library>> {
+    let root = if s.library_path.trim().is_empty() { find_library()? } else { PathBuf::from(s.library_path.trim()) };
+    Library::open(&root).ok().map(Arc::new)
+}
+
+fn keymap_path() -> PathBuf {
+    config_dir().join("keymap.ron")
 }
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, file: Option<PathBuf>) -> App {
-        cc.egui_ctx.set_visuals(egui::Visuals::dark());
-        let library = find_library().and_then(|root| Library::open(&root).ok()).map(Arc::new);
+        let settings = Settings::load();
+        let keymap: Keymap = std::fs::read_to_string(keymap_path()).ok().and_then(|t| ron::from_str(&t).ok()).unwrap_or_default();
+        let library = open_library(&settings);
         let colours = library.as_ref().map(|l| l.colours.clone()).unwrap_or_default();
         let mut app = App {
             path: None,
             text: String::new(),
             saved_text: String::new(),
             eol: Eol::CrLf,
-            library,
-            colours,
-            cache: SubfileCache::default(),
-            config: CheckConfig::default(),
-            main_colour: 71,
             doc: Document::parse(""),
             issues: vec![],
             marks: HashMap::new(),
             mesh: Mesh::default(),
             version: 0,
             build_ms: 0.0,
+            library,
+            colours,
+            cache: SubfileCache::default(),
+            config: CheckConfig::default(),
+            main_colour: 71,
             sel: Selection::default(),
             tools: ToolState::default(),
             geo: geo::GeoState::default(),
@@ -109,48 +145,179 @@ impl App {
             last_cursor: None,
             cursor_line: 0,
             jump: None,
-            viewport: Viewport::default(),
-            show_info: false,
-            status: String::new(),
             highlight_cache: None,
+            render_state: cc.wgpu_render_state.clone(),
+            viewport: Viewport::default(),
+            dock: Dock::load(),
+            settings,
+            keymap,
+            queued: vec![],
+            status: String::new(),
+            status_time: Instant::now(),
+            shell: shell::ShellState::default(),
+            settings_ui: settings_ui::SettingsUi::default(),
+            panes: panes::PaneState::default(),
+            confirm: None,
+            allow_close: false,
+            last_title: String::new(),
+            last_autosave: Instant::now(),
+            tabs: tabs::Tabs::default(),
         };
-        match file {
+        app.apply_settings(&cc.egui_ctx);
+        let reopen = app.settings.reopen_last_file.then(|| app.settings.recent_files.first().cloned()).flatten();
+        match file.or(reopen.filter(|p| p.is_file())) {
             Some(p) => app.open(p),
-            None => app.set_text(NEW_PART.to_string(), true),
+            None => app.new_file(),
         }
-        app.status = match &app.library {
+        app.shell.recovery = shell::find_autosaves();
+        let lib = match &app.library {
             Some(l) => format!("Library: {} ({} files)", l.root.display(), l.len()),
-            None => "No LDraw library found (set LDRAWDIR)".into(),
+            None => "No LDraw library found: set it in Settings > General".into(),
         };
+        app.set_status(lib);
         app
     }
 
-    fn open(&mut self, path: PathBuf) {
-        match std::fs::read(&path) {
-            Ok(bytes) => {
-                let doc = Document::from_bytes(&bytes);
-                self.eol = doc.eol;
-                // The editor works with \n; the file's own line ending is restored on save.
-                let text = doc.lines.iter().map(|l| l.raw.as_str()).collect::<Vec<_>>().join("\n")
-                    + if doc.final_newline { "\n" } else { "" };
-                self.path = Some(path);
-                self.cache.clear();
-                self.set_text(text, true);
-                self.viewport.reframe();
-            }
-            Err(e) => self.status = format!("Could not open {}: {e}", path.display()),
+    fn set_status(&mut self, s: impl Into<String>) {
+        self.status = s.into();
+        self.status_time = Instant::now();
+    }
+
+    fn queue(&mut self, a: Action) {
+        self.queued.push(a);
+    }
+
+    fn dirty(&self) -> bool {
+        self.text != self.saved_text
+    }
+
+    fn file_name(&self) -> String {
+        self.path.as_ref().and_then(|p| p.file_name()).map_or("untitled.dat".into(), |n| n.to_string_lossy().to_string())
+    }
+
+    /// The folder this file's references are relative to.
+    fn base_dir(&self) -> Option<PathBuf> {
+        tabs::base_dir(self.path.as_deref(), self.tabs.current().ref_name.as_deref())
+    }
+
+    // ------------------------------------------------------------ settings
+
+    /// Make the app match the settings (also used live while editing them).
+    fn apply_settings(&mut self, ctx: &egui::Context) {
+        let s = self.settings.clone();
+        match s.theme {
+            Theme::Dark => ctx.set_theme(egui::ThemePreference::Dark),
+            Theme::Light => ctx.set_theme(egui::ThemePreference::Light),
+            Theme::System => ctx.set_theme(egui::ThemePreference::System),
+        }
+        let accent = egui::Color32::from_rgb(s.accent[0], s.accent[1], s.accent[2]);
+        for theme in [egui::Theme::Dark, egui::Theme::Light] {
+            ctx.style_mut_of(theme, |st| {
+                st.visuals.selection.bg_fill = accent.gamma_multiply(0.55);
+                st.visuals.selection.stroke.color = accent;
+                st.visuals.hyperlink_color = accent;
+                st.spacing.interact_size.y = 22.0;
+            });
+        }
+        ctx.set_zoom_factor(s.ui_scale.clamp(0.5, 2.5));
+
+        let o = &mut self.viewport.options;
+        o.edges = s.show_edges;
+        o.conds = s.show_conds;
+        o.bfc = s.show_bfc;
+        o.axes = s.show_axes;
+        o.line_width = s.line_width;
+        self.tools.move_adjacent = s.move_adjacent;
+        o.ortho_views = s.ortho_views;
+        o.cond_own_colour = s.cond_own_colour;
+        o.cond_colour = s.cond_colour;
+        o.background_dark = s.background_dark;
+        o.background_light = s.background_light;
+        o.middle_orbit = s.mouse == crate::settings::MouseScheme::MiddleOrbit;
+        o.zoom_to_mouse = s.zoom_to_mouse;
+        o.invert_zoom = s.invert_zoom;
+        self.tools.pick_radius = s.pick_radius;
+        self.tools.marker_size = s.vertex_marker_size;
+        self.tools.grid = s.grid_step;
+        self.geo.edger.hard_deg = s.edger_hard_deg;
+        self.geo.edger.flat_deg = s.edger_flat_deg;
+        self.geo.unify_tolerance = s.unify_tolerance;
+        self.geo.rectifier.coplanar_deg = s.rectifier_flat_deg;
+
+        let config = CheckConfig {
+            precision: Precision { coords: s.coord_decimals, matrix: s.matrix_decimals },
+            collinear_deg: s.collinear_deg,
+            coplanar_warn_deg: s.coplanar_warn_deg,
+            coplanar_error_deg: s.coplanar_error_deg,
+            ..self.config.clone()
+        };
+        let library_changed = self.library.as_ref().map(|l| l.root.clone()) != open_library_root(&s);
+        let rebuild = config != self.config || s.main_colour != self.main_colour || library_changed;
+        self.config = config;
+        self.main_colour = s.main_colour;
+        if library_changed {
+            self.library = open_library(&s);
+            self.colours = self.library.as_ref().map(|l| l.colours.clone()).unwrap_or_default();
+            self.cache.clear();
+        }
+        if rebuild && !self.text.is_empty() {
+            self.rebuild();
         }
     }
 
-    fn save(&mut self, save_as: bool) {
+    fn save_settings(&mut self) {
+        if let Err(e) = self.settings.save() {
+            self.set_status(format!("Could not save settings: {e}"));
+        }
+        let km = ron::ser::to_string_pretty(&self.keymap, ron::ser::PrettyConfig::default());
+        match km {
+            Ok(t) if !self.keymap.overrides.is_empty() => {
+                let _ = std::fs::create_dir_all(config_dir());
+                let _ = std::fs::write(keymap_path(), t);
+            }
+            _ => {
+                let _ = std::fs::remove_file(keymap_path());
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ files
+
+    fn new_file(&mut self) {
+        self.path = None;
+        self.eol = Eol::CrLf;
+        self.set_text(new_part(&self.settings), true);
+        self.viewport.reframe();
+    }
+
+    fn open(&mut self, path: PathBuf) {
+        // The editor works with \n; the file's own line ending is restored on save.
+        match tabs::read_ldraw(&path) {
+            Ok((text, eol)) => {
+                self.eol = eol;
+                self.path = Some(path.clone());
+                self.cache.clear();
+                self.set_text(text, true);
+                self.viewport.reframe();
+                self.settings.add_recent(path.clone());
+                let _ = self.settings.save();
+                self.set_status(format!("Opened {}", path.display()));
+            }
+            Err(e) => self.set_status(format!("Could not open {}: {e}", path.display())),
+        }
+    }
+
+    fn pick_file() -> Option<PathBuf> {
+        rfd::FileDialog::new().add_filter("LDraw", &["dat", "ldr", "mpd"]).pick_file()
+    }
+
+    /// Save; returns whether the file was written.
+    fn save(&mut self, save_as: bool) -> bool {
         let path = match (&self.path, save_as) {
             (Some(p), false) => Some(p.clone()),
-            _ => rfd::FileDialog::new()
-                .add_filter("LDraw", &["dat", "ldr", "mpd"])
-                .set_file_name(self.path.as_ref().and_then(|p| p.file_name()).map_or("untitled.dat".into(), |n| n.to_string_lossy().to_string()))
-                .save_file(),
+            _ => rfd::FileDialog::new().add_filter("LDraw", &["dat", "ldr", "mpd"]).set_file_name(self.file_name()).save_file(),
         };
-        let Some(path) = path else { return };
+        let Some(path) = path else { return false };
         let out = match self.eol {
             Eol::CrLf => self.text.replace('\n', "\r\n"),
             Eol::Lf => self.text.clone(),
@@ -158,13 +325,51 @@ impl App {
         match std::fs::write(&path, out) {
             Ok(()) => {
                 self.saved_text = self.text.clone();
-                self.status = format!("Saved {}", path.display());
-                self.path = Some(path);
+                self.set_status(format!("Saved {}", path.display()));
+                self.path = Some(path.clone());
+                self.settings.add_recent(path);
+                let _ = self.settings.save();
+                shell::clear_autosave(self.path.as_deref());
+                // Other tabs read this file from disk once it is closed.
+                self.cache.clear();
                 self.rebuild();
+                true
             }
-            Err(e) => self.status = format!("Could not save: {e}"),
+            Err(e) => {
+                self.set_status(format!("Could not save: {e}"));
+                false
+            }
         }
     }
+
+    /// Do `after`, first asking to save if there are unsaved changes.
+    fn guard(&mut self, after: AfterSave) {
+        // Quitting asks about every file with changes, one at a time.
+        if matches!(after, AfterSave::Quit)
+            && let Some(i) = (0..self.tabs.list.len()).find(|&i| self.tab_dirty(i))
+        {
+            self.activate(i);
+        }
+        if self.dirty() {
+            self.confirm = Some(after);
+        } else {
+            self.finish(after);
+        }
+    }
+
+    fn finish(&mut self, after: AfterSave) {
+        match after {
+            AfterSave::Reload(p) => self.open(p),
+            AfterSave::CloseTab => self.close_tab(),
+            AfterSave::Quit if (0..self.tabs.list.len()).any(|i| self.tab_dirty(i)) => self.guard(AfterSave::Quit),
+            AfterSave::Quit => {
+                self.allow_close = true;
+                self.shell.close_now = true;
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ text
 
     fn set_text(&mut self, text: String, as_saved: bool) {
         if as_saved {
@@ -183,6 +388,10 @@ impl App {
         if text == self.text {
             return;
         }
+        if self.tabs.current().locked {
+            self.set_status("This is a library file: choose Edit anyway above the text to change it");
+            return;
+        }
         self.history.record(&self.text, label);
         self.text = text;
         self.rebuild();
@@ -194,7 +403,7 @@ impl App {
             self.text = text;
             self.rebuild();
             self.last_text = self.text.clone();
-            self.status = format!("Undo {label}");
+            self.set_status(format!("Undo {label}"));
         }
     }
 
@@ -203,7 +412,7 @@ impl App {
             self.text = text;
             self.rebuild();
             self.last_text = self.text.clone();
-            self.status = format!("Redo {label}");
+            self.set_status(format!("Redo {label}"));
         }
     }
 
@@ -212,12 +421,8 @@ impl App {
         let t0 = Instant::now();
         self.doc = Document::parse(&self.text);
         let name = self.path.as_ref().map(|p| p.to_string_lossy().to_string());
-        let base_dir = self.path.as_ref().and_then(|p| p.parent()).map(|p| p.to_path_buf());
-        let ctx = Context {
-            file_name: name.as_deref(),
-            base_dir: base_dir.as_deref(),
-            library: self.library.as_deref(),
-        };
+        let base_dir = self.base_dir();
+        let ctx = Context { file_name: name.as_deref(), base_dir: base_dir.as_deref(), library: self.library.as_deref() };
         self.issues = check(&self.doc, &ctx, &self.config);
         self.issues.sort_by_key(|i| (std::cmp::Reverse(i.severity), i.line));
         self.marks.clear();
@@ -227,14 +432,7 @@ impl App {
                 *m = (*m).max(i.severity);
             }
         }
-        let mut builder = MeshBuilder {
-            library: self.library.as_deref(),
-            colours: &self.colours,
-            base_dir: base_dir.as_deref(),
-            main_colour: Colour::Code(self.main_colour),
-            cache: &mut self.cache,
-        };
-        self.mesh = builder.build(&self.doc);
+        self.mesh = self.build_mesh(base_dir);
         self.version += 1;
         let n = self.doc.lines.len();
         self.sel.lines.retain(|&l| l < n);
@@ -251,7 +449,7 @@ impl App {
         if n > 0 {
             self.commit(doc.to_text(), what);
         }
-        self.status = format!("{what}: {n} change(s)");
+        self.set_status(format!("{what}: {n} change(s)"));
     }
 
     fn fix_all(&mut self) {
@@ -266,303 +464,376 @@ impl App {
             total += n;
             self.commit(doc.to_text(), "Fix all");
         }
-        self.status = format!("Fix all: {total} fix(es) applied");
+        self.set_status(format!("Fix all: {total} fix(es) applied"));
     }
 
-    fn title(&self) -> String {
-        let name = self.path.as_ref().and_then(|p| p.file_name()).map_or("untitled.dat".into(), |n| n.to_string_lossy().to_string());
-        let dirty = if self.text != self.saved_text { " *" } else { "" };
-        format!("{name}{dirty} - LDraw Part Studio")
+    /// Insert a line after the cursor (or the selection), as one undo step.
+    fn insert_line(&mut self, text: String, label: &str) {
+        let at = self.sel.lines.iter().next_back().map_or(self.doc.lines.len(), |l| l + 1).min(self.doc.lines.len());
+        self.commit_edits(&[ldps_core::model::TextEdit::insert(at, text)], label);
+        self.sel.lines = [at].into();
+        self.jump = Some((at, at, false));
     }
 
-    fn menu(&mut self, ui: &mut egui::Ui) {
-        egui::MenuBar::new().ui(ui, |ui| {
-            ui.menu_button("File", |ui| {
-                if ui.button("New").clicked() {
-                    self.path = None;
-                    self.set_text(NEW_PART.into(), true);
-                    self.viewport.reframe();
-                }
-                if ui.button("Open...  Ctrl+O").clicked() {
-                    if let Some(p) = rfd::FileDialog::new().add_filter("LDraw", &["dat", "ldr", "mpd"]).pick_file() {
-                        self.open(p);
-                    }
-                }
-                if ui.button("Save  Ctrl+S").clicked() {
-                    self.save(false);
-                }
-                if ui.button("Save as...").clicked() {
-                    self.save(true);
-                }
-            });
-            ui.menu_button("View", |ui| {
-                let o = &mut self.viewport.options;
-                ui.checkbox(&mut o.bfc, "BFC (green front, red back, blue uncertified)");
-                ui.checkbox(&mut o.edges, "Edge lines");
-                ui.checkbox(&mut o.conds, "Conditional lines");
-                if ui.button("Frame all  F").clicked() {
-                    self.viewport.reframe();
-                    self.version += 1;
-                }
-            });
-            ui.menu_button("Tools", |ui| {
-                if ui.button("Geometry tools...").clicked() {
-                    self.geo.open = true;
-                }
-                if ui.button("Fix all").clicked() {
-                    self.fix_all();
-                }
-                let p = self.config.precision;
-                if ui.button(format!("Round all ({} / {} decimals)", p.coords, p.matrix)).clicked() {
-                    self.apply_doc_change(
-                        |d| {
-                            let e = round_document(d, p);
-                            d.apply(&e);
-                            e.len()
-                        },
-                        "Round",
-                    );
-                }
-                ui.separator();
-                ui.checkbox(&mut self.show_info, "Show info-level issues");
-                ui.horizontal(|ui| {
-                    ui.label("Coordinate decimals");
-                    if ui.add(egui::DragValue::new(&mut self.config.precision.coords).range(0..=8)).changed() {
-                        self.rebuild();
-                    }
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Matrix decimals");
-                    if ui.add(egui::DragValue::new(&mut self.config.precision.matrix).range(0..=8)).changed() {
-                        self.rebuild();
-                    }
-                });
-            });
-        });
-    }
+    // ------------------------------------------------------------ commands
 
-    fn editor(&mut self, ui: &mut egui::Ui) {
-        let id = egui::Id::unique("ldps-editor");
-        let font = FontId::monospace(13.0);
-        let dark = ui.visuals().dark_mode;
-
-        if let Some((a, b, focus)) = self.jump {
-            let (start, _) = line_char_range(&self.text, a);
-            let (_, end) = line_char_range(&self.text, b);
-            let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
-            state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(start), CCursor::new(end))));
-            state.store(ui.ctx(), id);
-            if focus {
-                ui.ctx().memory_mut(|m| m.request_focus(id));
-            }
-        }
-
-        let version = self.version;
-        let marks = &self.marks;
-        let cache = &mut self.highlight_cache;
-        let font_for_layout = font.clone();
-        let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, _wrap: f32| {
-            let text = buf.as_str();
-            if let Some((v, d, g)) = cache.as_ref() {
-                if *v == version && *d == dark && g.job.text == text {
-                    return g.clone();
-                }
-            }
-            let job = highlight(text, font_for_layout.clone(), &Palette::new(dark), marks);
-            let galley = ui.fonts_mut(|f| f.layout_job(job));
-            *cache = Some((version, dark, galley.clone()));
-            galley
-        };
-
-        let line_count = self.text.split('\n').count().max(1);
-        let gutter_w = 12.0 + 8.0 * (line_count.to_string().len() as f32);
-        let mut changed = false;
-        let mut cursor = None;
-        egui::ScrollArea::both().auto_shrink([false, false]).id_salt("editor-scroll").show(ui, |ui| {
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                let (gutter, _) = ui.allocate_exact_size(egui::vec2(gutter_w, 0.0), egui::Sense::hover());
-                let out = egui::TextEdit::multiline(&mut self.text)
-                    .id(id)
-                    .code_editor()
-                    .frame(egui::Frame::NONE)
-                    .desired_width(f32::INFINITY)
-                    .desired_rows(40)
-                    .layouter(&mut layouter)
-                    .show(ui);
-                changed = out.response.changed();
-                cursor = out.cursor_range;
-
-                // Line numbers, one per galley row (no wrapping in a code editor).
-                let painter = ui.painter();
-                let clip = ui.clip_rect();
-                let p = Palette::new(dark);
-                for (i, row) in out.galley.rows.iter().enumerate() {
-                    let r = row.rect().translate(out.galley_pos.to_vec2());
-                    if r.bottom() < clip.top() || r.top() > clip.bottom() {
-                        continue;
-                    }
-                    let color = match self.marks.get(&i) {
-                        Some(Severity::Error) => p.error,
-                        Some(Severity::Warning) => p.warning,
-                        _ if i == self.cursor_line => p.text,
-                        _ => Color32::GRAY,
-                    };
-                    painter.text(
-                        egui::pos2(gutter.right() - 4.0, r.center().y),
-                        egui::Align2::RIGHT_CENTER,
-                        (i + 1).to_string(),
-                        FontId::monospace(11.0),
-                        color,
-                    );
-                }
-                if let Some((a, _, _)) = self.jump.take() {
-                    if let Some(row) = out.galley.rows.get(a) {
-                        let r = row.rect().translate(out.galley_pos.to_vec2());
-                        ui.scroll_to_rect(r, Some(egui::Align::Center));
-                    }
-                }
-            });
-        });
-
-        if changed {
-            self.history.record(&self.last_text, "Typing");
-            self.rebuild();
-            self.last_text = self.text.clone();
-        }
-        // The text cursor selects lines, but only when it moves, so a
-        // selection made in 3D is not overwritten.
-        if let Some(range) = cursor {
-            let key = (range.primary.index.0, range.secondary.index.0);
-            if self.last_cursor != Some(key) {
-                self.last_cursor = Some(key);
-                let a = line_of_char(&self.text, key.0);
-                let b = line_of_char(&self.text, key.1);
-                self.cursor_line = a;
-                self.sel.lines = (a.min(b)..=a.max(b)).collect();
-            }
+    fn enabled(&self, a: Action) -> bool {
+        let has_sel = !self.sel.lines.is_empty() || !self.sel.verts.is_empty();
+        match a {
+            Action::Undo => self.history.can_undo(),
+            Action::Redo => self.history.can_redo(),
+            Action::Reload | Action::RevealFile => self.path.is_some(),
+            Action::NextTab | Action::PrevTab => self.tabs.list.len() > 1,
+            Action::NextCopy => self.mesh.instances.len() > 1,
+            Action::OpenSubfile => self.subfile_line().is_some(),
+            Action::Delete
+            | Action::Duplicate
+            | Action::SelectConnected
+            | Action::SelectSameColour
+            | Action::SelectSameType
+            | Action::FrameSelection
+            | Action::Move
+            | Action::Flip
+            | Action::SnapToGrid
+            | Action::MirrorX
+            | Action::MirrorY
+            | Action::MirrorZ
+            | Action::Intersector => has_sel,
+            Action::Create => (2..=4).contains(&self.sel.verts.len()),
+            Action::CreateCond => self.sel.verts.len() == 4,
+            Action::Merge | Action::MergeAverage => self.sel.verts.len() >= 2,
+            _ => true,
         }
     }
 
-    fn issues_panel(&mut self, ui: &mut egui::Ui) {
-        let p = Palette::new(ui.visuals().dark_mode);
-        let shown: Vec<usize> = (0..self.issues.len())
-            .filter(|&i| self.show_info || self.issues[i].severity > Severity::Info)
-            .collect();
-        let errors = self.issues.iter().filter(|i| i.severity == Severity::Error).count();
-        let warnings = self.issues.iter().filter(|i| i.severity == Severity::Warning).count();
-        let infos = self.issues.len() - errors - warnings;
-        let mut fix: Option<usize> = None;
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(format!("{errors} errors")).color(if errors > 0 { p.error } else { Color32::GRAY }));
-            ui.label(RichText::new(format!("{warnings} warnings")).color(if warnings > 0 { p.warning } else { Color32::GRAY }));
-            ui.checkbox(&mut self.show_info, format!("{infos} info"));
-            if ui.button("Fix all").clicked() {
-                self.fix_all();
-            }
-            if !self.mesh.missing.is_empty() {
-                ui.label(RichText::new(format!("Missing: {}", self.mesh.missing.join(", "))).color(p.error));
-            }
-        });
-        ui.separator();
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, 18.0, shown.len(), |ui, rows| {
-            for k in rows {
-                let idx = shown[k];
-                let is = &self.issues[idx];
-                ui.horizontal(|ui| {
-                    let (word, color) = match is.severity {
-                        Severity::Error => ("error", p.error),
-                        Severity::Warning => ("warning", p.warning),
-                        Severity::Info => ("info", Color32::GRAY),
-                    };
-                    ui.label(RichText::new(word).color(color).monospace());
-                    let loc = is.line.map_or("file".to_string(), |l| format!("line {}", l + 1));
-                    let resp = ui.link(format!("{loc}: {}  [{}]", is.message, is.code));
-                    if resp.clicked() {
-                        if let Some(l) = is.line {
-                            self.jump = Some((l, l, true));
-                        }
-                    }
-                    if let Some(f) = &is.fix {
-                        if ui.small_button(&f.label).clicked() {
-                            fix = Some(idx);
-                        }
-                    }
-                });
-            }
-        });
-        if let Some(idx) = fix {
-            let issue = self.issues[idx].clone();
-            self.apply_doc_change(|d| apply_fixes(d, std::slice::from_ref(&issue), |_| true), "Fix");
-        }
+    /// Whether a command is "checked", for toggles in menus.
+    fn checked(&self, a: Action) -> Option<bool> {
+        let o = &self.viewport.options;
+        Some(match a {
+            Action::ToggleEdges => o.edges,
+            Action::ToggleConds => o.conds,
+            Action::ToggleBfc => o.bfc,
+            Action::ToggleAxes => o.axes,
+            Action::ToggleFaces => !o.faces,
+            Action::ToggleMoveAdjacent => self.tools.move_adjacent,
+            Action::ToggleOrtho => self.viewport.camera.ortho,
+            Action::ToggleAllConds => o.all_conds,
+            Action::ToggleLighting => o.lighting,
+            Action::ToggleSmooth => o.smooth,
+            Action::ToggleContext => o.context,
+            Action::ModePrimitives => self.tools.mode == EditMode::Primitives,
+            Action::ModeVertices => self.tools.mode == EditMode::Vertices,
+            _ => return None,
+        })
     }
-}
 
-impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        let ctx = ui.ctx().clone();
-        ctx.send_viewport_cmd(egui::ViewportCommand::Title(self.title()));
-        // Our own undo covers typing and 3D edits, so take the keys before the editor does.
-        let (save, open, undo, redo) = ctx.input_mut(|i| {
-            (
-                i.consume_key(egui::Modifiers::COMMAND, egui::Key::S),
-                i.consume_key(egui::Modifiers::COMMAND, egui::Key::O),
-                i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z),
-                i.consume_key(egui::Modifiers::COMMAND, egui::Key::Y)
-                    || i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::Z),
-            )
-        });
-        if undo && self.tools.grab.is_none() {
-            self.undo();
+    fn run(&mut self, ctx: &egui::Context, a: Action) {
+        if self.tools.grab.is_some() && !matches!(a, Action::FrameAll | Action::FrameSelection) {
+            return; // finish or cancel the move first
         }
-        if redo && self.tools.grab.is_none() {
-            self.redo();
+        if !self.enabled(a) {
+            return;
         }
-        if save {
-            self.save(false);
-        }
-        if open {
-            if let Some(p) = rfd::FileDialog::new().add_filter("LDraw", &["dat", "ldr", "mpd"]).pick_file() {
-                self.open(p);
+        let eye = self.viewport.camera.eye();
+        match a {
+            Action::New => self.new_tab(),
+            Action::Open => {
+                if let Some(p) = Self::pick_file() {
+                    self.open_in_tab(p);
+                }
             }
-        }
+            Action::Save => {
+                self.save(false);
+            }
+            Action::SaveAs => {
+                self.save(true);
+            }
+            Action::SaveAll => self.save_all(),
+            Action::CloseTab => self.guard(AfterSave::CloseTab),
+            Action::NextTab => self.cycle_tab(1),
+            Action::PrevTab => self.cycle_tab(-1),
+            Action::OpenSubfile => {
+                if let Some(l) = self.subfile_line() {
+                    self.open_subfile(l);
+                }
+            }
+            Action::NextCopy => self.cycle_instance(1),
+            Action::ToggleContext => {
+                self.viewport.options.context ^= true;
+                self.rebuild();
+                self.viewport.reframe();
+            }
+            Action::Reload => {
+                if let Some(p) = self.path.clone() {
+                    self.guard(AfterSave::Reload(p));
+                }
+            }
+            Action::RevealFile => {
+                if let Some(p) = &self.path {
+                    shell::reveal(p);
+                }
+            }
+            Action::Settings => self.settings_ui.open(&self.settings, &self.keymap),
+            Action::Quit => self.guard(AfterSave::Quit),
 
-        egui::Panel::top("menu").show(ui, |ui| self.menu(ui));
-        egui::Panel::bottom("status").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(format!(
-                    "Ln {}   {} lines   {} triangles, {} lines, {} conditional   built in {:.1} ms",
-                    self.cursor_line + 1,
-                    self.doc.lines.len(),
-                    self.mesh.tris.len(),
-                    self.mesh.lines.len(),
-                    self.mesh.conds.len(),
-                    self.build_ms
-                ));
-                ui.separator();
-                ui.label(&self.status);
-            });
-        });
-        egui::Panel::bottom("issues").resizable(true).default_size(170.0).show(ui, |ui| self.issues_panel(ui));
-        egui::Panel::left("editor").resizable(true).default_size(640.0).show(ui, |ui| self.editor(ui));
-        egui::CentralPanel::default().show(ui, |ui| {
-            let Some(rs) = frame.wgpu_render_state() else {
-                ui.label("3D view needs the wgpu renderer");
-                return;
-            };
-            if ui.input(|i| i.key_pressed(egui::Key::F)) && !ctx.egui_wants_keyboard_input() {
+            Action::Undo => self.undo(),
+            Action::Redo => self.redo(),
+            Action::Delete => self.delete_selection(),
+            Action::Duplicate => self.duplicate_selection(),
+            Action::SelectAll => self.select_all(),
+            Action::SelectNone => self.sel = Selection::default(),
+            Action::SelectInverse => self.select_inverse(),
+            Action::SelectConnected => self.select_connected(),
+            Action::SelectSameColour => self.select_similar(true),
+            Action::SelectSameType => self.select_similar(false),
+            Action::ModePrimitives => self.tools.mode = EditMode::Primitives,
+            Action::ModeVertices => self.tools.mode = EditMode::Vertices,
+            Action::CommandPalette => self.shell.palette_open(),
+
+            Action::FrameAll => {
                 self.viewport.reframe();
                 self.version += 1;
             }
-            let eye = glam::DVec3::from(self.viewport.camera.eye());
-            self.toolbar(ui, eye);
-            let ctrl = ui.input(|i| i.modifiers.command);
-            let allow_orbit = self.tools.grab.is_none() && !ctrl;
-            let selected: Vec<usize> = self.sel.lines.iter().copied().collect();
-            let view = self.viewport.ui(ui, rs, &self.mesh, self.version, &selected, allow_orbit);
-            self.view_interaction(ui, &view);
+            Action::FrameSelection => {
+                if let Some((lo, hi)) = self.selection_box() {
+                    self.viewport.frame_box(lo, hi);
+                }
+            }
+            Action::ViewFront => self.viewport.set_view(StdView::Front),
+            Action::ViewBack => self.viewport.set_view(StdView::Back),
+            Action::ViewLeft => self.viewport.set_view(StdView::Left),
+            Action::ViewRight => self.viewport.set_view(StdView::Right),
+            Action::ViewTop => self.viewport.set_view(StdView::Top),
+            Action::ViewBottom => self.viewport.set_view(StdView::Bottom),
+            Action::ViewIso => self.viewport.set_view(StdView::Iso),
+            Action::ToggleEdges => {
+                self.settings.show_edges ^= true;
+                self.viewport.options.edges = self.settings.show_edges;
+            }
+            Action::ToggleConds => {
+                self.settings.show_conds ^= true;
+                self.viewport.options.conds = self.settings.show_conds;
+            }
+            Action::ToggleBfc => {
+                self.settings.show_bfc ^= true;
+                self.viewport.options.bfc = self.settings.show_bfc;
+            }
+            Action::ToggleAxes => {
+                self.settings.show_axes ^= true;
+                self.viewport.options.axes = self.settings.show_axes;
+            }
+            Action::ToggleFaces => self.viewport.options.faces ^= true,
+            Action::ToggleOrtho => self.viewport.toggle_ortho(),
+            Action::ToggleMoveAdjacent => {
+                self.tools.move_adjacent ^= true;
+                self.settings.move_adjacent = self.tools.move_adjacent;
+                self.save_settings();
+            }
+            Action::ToggleAllConds => self.viewport.options.all_conds ^= true,
+            Action::ToggleLighting => self.viewport.options.lighting ^= true,
+            Action::ToggleSmooth => {
+                self.viewport.options.smooth ^= true;
+                self.version += 1; // normals are made with the mesh
+            }
+            Action::ZoomIn | Action::ZoomOut | Action::ZoomReset => {
+                let s = &mut self.settings.ui_scale;
+                *s = match a {
+                    Action::ZoomIn => (*s + 0.1).min(2.5),
+                    Action::ZoomOut => (*s - 0.1).max(0.5),
+                    _ => 1.0,
+                };
+                *s = (*s * 10.0).round() / 10.0;
+                ctx.set_zoom_factor(*s);
+                let _ = self.settings.save();
+            }
+
+            Action::Move => self.begin_move(),
+            Action::Create => self.create_from_selection(false, eye),
+            Action::CreateCond => self.create_from_selection(true, eye),
+            Action::Merge => self.merge_selection(),
+            Action::MergeAverage => {
+                let (edits, to) = ldps_core::edit::merge_vertices(&self.doc, &self.sel.verts, true, self.config.precision);
+                self.commit_edits(&edits, "Merge to average");
+                self.sel.verts = vec![to];
+            }
+            Action::SnapToGrid => self.snap_selection(),
+            Action::Flip => self.flip_selection(),
+            Action::MirrorX => self.mirror_selection(ldps_core::edit::Axis::X),
+            Action::MirrorY => self.mirror_selection(ldps_core::edit::Axis::Y),
+            Action::MirrorZ => self.mirror_selection(ldps_core::edit::Axis::Z),
+
+            Action::Edger | Action::Unificator | Action::Rectifier | Action::Slice | Action::Intersector => {
+                self.dock.show(Pane::Tools);
+                self.run_geo(a);
+            }
+            Action::FixAll => self.fix_all(),
+            Action::RoundAll => {
+                let p = self.config.precision;
+                self.apply_doc_change(
+                    |d| {
+                        let e = round_document(d, p);
+                        d.apply(&e);
+                        e.len()
+                    },
+                    "Round",
+                );
+            }
+
+            Action::ResetLayout => self.dock.reset(),
+            Action::FocusText => {
+                self.dock.show(Pane::Text);
+                self.jump = Some((self.cursor_line, self.cursor_line, true));
+            }
+            Action::FocusView => {
+                self.dock.show(Pane::View3D);
+                ctx.memory_mut(|m| m.surrender_focus(egui::Id::unique("ldps-editor")));
+            }
+
+            Action::Shortcuts => self.shell.show_shortcuts = true,
+            Action::LdrawSpec => ctx.open_url(egui::OpenUrl::new_tab("https://www.ldraw.org/article/218.html")),
+            Action::About => self.shell.show_about = true,
+        }
+    }
+
+    /// Shortcuts: single keys only work when the text editor does not have
+    /// the keyboard; Ctrl/Alt shortcuts work everywhere except where the
+    /// editor needs them itself (select all, duplicate).
+    fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        if self.settings_ui.capturing(ctx) || self.shell.palette.is_some() {
+            return;
+        }
+        let typing = ctx.egui_wants_keyboard_input();
+        let mut hits = vec![];
+        // Longer chords first, so Shift+F is not taken as F.
+        let mut list: Vec<(Action, egui::KeyboardShortcut)> =
+            Action::ALL.iter().filter_map(|&a| self.keymap.shortcut(a).map(|s| (a, s))).collect();
+        list.sort_by_key(|(_, s)| std::cmp::Reverse(s.modifiers.shift as u8 + s.modifiers.command as u8 + s.modifiers.alt as u8));
+        for (a, s) in list {
+            let plain = !(s.modifiers.command || s.modifiers.ctrl || s.modifiers.alt);
+            // While moving, X/Y/Z, Enter and Esc belong to the move.
+            if plain && self.tools.grab.is_some() {
+                continue;
+            }
+            if typing && (plain || matches!(a, Action::SelectAll | Action::SelectNone | Action::SelectInverse | Action::Duplicate)) {
+                continue;
+            }
+            if ctx.input_mut(|i| i.consume_shortcut(&s)) {
+                hits.push(a);
+            }
+        }
+        for a in hits {
+            self.run(ctx, a);
+        }
+    }
+
+    // ------------------------------------------------------------ autosave
+
+    fn autosave(&mut self) {
+        let every = self.settings.autosave_minutes;
+        let any_dirty = (0..self.tabs.list.len()).any(|i| self.tab_dirty(i));
+        if every == 0 || !any_dirty || self.last_autosave.elapsed() < Duration::from_secs(every as u64 * 60) {
+            return;
+        }
+        self.last_autosave = Instant::now();
+        let mut result = Ok(());
+        if self.dirty() {
+            result = shell::write_autosave(self.path.as_deref(), &self.text);
+        }
+        for s in self.tabs.list.iter().filter_map(|t| t.stash.as_deref()) {
+            if s.text != s.saved_text {
+                result = result.and(shell::write_autosave(s.path.as_deref(), &s.text));
+            }
+        }
+        if let Err(e) = result {
+            self.set_status(format!("Autosave failed: {e}"));
+        }
+    }
+
+    /// Save every file with changes; stops at one the user does not save.
+    fn save_all(&mut self) {
+        let back = self.tabs.current().id;
+        for i in 0..self.tabs.list.len() {
+            if self.tab_dirty(i) {
+                self.activate(i);
+                if !self.save(false) {
+                    return;
+                }
+            }
+        }
+        if let Some(i) = self.tabs.index_of(back) {
+            self.activate(i);
+        }
+    }
+
+    /// The type 1 line to open: the selected or cursor line.
+    fn subfile_line(&self) -> Option<usize> {
+        let is_ref = |i: usize| matches!(self.doc.lines.get(i).map(|l| &l.kind), Some(ldps_core::model::Kind::Ref(_)));
+        let sel = (self.sel.lines.len() == 1).then(|| *self.sel.lines.iter().next().unwrap());
+        sel.filter(|&i| is_ref(i)).or(Some(self.cursor_line).filter(|&i| is_ref(i)))
+    }
+}
+
+fn open_library_root(s: &Settings) -> Option<PathBuf> {
+    if s.library_path.trim().is_empty() { find_library() } else { Some(PathBuf::from(s.library_path.trim())) }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        let within = self.context_title().map_or(String::new(), |p| format!(" in {p}"));
+        let title = format!("{}{}{} - LDraw Part Studio", self.file_name(), within, if self.dirty() { " ●" } else { "" });
+        if title != self.last_title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.last_title = title;
+        }
+
+        // Closing the window asks about unsaved changes first.
+        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
+            if (0..self.tabs.list.len()).any(|i| self.tab_dirty(i)) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.guard(AfterSave::Quit);
+            } else {
+                self.allow_close = true;
+            }
+        }
+        if self.allow_close || self.shell.close_now {
+            self.dock.save_if_changed(true);
+            let _ = self.settings.save();
+            if self.shell.close_now {
+                self.shell.close_now = false;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+
+        self.handle_shortcuts(&ctx);
+
+        egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
+        egui::Panel::top("toolbar").show(ui, |ui| self.main_toolbar(ui));
+        egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
+        egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
+            let mut dock = std::mem::take(&mut self.dock);
+            dock.ui(ui, &mut |ui, pane| self.pane_ui(ui, pane));
+            // A pane may have opened or closed others while drawing.
+            if self.panes.reset_layout {
+                self.panes.reset_layout = false;
+                dock.reset();
+            }
+            for p in self.panes.show.drain(..) {
+                dock.show(p);
+            }
+            self.dock = dock;
         });
-        self.transform_window(&ctx);
-        self.geo_window(&ctx);
+
+        self.dialogs(&ctx);
+        self.settings_window(&ctx);
+
+        let queued: Vec<Action> = std::mem::take(&mut self.queued);
+        for a in queued {
+            self.run(&ctx, a);
+        }
+        self.dock.save_if_changed(false);
+        self.autosave();
+        // Keep the autosave timer and debounced saves going while idle.
+        ctx.request_repaint_after(Duration::from_secs(1));
     }
 }

@@ -1,4 +1,4 @@
-﻿# LDraw Part Studio
+# LDraw Part Studio
 
 A fast, modern LDraw part editor written in Rust. Phase 1 is the core library
 and a command-line checker; the editor (linked text and 3D views) builds on it.
@@ -33,12 +33,80 @@ cargo run --release -p ldps-app -- path/to/part.dat
 - The cursor or selection in the text highlights the matching geometry in 3D.
   Clicking geometry in 3D selects the line that drew it (for subfiles, the
   type 1 line).
-- Issues are listed below; click one to jump to its line, or use its fix button.
-- View menu: BFC view (green front, red back, blue uncertified), edge lines and
-  conditional lines on or off.
-- Controls: left-drag to orbit, right/middle-drag or Shift+left-drag to pan,
-  wheel to zoom, F to frame. Ctrl+O to open, Ctrl+S to save (the file's own line
-  endings are kept).
+- Problems are listed in their own panel; click one to jump to its line, or use
+  its fix button.
+- Controls: left-click picks, left-drag selects with a box (left to right:
+  fully inside; right to left: touching; Shift adds, Ctrl removes). Right-drag
+  or Alt+left-drag orbits; middle-drag, Shift+right-drag or Alt+Shift+left-drag
+  pans (Settings can swap right and middle); the wheel zooms towards the mouse.
+  Help > Keyboard shortcuts lists everything.
+
+### The window
+
+- **Panels:** Text, 3D view, Problems, History, Selection, Geometry tools,
+  Colours and Parts library are tabs that can be dragged, split, stacked and
+  closed. The Window menu reopens them and resets the layout, which is saved
+  between sessions.
+- **Menus:** File (with Open recent), Edit, Select, View, Geometry, Tools,
+  Window and Help. Every command has one entry point, so menus, the tool bars,
+  the command palette (Ctrl+Shift+P) and shortcuts all do the same thing.
+- **Settings (Ctrl+,):** library folder, author and licence for new parts,
+  autosave, theme, interface scale (Ctrl+Plus / Ctrl+Minus / Ctrl+0), accent
+  colour, editor font, mouse scheme, display options, background colours,
+  precision and check angles, tool defaults, and every keyboard shortcut.
+  Searchable; changes apply on Save.
+- **Safety:** unsaved changes are kept in an autosave every few minutes and
+  offered back at the next start; closing, New and Open ask before throwing
+  changes away.
+- **Parts library:** search parts, primitives and subparts by name or title;
+  double-click to insert a reference after the selection.
+- **Colours:** click to recolour the selection; right-click sets the colour
+  the 3D view uses for 16.
+- **3D view:** faces, edge lines and conditional lines drawn as LDraw
+  specifies: quads split on the 1-3 diagonal, BFC with mirrored matrices,
+  INVERTNEXT and NOCLIP, uncertified faces two-sided, colours 16 and 24
+  inherited, and conditional lines tested on the GPU every frame. Lines have a
+  set width (Settings > 3D view), and conditional lines are drawn in a colour of
+  their own (blue by default; off draws them in their LDraw colour). View menu:
+  wireframe (Z: the sides of every face plus edge and conditional lines), every
+  conditional line (Shift+C), BFC colours (B), smooth shading (curved where
+  conditional lines say so), lighting.
+- **Views:** Front, Top, Left, Iso and the others snap to an orthographic view
+  (top and bottom look exactly straight down and up); orbiting goes back to
+  perspective. Num 5 switches between the two by hand.
+- Settings, the layout and the keymap live in `%APPDATA%\LDraw Part Studio`,
+  `~/Library/Application Support/LDraw Part Studio` or
+  `~/.config/ldraw-part-studio`.
+
+### Editing in text and 3D together
+
+- Selected vertices are highlighted behind their x y z values on every line
+  that uses them, and lines selected in 3D get a tinted row, so the text shows
+  exactly what a move will change.
+- Each line's colour number has a box behind it filled with that colour (16
+  and 24 in the main colour and its edge colour).
+- **Move adjacent data** (Edit menu, the Adjacent button, on by default):
+  moving, rotating, scaling or mirroring lines also moves the edges,
+  conditional lines and faces on the same points, so nothing tears open. With
+  it on, the vertices that will come along are highlighted in the text too.
+
+### Subfiles in context
+
+Files open as tabs. Ctrl+click (Cmd+click on a Mac) the file name in a type 1
+line, or press Alt+Enter on it, to open that subfile in its own tab. The 3D
+view then draws the whole part faded around one copy of the subfile, in that
+copy's coordinates, so every tool works on the subfile while you see where it
+sits. `<` and `>` step through the copies; mirrored copies are marked. Edits
+show in every copy and in the part's tab at once, before anything is saved
+(File > Save all writes them). Library files open locked until you choose
+"Edit anyway".
+
+### Platforms
+
+Windows, macOS and Linux from the same code (eframe and wgpu: Direct3D 12 or
+Vulkan, Metal, Vulkan or OpenGL). `.github/workflows/ci.yml` checks formatting,
+clippy and tests on any of the three; `release.yml` builds a Windows zip, a
+universal macOS `.app` in a `.dmg` and a Linux tarball.
 
 ### Editing in 3D
 
@@ -46,7 +114,7 @@ Every 3D edit is written back to the text as line edits and is one undo step
 (Ctrl+Z / Ctrl+Y cover typing and 3D edits alike).
 
 - **Modes:** 1 = primitives (pick lines), 2 = vertices. Ctrl/Shift+click adds
-  to the selection, Ctrl+drag selects with a box, Esc clears.
+  to the selection, a left-drag box selects in either mode, Esc clears.
 - **Move (G):** moves the selection with the mouse, live in the text. X/Y/Z
   lock an axis, the grid snaps the offset, click or Enter finishes, Esc or
   right-click cancels.
@@ -56,7 +124,7 @@ Every 3D edit is written back to the text as line edits and is one undo step
   (turned to face the camera, so BFC is right); Cond for conditional lines;
   Merge (M) onto the first vertex; Snap to grid; Flip (W) winding, or
   INVERTNEXT for subfiles; Delete.
-- **Transform window:** numeric move, rotate, scale and mirror about the
+- **Selection panel:** numeric move, rotate, scale and mirror about the
   selection centre, and exact vertex coordinates. Mirroring flips polygon
   winding to keep BFC; subfile references need no change.
 

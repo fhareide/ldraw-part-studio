@@ -65,10 +65,10 @@ impl Colours {
         }
         // EDGE given as another colour code: use that colour's value.
         for (code, other) in edge_codes {
-            if let Some(v) = defs.get(&other).map(|d| d.value) {
-                if let Some(d) = defs.get_mut(&code) {
-                    d.edge = [v[0], v[1], v[2], 255];
-                }
+            if let Some(v) = defs.get(&other).map(|d| d.value)
+                && let Some(d) = defs.get_mut(&code)
+            {
+                d.edge = [v[0], v[1], v[2], 255];
             }
         }
         Colours { defs }
@@ -84,6 +84,13 @@ impl Colours {
 
     pub fn get(&self, code: u32) -> Option<&ColourDef> {
         self.defs.get(&code)
+    }
+
+    /// Every colour, by code.
+    pub fn sorted(&self) -> Vec<(u32, &ColourDef)> {
+        let mut v: Vec<(u32, &ColourDef)> = self.defs.iter().map(|(k, d)| (*k, d)).collect();
+        v.sort_by_key(|(k, _)| *k);
+        v
     }
 
     pub fn name(&self, code: u32) -> Option<&str> {

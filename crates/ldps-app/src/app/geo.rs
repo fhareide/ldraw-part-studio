@@ -9,7 +9,6 @@ use ldps_core::tools::{self, EdgerOptions, IntersectOptions, Plane, RectifierOpt
 use std::collections::BTreeSet;
 
 pub struct GeoState {
-    pub open: bool,
     /// Act on the selection only; otherwise on the whole file.
     pub selection_only: bool,
     pub edger: EdgerOptions,
@@ -23,7 +22,6 @@ pub struct GeoState {
 impl Default for GeoState {
     fn default() -> Self {
         GeoState {
-            open: false,
             selection_only: false,
             edger: EdgerOptions::default(),
             unify_tolerance: 0.001,
@@ -43,11 +41,7 @@ impl App {
             return Ok(None);
         }
         let lines = self.target_lines();
-        if lines.is_empty() {
-            Err("Select some lines first, or untick \"Selection only\"".into())
-        } else {
-            Ok(Some(lines))
-        }
+        if lines.is_empty() { Err("Select some lines first, or untick \"Selection only\"".into()) } else { Ok(Some(lines)) }
     }
 
     fn run_tool(&mut self, label: &str, make: impl FnOnce(&Self, Option<&BTreeSet<usize>>) -> ToolResult) {
@@ -65,7 +59,7 @@ impl App {
 
     /// What referenced subfiles draw, so the edger sees primitives as
     /// neighbours and does not repeat their lines.
-    fn surroundings(&self) -> (Vec<[[f64; 3]; 2]>, Vec<[[f64; 3]; 3]>) {
+    fn surroundings(&self) -> (tools::Segments, tools::Triangles) {
         let from_ref = |s: u32| matches!(self.doc.lines.get(s as usize).map(|l| &l.kind), Some(Kind::Ref(_)));
         let lines = self
             .mesh
@@ -88,14 +82,9 @@ impl App {
         centre(pts)
     }
 
-    pub(super) fn geo_window(&mut self, ctx: &egui::Context) {
-        let mut open = self.geo.open;
-        egui::Window::new("Geometry tools")
-            .open(&mut open)
-            .default_pos([ctx.content_rect().right() - 340.0, 140.0])
-            .default_width(300.0)
-            .resizable(false)
-            .show(ctx, |ui| {
+    pub(super) fn geo_ui(&mut self, ui: &mut egui::Ui) {
+        {
+            {
                 ui.checkbox(&mut self.geo.selection_only, "Selection only")
                     .on_hover_text("Act on the selected lines (and lines using selected vertices). Otherwise: the whole file.");
                 ui.separator();
@@ -147,10 +136,10 @@ impl App {
                     }
                     ui.label("=");
                     ui.add(egui::DragValue::new(&mut self.geo.slice_at).speed(0.1).max_decimals(4));
-                    if ui.small_button("centre").on_hover_text("Use the centre of the selection").clicked() {
-                        if let Some(c) = self.selection_centre() {
-                            self.geo.slice_at = (c[self.geo.slice_axis] * 1e4).round() / 1e4;
-                        }
+                    if ui.small_button("centre").on_hover_text("Use the centre of the selection").clicked()
+                        && let Some(c) = self.selection_centre()
+                    {
+                        self.geo.slice_at = (c[self.geo.slice_axis] * 1e4).round() / 1e4;
                     }
                 });
                 if ui.button("Split along the plane").clicked() {
@@ -174,7 +163,43 @@ impl App {
                         self.status = r.summary;
                     }
                 }
-            });
-        self.geo.open = open;
+            }
+        }
+    }
+
+    /// Run a geometry tool from a menu or shortcut, with the current options.
+    pub(super) fn run_geo(&mut self, a: crate::actions::Action) {
+        use crate::actions::Action;
+        match a {
+            Action::Edger => {
+                let (lines, faces) = self.surroundings();
+                let (opts, p) = (self.geo.edger, self.config.precision);
+                self.run_tool("Edger", |app, scope| tools::edger(&app.doc, scope, Surroundings { lines: &lines, faces: &faces }, opts, p));
+            }
+            Action::Unificator => {
+                let tol = self.geo.unify_tolerance;
+                self.run_tool("Unificator", |app, scope| tools::unify(&app.doc, scope, tol));
+            }
+            Action::Rectifier => {
+                let opts = self.geo.rectifier;
+                self.run_tool("Rectifier", |app, scope| tools::rectify(&app.doc, scope, opts));
+            }
+            Action::Slice => {
+                let plane = Plane::axis(self.geo.slice_axis, self.geo.slice_at);
+                let p = self.config.precision;
+                self.run_tool("Slice", |app, scope| tools::slice(&app.doc, scope, plane, p));
+            }
+            Action::Intersector => {
+                let lines = self.target_lines();
+                if lines.is_empty() {
+                    self.status = "Intersector: select the faces to cut first".into();
+                } else {
+                    let r = tools::intersect(&self.doc, &lines, self.geo.intersect, self.config.precision);
+                    self.commit_edits(&r.edits, "Intersector");
+                    self.status = r.summary;
+                }
+            }
+            _ => {}
+        }
     }
 }

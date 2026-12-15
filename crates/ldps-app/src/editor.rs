@@ -1,4 +1,4 @@
-﻿//! LDraw syntax colouring for the text editor.
+//! LDraw syntax colouring for the text editor.
 
 use eframe::egui;
 use egui::text::{LayoutJob, TextFormat};
@@ -49,13 +49,55 @@ impl Palette {
 }
 
 const META_WORDS: &[&str] = &[
-    "BFC", "!LDRAW_ORG", "Name:", "Author:", "!LICENSE", "!HISTORY", "!CATEGORY", "!KEYWORDS",
-    "!CMDLINE", "!HELP", "!COLOUR", "FILE", "NOFILE", "!TEXMAP", "!:", "!DATA",
+    "BFC",
+    "!LDRAW_ORG",
+    "Name:",
+    "Author:",
+    "!LICENSE",
+    "!HISTORY",
+    "!CATEGORY",
+    "!KEYWORDS",
+    "!CMDLINE",
+    "!HELP",
+    "!COLOUR",
+    "FILE",
+    "NOFILE",
+    "!TEXMAP",
+    "!:",
+    "!DATA",
 ];
 
-/// Colour the text. `marks` gives the worst issue per line, which is shown
-/// as an underline.
-pub fn highlight(text: &str, font: FontId, p: &Palette, marks: &HashMap<usize, Severity>) -> LayoutJob {
+/// What the highlighter shows besides syntax.
+#[derive(Default)]
+pub struct Marks {
+    /// The worst issue per line, shown as an underline.
+    pub issues: HashMap<usize, Severity>,
+    /// Per line, a bit per vertex (in line order) whose x y z is highlighted.
+    pub verts: HashMap<usize, u8>,
+    /// Per line, the colour its colour number stands for, shown as a box behind it.
+    pub swatches: Vec<Option<Color32>>,
+    /// Behind highlighted vertex values.
+    pub vert_bg: Color32,
+}
+
+/// Black or white, whichever reads better on `bg`.
+fn text_on(bg: Color32) -> Color32 {
+    let l = 0.299 * bg.r() as f32 + 0.587 * bg.g() as f32 + 0.114 * bg.b() as f32;
+    if l > 140.0 { Color32::BLACK } else { Color32::WHITE }
+}
+
+/// How many vertices a line of this type has.
+fn vertex_count(ty: Option<&str>) -> usize {
+    match ty {
+        Some("2") => 2,
+        Some("3") => 3,
+        Some("4" | "5") => 4,
+        _ => 0,
+    }
+}
+
+/// Colour the text.
+pub fn highlight(text: &str, font: FontId, p: &Palette, marks: &Marks) -> LayoutJob {
     let mut job = LayoutJob::default();
     let fmt = |color: Color32, mark: Option<Severity>| {
         let mut f = TextFormat::simple(font.clone(), color);
@@ -67,7 +109,9 @@ pub fn highlight(text: &str, font: FontId, p: &Palette, marks: &HashMap<usize, S
         f
     };
     for (i, line) in text.split_inclusive('\n').enumerate() {
-        let mark = marks.get(&i).copied();
+        let mark = marks.issues.get(&i).copied();
+        let vmask = marks.verts.get(&i).copied().unwrap_or(0);
+        let swatch = marks.swatches.get(i).copied().flatten();
         let body = line.trim_end_matches(['\n', '\r']);
         let nl = &line[body.len()..];
         // Split into whitespace and tokens, keeping everything.
@@ -87,10 +131,19 @@ pub fn highlight(text: &str, font: FontId, p: &Palette, marks: &HashMap<usize, S
             tokens.push((s, &body[s..]));
         }
         let ty = tokens.first().map(|t| t.1);
+        let nv = vertex_count(ty);
+        // Token n is coordinate (n - 2) % 3 of vertex (n - 2) / 3.
+        let vert_of = |n: usize| (n >= 2 && n < 2 + nv * 3).then(|| (n - 2) / 3);
+        let lit = |n: usize| vert_of(n).is_some_and(|k| vmask & (1 << k) != 0);
         let mut pos = 0;
         for (n, (s, tok)) in tokens.iter().enumerate() {
             if *s > pos {
-                job.append(&body[pos..*s], 0.0, fmt(p.text, None));
+                let mut f = fmt(p.text, None);
+                // The space inside a highlighted x y z is highlighted too.
+                if n > 0 && lit(n) && vert_of(n) == vert_of(n - 1) {
+                    f.background = marks.vert_bg;
+                }
+                job.append(&body[pos..*s], 0.0, f);
             }
             let color = match ty {
                 Some("0") if n == 0 => p.line_type,
@@ -120,7 +173,17 @@ pub fn highlight(text: &str, font: FontId, p: &Palette, marks: &HashMap<usize, S
                 pos = body.len();
                 break;
             }
-            job.append(tok, 0.0, fmt(color, mark));
+            let mut f = fmt(color, mark);
+            if lit(n) {
+                f.background = marks.vert_bg;
+            }
+            if n == 1
+                && let Some(bg) = swatch
+            {
+                f.background = bg;
+                f.color = text_on(bg);
+            }
+            job.append(tok, 0.0, f);
             pos = s + tok.len();
         }
         if pos < body.len() {
@@ -173,7 +236,32 @@ mod tests {
     #[test]
     fn highlight_keeps_all_text() {
         let t = "0 BFC CERTIFY CCW\n1 16  0 0 0 1 0 0 0 1 0 0 0 1 my part.dat\n\n4 16 0 0 0 1 0 0 1 1 0 0 1 0";
-        let job = highlight(t, FontId::monospace(12.0), &Palette::new(true), &HashMap::new());
+        let job = highlight(t, FontId::monospace(12.0), &Palette::new(true), &Marks::default());
         assert_eq!(job.text, t);
+    }
+
+    #[test]
+    fn highlights_vertex_values_and_colour_boxes() {
+        let t = "0 x\n2 24 1 2 3 4 5 6\n";
+        let marks = Marks {
+            verts: [(1, 0b10)].into(),
+            swatches: vec![None, Some(Color32::from_rgb(250, 250, 250))],
+            vert_bg: Color32::RED,
+            ..Default::default()
+        };
+        let job = highlight(t, FontId::monospace(12.0), &Palette::new(true), &marks);
+        assert_eq!(job.text, t);
+        let bg = |s: &str| {
+            let at = t.find(s).unwrap();
+            job.sections.iter().find(|x| x.byte_range.contains(&egui::text::ByteIndex(at))).unwrap().format.background
+        };
+        // The second vertex "4 5 6", spaces included; not the first.
+        assert_eq!(bg("4 5"), Color32::RED);
+        assert_eq!(bg(" 5 6"), Color32::RED);
+        assert_eq!(bg("1 2"), Color32::TRANSPARENT);
+        // A light colour box with dark digits.
+        let c = job.sections.iter().find(|x| x.byte_range.start == egui::text::ByteIndex(t.find("24").unwrap())).unwrap();
+        assert_eq!(c.format.background, Color32::from_rgb(250, 250, 250));
+        assert_eq!(c.format.color, Color32::BLACK);
     }
 }

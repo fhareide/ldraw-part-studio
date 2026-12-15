@@ -16,16 +16,7 @@ pub const KNOWN_LICENSES: &[&str] = &[
     "Not redistributable : see NonCAreadme.txt",
 ];
 
-const PART_TYPES: &[&str] = &[
-    "Part",
-    "Subpart",
-    "Primitive",
-    "8_Primitive",
-    "48_Primitive",
-    "Shortcut",
-    "Helper",
-    "Configuration",
-];
+const PART_TYPES: &[&str] = &["Part", "Subpart", "Primitive", "8_Primitive", "48_Primitive", "Shortcut", "Helper", "Configuration"];
 
 const QUALIFIERS: &[&str] = &["Alias", "Physical_Colour", "Flexible_Section"];
 
@@ -46,10 +37,7 @@ pub struct Header {
 
 impl Header {
     pub fn read(doc: &Document) -> Header {
-        let mut h = Header {
-            end: doc.lines.iter().position(|l| l.kind.is_geometry()).unwrap_or(doc.lines.len()),
-            ..Default::default()
-        };
+        let mut h = Header { end: doc.lines.iter().position(|l| l.kind.is_geometry()).unwrap_or(doc.lines.len()), ..Default::default() };
         for (i, l) in doc.lines[..h.end].iter().enumerate() {
             let Some((key, rest)) = l.kind.meta() else { continue };
             let v = Some((i, rest.to_string()));
@@ -65,14 +53,13 @@ impl Header {
             }
         }
         // The title is the first line, if it is a plain comment.
-        if let Some((i, l)) = doc.lines.iter().enumerate().find(|(_, l)| l.kind != Kind::Empty) {
-            if let Kind::Comment(t) = &l.kind {
-                let is_meta = t.starts_with('!')
-                    || t.starts_with("//")
-                    || matches!(l.kind.meta(), Some(("Name:" | "Author:" | "BFC" | "FILE", _)));
-                if !t.is_empty() && !is_meta {
-                    h.title = Some((i, t.clone()));
-                }
+        if let Some((i, l)) = doc.lines.iter().enumerate().find(|(_, l)| l.kind != Kind::Empty)
+            && let Kind::Comment(t) = &l.kind
+        {
+            let is_meta =
+                t.starts_with('!') || t.starts_with("//") || matches!(l.kind.meta(), Some(("Name:" | "Author:" | "BFC" | "FILE", _)));
+            if !t.is_empty() && !is_meta {
+                h.title = Some((i, t.clone()));
             }
         }
         h
@@ -160,9 +147,7 @@ pub fn check_header(doc: &Document, file_name: Option<&str>, out: &mut Vec<Issue
     }
     match &h.author {
         None => push(None, Severity::Error, "header-author", "missing '0 Author: <real name> [user]' line".into()),
-        Some((i, a)) if a.is_empty() => {
-            push(Some(*i), Severity::Error, "header-author", "Author: is empty".into())
-        }
+        Some((i, a)) if a.is_empty() => push(Some(*i), Severity::Error, "header-author", "Author: is empty".into()),
         _ => {}
     }
     match &h.ldraw_org {
@@ -175,12 +160,9 @@ pub fn check_header(doc: &Document, file_name: Option<&str>, out: &mut Vec<Issue
     }
     match &h.license {
         None => push(None, Severity::Error, "header-license", "missing '0 !LICENSE' line".into()),
-        Some((i, v)) if !KNOWN_LICENSES.contains(&v.as_str()) => push(
-            Some(*i),
-            Severity::Warning,
-            "header-license",
-            format!("non-standard licence text '{v}'"),
-        ),
+        Some((i, v)) if !KNOWN_LICENSES.contains(&v.as_str()) => {
+            push(Some(*i), Severity::Warning, "header-license", format!("non-standard licence text '{v}'"))
+        }
         _ => {}
     }
 

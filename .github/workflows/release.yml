@@ -1,0 +1,145 @@
+name: Release
+
+# Builds LDraw Part Studio for Windows, macOS and Linux. Runs by hand to get the packages as
+# artifacts; a `v*` tag also publishes them as a GitHub release.
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+env:
+  CARGO_TERM_COLOR: always
+
+permissions:
+  contents: write
+
+jobs:
+  # fmt, clippy and tests on Linux; nothing is built unless they pass.
+  checks:
+    uses: ./.github/workflows/ci.yml
+    with:
+      linux: true
+
+  build:
+    needs: checks
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            name: windows-x86_64
+          # Universal binary (Apple silicon + Intel), packaged as an .app in a .dmg.
+          - os: macos-latest
+            name: macos-universal
+          # The oldest supported Ubuntu runner, so the binary runs on older glibc versions too.
+          - os: ubuntu-22.04
+            name: linux-x86_64
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.name }}
+      - name: Linux window-system headers
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libudev-dev
+
+      - name: Version
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then v="${GITHUB_REF_NAME#v}"; else v="$(git rev-parse --short HEAD)"; fi
+          echo "VERSION=$v" >> "$GITHUB_ENV"
+          echo "PKG=ldraw-part-studio-$v-${{ matrix.name }}" >> "$GITHUB_ENV"
+
+      - name: Build
+        run: |
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            for t in aarch64-apple-darwin x86_64-apple-darwin; do
+              cargo build --release --locked -p ldps-app -p ldps-cli --target $t
+            done
+          else
+            cargo build --release --locked -p ldps-app -p ldps-cli
+          fi
+
+      # Every package holds the editor (`ldraw-part-studio`), the `ldps` checker, the README and
+      # the licence.
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          mkdir -p "dist/$PKG"
+          cp target/release/ldps-app.exe "dist/$PKG/ldraw-part-studio.exe"
+          cp target/release/ldps.exe README.md LICENSE "dist/$PKG/"
+          cd dist && 7z a -tzip "$PKG.zip" "$PKG" > /dev/null
+          echo "ASSET=dist/$PKG.zip" >> "$GITHUB_ENV"
+
+      - name: Package (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p "dist/$PKG"
+          cp target/release/ldps-app "dist/$PKG/ldraw-part-studio"
+          cp target/release/ldps README.md LICENSE "dist/$PKG/"
+          tar -C dist -czf "dist/$PKG.tar.gz" "$PKG"
+          echo "ASSET=dist/$PKG.tar.gz" >> "$GITHUB_ENV"
+
+      - name: Package (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          app="dist/LDraw Part Studio.app"
+          mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+          lipo -create -output "$app/Contents/MacOS/ldraw-part-studio" \
+            target/aarch64-apple-darwin/release/ldps-app target/x86_64-apple-darwin/release/ldps-app
+          lipo -create -output "$app/Contents/MacOS/ldps" \
+            target/aarch64-apple-darwin/release/ldps target/x86_64-apple-darwin/release/ldps
+          cp README.md LICENSE "$app/Contents/Resources/"
+          cat > "$app/Contents/Info.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key><string>LDraw Part Studio</string>
+            <key>CFBundleDisplayName</key><string>LDraw Part Studio</string>
+            <key>CFBundleIdentifier</key><string>io.github.ldraw-part-studio</string>
+            <key>CFBundleExecutable</key><string>ldraw-part-studio</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleShortVersionString</key><string>${VERSION}</string>
+            <key>CFBundleVersion</key><string>${VERSION}</string>
+            <key>LSMinimumSystemVersion</key><string>11.0</string>
+            <key>NSHighResolutionCapable</key><true/>
+            <key>CFBundleDocumentTypes</key>
+            <array><dict>
+              <key>CFBundleTypeName</key><string>LDraw file</string>
+              <key>CFBundleTypeRole</key><string>Editor</string>
+              <key>CFBundleTypeExtensions</key><array><string>dat</string><string>ldr</string><string>mpd</string></array>
+            </dict></array>
+          </dict>
+          </plist>
+          EOF
+          # Ad-hoc signature: not notarized, so the first launch needs right-click > Open.
+          codesign --force --deep --sign - "$app"
+          hdiutil create -volname "LDraw Part Studio" -srcfolder "$app" -ov -format UDZO "dist/$PKG.dmg"
+          echo "ASSET=dist/$PKG.dmg" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.PKG }}
+          path: ${{ env.ASSET }}
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "LDraw Part Studio $GITHUB_REF_NAME" --generate-notes

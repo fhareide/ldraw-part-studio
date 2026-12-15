@@ -39,9 +39,7 @@ pub fn ldraw_files(dir: &Path) -> Vec<PathBuf> {
 }
 
 pub fn is_ldraw_file(p: &Path) -> bool {
-    p.extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "dat" | "ldr" | "mpd"))
+    p.extension().and_then(|e| e.to_str()).is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "dat" | "ldr" | "mpd"))
 }
 
 impl Library {
@@ -61,9 +59,7 @@ impl Library {
                 index.entry(key).or_insert(path);
             }
         }
-        let colours = std::fs::read_to_string(root.join("LDConfig.ldr"))
-            .map(|t| Colours::parse_ldconfig(&t))
-            .unwrap_or_default();
+        let colours = std::fs::read_to_string(root.join("LDConfig.ldr")).map(|t| Colours::parse_ldconfig(&t)).unwrap_or_default();
         Ok(Library { root: root.to_path_buf(), index, colours })
     }
 
@@ -73,6 +69,12 @@ impl Library {
 
     pub fn len(&self) -> usize {
         self.index.len()
+    }
+
+    /// Every file the library can resolve, as its reference name
+    /// (`3001.dat`, `s/3001s01.dat`, `48/1-4cyli.dat`) and path.
+    pub fn entries(&self) -> impl Iterator<Item = (&str, &Path)> {
+        self.index.iter().map(|(k, p)| (k.as_str(), p.as_path()))
     }
 
     pub fn is_empty(&self) -> bool {
@@ -99,8 +101,24 @@ pub fn find_library() -> Option<PathBuf> {
         candidates.push(home.join("ldraw"));
         candidates.push(home.join("LDraw"));
     }
-    candidates.push("C:/LDraw".into());
-    candidates.push("C:/Program Files/LDraw".into());
-    candidates.push("/usr/share/ldraw".into());
+    if cfg!(windows) {
+        candidates.push("C:/LDraw".into());
+        candidates.push("C:/Program Files/LDraw".into());
+        candidates.push("C:/Program Files (x86)/LDraw".into());
+    } else if cfg!(target_os = "macos") {
+        if let Some(home) = std::env::var_os("HOME") {
+            candidates.push(PathBuf::from(home).join("Library/LDraw"));
+        }
+        candidates.push("/Library/LDraw".into());
+        candidates.push("/Applications/LDraw".into());
+        candidates.push("/Applications/Bricksmith/LDraw".into());
+    } else {
+        if let Some(home) = std::env::var_os("HOME") {
+            candidates.push(PathBuf::from(home).join(".local/share/ldraw"));
+        }
+        candidates.push("/usr/share/ldraw".into());
+        candidates.push("/usr/local/share/ldraw".into());
+        candidates.push("/opt/ldraw".into());
+    }
     candidates.into_iter().find(|p| p.join("parts").is_dir())
 }

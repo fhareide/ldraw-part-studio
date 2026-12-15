@@ -109,9 +109,7 @@ pub fn map_vertices(doc: &Document, f: impl Fn(&Vertex) -> Option<Vertex>) -> Ve
     doc.lines
         .iter()
         .enumerate()
-        .filter_map(|(i, l)| {
-            replace_vertices(&l.kind, &f).map(|k| TextEdit::replace(i, format_kind(&l.colour_raw, &k)))
-        })
+        .filter_map(|(i, l)| replace_vertices(&l.kind, &f).map(|k| TextEdit::replace(i, format_kind(&l.colour_raw, &k))))
         .collect()
 }
 
@@ -123,8 +121,7 @@ pub fn transform_vertices(
     xf: &Affine,
     p: Precision,
 ) -> (Vec<TextEdit>, HashMap<Vertex, Vertex>) {
-    let moved: HashMap<Vertex, Vertex> =
-        selected.iter().map(|v| (*v, transform_vertex(v, xf, p.coords))).collect();
+    let moved: HashMap<Vertex, Vertex> = selected.iter().map(|v| (*v, transform_vertex(v, xf, p.coords))).collect();
     let edits = map_vertices(doc, |v| moved.get(v).copied());
     (edits, moved)
 }
@@ -175,6 +172,32 @@ pub fn transform_lines(doc: &Document, lines: &BTreeSet<usize>, xf: &Affine, p: 
     out
 }
 
+/// Like [`transform_lines`], and also bring along the data next to them: every
+/// other line (edges, conditional lines, faces) with a vertex on one of the
+/// moved lines' vertices gets that vertex moved too, so nothing tears open.
+pub fn transform_lines_adjacent(doc: &Document, lines: &BTreeSet<usize>, xf: &Affine, p: Precision) -> Vec<TextEdit> {
+    let mut out = transform_lines(doc, lines, xf, p);
+    let moved: HashMap<Vertex, Vertex> = lines
+        .iter()
+        .filter_map(|&i| doc.lines.get(i))
+        .flat_map(|l| l.kind.vertices().iter().copied())
+        .map(|v| (v, transform_vertex(&v, xf, p.coords)))
+        .collect();
+    if moved.is_empty() {
+        return out;
+    }
+    for (i, l) in doc.lines.iter().enumerate() {
+        if lines.contains(&i) {
+            continue;
+        }
+        if let Some(k) = replace_vertices(&l.kind, &|v| moved.get(v).copied()) {
+            out.push(TextEdit::replace(i, format_kind(&l.colour_raw, &k)));
+        }
+    }
+    out.sort_by_key(|e| e.line);
+    out
+}
+
 fn flip_kind(kind: &Kind) -> Option<Kind> {
     match kind {
         Kind::Tri([a, b, c]) => Some(Kind::Tri([*a, *c, *b])),
@@ -193,9 +216,7 @@ pub fn flip_winding(doc: &Document, lines: &BTreeSet<usize>) -> Vec<TextEdit> {
             Kind::Ref(_) => {
                 let prev = (0..i).rev().find(|&k| doc.lines[k].kind != Kind::Empty);
                 match prev {
-                    Some(k) if matches!(doc.lines[k].kind.meta(), Some(("BFC", "INVERTNEXT"))) => {
-                        out.push(TextEdit::delete(k))
-                    }
+                    Some(k) if matches!(doc.lines[k].kind.meta(), Some(("BFC", "INVERTNEXT"))) => out.push(TextEdit::delete(k)),
                     _ => out.push(TextEdit::insert(i, "0 BFC INVERTNEXT")),
                 }
             }
@@ -293,10 +314,7 @@ mod tests {
         let sel: HashSet<Vertex> = [v("0", "0", "0")].into();
         let (edits, moved) = transform_vertices(&doc, &sel, &Affine::translation([0.5, 0.0, -2.0]), P);
         assert_eq!(moved[&v("0", "0", "0")], v("0.5", "0", "-2"));
-        assert_eq!(
-            run(text, &edits),
-            "0 title\n3 16 0.5 0 -2 1 0 0 0 1 0\n2 24 0.5 0 -2 1 0 0\n3 16  5 5 5 6 6 6 7 7 7\n"
-        );
+        assert_eq!(run(text, &edits), "0 title\n3 16 0.5 0 -2 1 0 0 0 1 0\n2 24 0.5 0 -2 1 0 0\n3 16  5 5 5 6 6 6 7 7 7\n");
     }
 
     #[test]
@@ -305,10 +323,7 @@ mod tests {
         let doc = Document::parse(text);
         let all: BTreeSet<usize> = [0, 1].into();
         let edits = transform_lines(&doc, &all, &Affine::rotation(Axis::Y, 90.0, [0.0; 3]), P);
-        assert_eq!(
-            run(text, &edits),
-            "1 4 0 0 -10 0 0 1 0 1 0 -1 0 0 stud.dat\n2 24 0 0 -10 0 0 -20\n"
-        );
+        assert_eq!(run(text, &edits), "1 4 0 0 -10 0 0 1 0 1 0 -1 0 0 stud.dat\n2 24 0 0 -10 0 0 -20\n");
     }
 
     #[test]
@@ -341,10 +356,25 @@ mod tests {
         let (edits, to) = merge_vertices(&doc, &[v("1", "0", "0"), v("1.0002", "0", "0")], false, P);
         assert_eq!(to, v("1", "0", "0"));
         assert_eq!(run(text, &edits), "2 24 0 0 0 1 0 0\n2 24 1 0 0 2 0 0\n");
-        assert_eq!(
-            polygon_text("16", &[v("0", "0", "0"), v("1", "0", "0"), v("0", "1", "0")]).unwrap(),
-            "3 16 0 0 0 1 0 0 0 1 0"
-        );
+        assert_eq!(polygon_text("16", &[v("0", "0", "0"), v("1", "0", "0"), v("0", "1", "0")]).unwrap(), "3 16 0 0 0 1 0 0 0 1 0");
         assert_eq!(snap_value(1.26, 0.5, 4), "1.5".parse().unwrap());
+    }
+
+    #[test]
+    fn moving_lines_can_bring_adjacent_data_along() {
+        // A quad, the edge along its side and a conditional line ending on it.
+        let text = "4 16 0 0 0 1 0 0 1 1 0 0 1 0\n2 24 1 0 0 1 1 0\n5 24 1 1 0 2 2 0 0 5 0 3 5 0\n2 24 7 7 7 8 8 8\n";
+        let doc = Document::parse(text);
+        let quad: BTreeSet<usize> = [0].into();
+        let xf = Affine::translation([0.0, 0.0, 2.0]);
+        let alone = run(text, &transform_lines(&doc, &quad, &xf, Precision::default()));
+        assert!(alone.contains("2 24 1 0 0 1 1 0"), "{alone}");
+        let along = run(text, &transform_lines_adjacent(&doc, &quad, &xf, Precision::default()));
+        let lines: Vec<&str> = along.lines().collect();
+        assert_eq!(lines[0], "4 16 0 0 2 1 0 2 1 1 2 0 1 2");
+        assert_eq!(lines[1], "2 24 1 0 2 1 1 2");
+        // Only the end on the quad moves; the far end and control points stay.
+        assert_eq!(lines[2], "5 24 1 1 2 2 2 0 0 5 0 3 5 0");
+        assert_eq!(lines[3], "2 24 7 7 7 8 8 8");
     }
 }

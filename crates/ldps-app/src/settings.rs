@@ -1,0 +1,209 @@
+//! User settings, saved as RON in the user's config folder.
+//!
+//! Every field has a default, and `#[serde(default)]` means a settings file
+//! from an older version still loads: missing fields take their defaults and
+//! unknown ones are ignored.
+
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Theme {
+    Dark,
+    Light,
+    System,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MouseScheme {
+    /// Right-drag orbits, middle-drag pans (LDPartEditor, most CAD).
+    RightOrbit,
+    /// Middle-drag orbits, Shift+middle-drag pans (Blender).
+    MiddleOrbit,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    // General
+    /// LDraw library folder; empty means find it automatically.
+    pub library_path: String,
+    pub author_name: String,
+    pub author_user: String,
+    pub default_licence: String,
+    /// Colour used for colour 16 in the 3D view.
+    pub main_colour: u32,
+    pub reopen_last_file: bool,
+    pub autosave_minutes: u32,
+    pub recent_files: Vec<PathBuf>,
+
+    // Appearance
+    pub theme: Theme,
+    pub ui_scale: f32,
+    pub accent: [u8; 3],
+
+    // Text editor
+    pub editor_font_size: f32,
+    pub editor_line_numbers: bool,
+    pub editor_highlight_line: bool,
+
+    // 3D view
+    pub mouse: MouseScheme,
+    pub invert_zoom: bool,
+    pub zoom_to_mouse: bool,
+    pub move_adjacent: bool,
+    pub background_dark: [u8; 3],
+    pub background_light: [u8; 3],
+    pub show_edges: bool,
+    pub show_conds: bool,
+    pub show_bfc: bool,
+    pub show_axes: bool,
+    pub line_width: f32,
+    pub ortho_views: bool,
+    pub cond_own_colour: bool,
+    pub cond_colour: [u8; 3],
+    pub vertex_marker_size: f32,
+    pub pick_radius: f32,
+
+    // Precision and checks
+    pub coord_decimals: u32,
+    pub matrix_decimals: u32,
+    pub collinear_deg: f64,
+    pub coplanar_warn_deg: f64,
+    pub coplanar_error_deg: f64,
+    pub show_info_issues: bool,
+
+    // Tools
+    pub grid_step: f64,
+    pub edger_hard_deg: f64,
+    pub edger_flat_deg: f64,
+    pub unify_tolerance: f64,
+    pub rectifier_flat_deg: f64,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            library_path: String::new(),
+            author_name: String::new(),
+            author_user: String::new(),
+            default_licence: "Licensed under CC BY 4.0 : see CAreadme.txt".into(),
+            main_colour: 71,
+            reopen_last_file: true,
+            autosave_minutes: 2,
+            recent_files: vec![],
+            theme: Theme::Dark,
+            ui_scale: 1.0,
+            accent: [90, 170, 255],
+            editor_font_size: 13.0,
+            editor_line_numbers: true,
+            editor_highlight_line: true,
+            mouse: MouseScheme::RightOrbit,
+            invert_zoom: false,
+            zoom_to_mouse: true,
+            move_adjacent: true,
+            background_dark: [30, 32, 38],
+            background_light: [232, 234, 238],
+            show_edges: true,
+            show_conds: true,
+            show_bfc: false,
+            show_axes: true,
+            line_width: 1.5,
+            ortho_views: true,
+            cond_own_colour: true,
+            cond_colour: [70, 140, 255],
+            vertex_marker_size: 4.0,
+            pick_radius: 8.0,
+            coord_decimals: 4,
+            matrix_decimals: 5,
+            collinear_deg: 0.025,
+            coplanar_warn_deg: 1.0,
+            coplanar_error_deg: 3.0,
+            show_info_issues: false,
+            grid_step: 1.0,
+            edger_hard_deg: 50.0,
+            edger_flat_deg: 0.5,
+            unify_tolerance: 0.001,
+            rectifier_flat_deg: 0.5,
+        }
+    }
+}
+
+pub const MAX_RECENT: usize = 12;
+
+/// The app's folder in `base`: `LDraw Part Studio`, or `ldraw-part-studio` on Linux.
+fn app_folder(base: &std::path::Path) -> PathBuf {
+    base.join(if cfg!(any(windows, target_os = "macos")) { "LDraw Part Studio" } else { "ldraw-part-studio" })
+}
+
+/// The folder for settings, layout and autosaves: `%APPDATA%\LDraw Part Studio`,
+/// `~/Library/Application Support/LDraw Part Studio` or `$XDG_CONFIG_HOME/ldraw-part-studio`.
+pub fn config_dir() -> PathBuf {
+    let env = |k: &str| std::env::var_os(k).map(PathBuf::from);
+    let base = if cfg!(windows) {
+        env("APPDATA").unwrap_or_else(std::env::temp_dir)
+    } else if cfg!(target_os = "macos") {
+        env("HOME").map_or_else(std::env::temp_dir, |h| h.join("Library/Application Support"))
+    } else {
+        env("XDG_CONFIG_HOME").or_else(|| env("HOME").map(|h| h.join(".config"))).unwrap_or_else(std::env::temp_dir)
+    };
+    app_folder(&base)
+}
+
+impl Settings {
+    fn path() -> PathBuf {
+        config_dir().join("settings.ron")
+    }
+
+    pub fn load() -> Settings {
+        std::fs::read_to_string(Self::path()).ok().and_then(|t| ron::from_str(&t).ok()).unwrap_or_default()
+    }
+
+    pub fn save(&self) -> Result<(), String> {
+        let dir = config_dir();
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let text = ron::ser::to_string_pretty(self, ron::ser::PrettyConfig::default()).map_err(|e| e.to_string())?;
+        // Write then rename, so a crash never leaves a half-written file.
+        let tmp = dir.join("settings.ron.tmp");
+        std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
+        std::fs::rename(&tmp, Self::path()).map_err(|e| e.to_string())
+    }
+
+    pub fn add_recent(&mut self, path: PathBuf) {
+        self.recent_files.retain(|p| p != &path);
+        self.recent_files.insert(0, path);
+        self.recent_files.truncate(MAX_RECENT);
+    }
+
+    /// The header author line, from the name and user name.
+    pub fn author_line(&self) -> String {
+        match (self.author_name.trim(), self.author_user.trim()) {
+            ("", "") => "Your Name [username]".into(),
+            (n, "") => n.to_string(),
+            ("", u) => format!("[{u}]"),
+            (n, u) => format!("{n} [{u}]"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_files_still_load() {
+        // A file with one field and one unknown field loads with defaults.
+        let s: Settings = ron::from_str("(main_colour: 4, something_removed: 1)").unwrap();
+        assert_eq!(s.main_colour, 4);
+        assert_eq!(s.coord_decimals, 4);
+    }
+
+    #[test]
+    fn round_trip() {
+        let mut s = Settings { author_name: "A. Person".into(), ..Default::default() };
+        s.add_recent(PathBuf::from("a.dat"));
+        let t = ron::ser::to_string(&s).unwrap();
+        assert_eq!(ron::from_str::<Settings>(&t).unwrap(), s);
+        assert_eq!(s.author_line(), "A. Person");
+    }
+}

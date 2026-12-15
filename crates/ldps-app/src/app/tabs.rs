@@ -1,0 +1,490 @@
+//! Open files as tabs, and subfiles edited in the context of their part.
+//!
+//! The file being edited lives in the `App` fields as before (`text`, `doc`,
+//! `history`, ...). Every other open file is parked in its tab as a
+//! [`Stash`]; switching tabs swaps the two.
+//!
+//! A subfile opened from a part (Ctrl+click its name) remembers the part's
+//! tab (`root`) and the name the part uses for it (`ref_name`). While it is
+//! being edited the 3D view draws the whole part around one copy of it, and
+//! every open file of the same part is used instead of its copy on disk, so
+//! the part, the subfile and all its copies stay in step before anything is
+//! saved.
+
+use super::*;
+use crate::viewport::Camera;
+use ldps_core::mesh::Focus;
+use ldps_core::model::{Kind, normalize_name};
+use std::path::Path;
+
+/// Everything the editor keeps per file, for a file that is open but not the
+/// one being edited.
+pub(super) struct Stash {
+    pub path: Option<PathBuf>,
+    pub text: String,
+    pub saved_text: String,
+    eol: Eol,
+    pub doc: Document,
+    sel: Selection,
+    history: History,
+    cursor_line: usize,
+    camera: Option<Camera>,
+}
+
+pub(super) struct Tab {
+    pub id: u64,
+    /// A subfile opened from a part: the tab of the part at the top...
+    pub root: Option<u64>,
+    /// ... and the name the part uses for it (`s/3001s01.dat`).
+    pub ref_name: Option<String>,
+    /// Which copy of the subfile the 3D view is drawn around: an index into
+    /// `Mesh::instances`, or else the first copy from `root_line` of the part.
+    pub instance: Option<usize>,
+    pub root_line: Option<u32>,
+    /// A library file: the user has to unlock it before editing.
+    pub locked: bool,
+    /// Set for every tab except the one being edited.
+    pub stash: Option<Box<Stash>>,
+}
+
+pub(super) struct Tabs {
+    pub list: Vec<Tab>,
+    pub active: usize,
+    next_id: u64,
+}
+
+impl Default for Tabs {
+    fn default() -> Self {
+        Tabs { list: vec![Tab::new(0)], active: 0, next_id: 1 }
+    }
+}
+
+impl Tab {
+    fn new(id: u64) -> Tab {
+        Tab { id, root: None, ref_name: None, instance: None, root_line: None, locked: false, stash: None }
+    }
+}
+
+impl Tabs {
+    pub fn current(&self) -> &Tab {
+        &self.list[self.active]
+    }
+
+    pub fn current_mut(&mut self) -> &mut Tab {
+        &mut self.list[self.active]
+    }
+
+    /// The tab at the top of the current tab's tree (itself for a part).
+    pub fn tree_id(&self) -> u64 {
+        let t = self.current();
+        t.root.unwrap_or(t.id)
+    }
+
+    pub fn index_of(&self, id: u64) -> Option<usize> {
+        self.list.iter().position(|t| t.id == id)
+    }
+}
+
+/// The folder reference names are relative to: the file's folder, or for
+/// a subfile (`s/x.dat`) the folder above it.
+pub(super) fn base_dir(path: Option<&Path>, ref_name: Option<&str>) -> Option<PathBuf> {
+    let mut dir = path?.parent()?.to_path_buf();
+    for _ in 0..ref_name.map_or(0, |n| n.matches('/').count()) {
+        dir = dir.parent()?.to_path_buf();
+    }
+    Some(dir)
+}
+
+/// Read an LDraw file as editor text (with `\n`) and its line ending.
+pub(super) fn read_ldraw(path: &Path) -> std::io::Result<(String, Eol)> {
+    let doc = Document::from_bytes(&std::fs::read(path)?);
+    let text = doc.lines.iter().map(|l| l.raw.as_str()).collect::<Vec<_>>().join("\n") + if doc.final_newline { "\n" } else { "" };
+    Ok((text, doc.eol))
+}
+
+fn same_file(a: &Path, b: &Path) -> bool {
+    a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(x), Ok(y)) if x == y)
+}
+
+fn file_title(path: Option<&Path>) -> String {
+    path.and_then(|p| p.file_name()).map_or("untitled.dat".into(), |n| n.to_string_lossy().to_string())
+}
+
+impl App {
+    fn stash(&mut self) -> Box<Stash> {
+        Box::new(Stash {
+            path: self.path.take(),
+            text: std::mem::take(&mut self.text),
+            saved_text: std::mem::take(&mut self.saved_text),
+            eol: self.eol,
+            doc: std::mem::replace(&mut self.doc, Document::parse("")),
+            sel: std::mem::take(&mut self.sel),
+            history: std::mem::take(&mut self.history),
+            cursor_line: self.cursor_line,
+            camera: Some(self.viewport.camera),
+        })
+    }
+
+    fn unstash(&mut self, s: Box<Stash>) {
+        let s = *s;
+        self.path = s.path;
+        self.text = s.text;
+        self.saved_text = s.saved_text;
+        self.eol = s.eol;
+        self.doc = s.doc;
+        self.sel = s.sel;
+        self.history = s.history;
+        self.cursor_line = s.cursor_line;
+        self.last_text = self.text.clone();
+        self.last_cursor = None;
+        self.highlight_cache = None;
+        self.jump = Some((self.cursor_line, self.cursor_line, false));
+        match s.camera {
+            Some(c) => self.viewport.camera = c,
+            None => self.viewport.reframe(),
+        }
+        self.rebuild();
+    }
+
+    /// Switch to another tab.
+    pub(super) fn activate(&mut self, i: usize) {
+        if i == self.tabs.active || i >= self.tabs.list.len() {
+            return;
+        }
+        self.finish_grab(false);
+        let s = self.stash();
+        self.tabs.current_mut().stash = Some(s);
+        self.tabs.active = i;
+        let s = self.tabs.list[i].stash.take().expect("inactive tabs are stashed");
+        self.unstash(s);
+    }
+
+    fn push_tab(&mut self, mut tab: Tab, path: Option<PathBuf>, text: String, eol: Eol) -> usize {
+        tab.stash = Some(Box::new(Stash {
+            path,
+            saved_text: text.clone(),
+            doc: Document::parse(&text),
+            text,
+            eol,
+            sel: Selection::default(),
+            history: History::default(),
+            cursor_line: 0,
+            camera: None,
+        }));
+        // Subfiles go right after the tabs of their part.
+        let at = match tab.root {
+            Some(r) => {
+                let last = self.tabs.list.iter().rposition(|t| t.id == r || t.root == Some(r));
+                last.map_or(self.tabs.list.len(), |k| k + 1)
+            }
+            None => self.tabs.list.len(),
+        };
+        self.tabs.list.insert(at, tab);
+        if at <= self.tabs.active {
+            self.tabs.active += 1;
+        }
+        self.activate(at);
+        at
+    }
+
+    fn new_tab_id(&mut self) -> u64 {
+        self.tabs.next_id += 1;
+        self.tabs.next_id - 1
+    }
+
+    /// Whether the tab is an untouched new part that a file may replace.
+    fn is_blank(&self, i: usize) -> bool {
+        let fresh = |path: &Option<PathBuf>, text: &str, saved: &str, hist: &History| path.is_none() && text == saved && !hist.can_undo();
+        if i == self.tabs.active {
+            fresh(&self.path, &self.text, &self.saved_text, &self.history)
+        } else {
+            self.tabs.list[i].stash.as_ref().is_some_and(|s| fresh(&s.path, &s.text, &s.saved_text, &s.history))
+        }
+    }
+
+    pub(super) fn tab_path(&self, i: usize) -> Option<&Path> {
+        if i == self.tabs.active { self.path.as_deref() } else { self.tabs.list[i].stash.as_ref()?.path.as_deref() }
+    }
+
+    pub(super) fn tab_dirty(&self, i: usize) -> bool {
+        if i == self.tabs.active { self.dirty() } else { self.tabs.list[i].stash.as_ref().is_some_and(|s| s.text != s.saved_text) }
+    }
+
+    pub(super) fn tab_title(&self, i: usize) -> String {
+        let t = &self.tabs.list[i];
+        t.ref_name.clone().filter(|_| t.root.is_some()).unwrap_or_else(|| file_title(self.tab_path(i)))
+    }
+
+    /// The part the current subfile is drawn in, if any.
+    pub(super) fn context_title(&self) -> Option<String> {
+        let root = self.tabs.index_of(self.tabs.current().root?)?;
+        Some(self.tab_title(root))
+    }
+
+    pub(super) fn new_tab(&mut self) {
+        let id = self.new_tab_id();
+        let text = new_part(&self.settings);
+        self.push_tab(Tab::new(id), None, text, Eol::CrLf);
+    }
+
+    /// Open a file in a tab: the tab it is already open in, the current tab
+    /// if that is an untouched new part, or a new one.
+    pub(super) fn open_in_tab(&mut self, path: PathBuf) {
+        if let Some(i) = (0..self.tabs.list.len()).find(|&i| self.tab_path(i).is_some_and(|p| same_file(p, &path))) {
+            self.activate(i);
+            return;
+        }
+        if self.is_blank(self.tabs.active) {
+            self.open(path);
+            return;
+        }
+        match read_ldraw(&path) {
+            Ok((text, eol)) => {
+                let id = self.new_tab_id();
+                self.push_tab(Tab::new(id), Some(path.clone()), text, eol);
+                self.settings.add_recent(path.clone());
+                let _ = self.settings.save();
+                self.set_status(format!("Opened {}", path.display()));
+            }
+            Err(e) => self.set_status(format!("Could not open {}: {e}", path.display())),
+        }
+    }
+
+    /// Close the current tab (the caller has asked about unsaved changes).
+    pub(super) fn close_tab(&mut self) {
+        shell::clear_autosave(self.path.as_deref());
+        if self.tabs.list.len() == 1 {
+            let t = self.tabs.current_mut();
+            *t = Tab::new(t.id);
+            self.new_file();
+            return;
+        }
+        let i = self.tabs.active;
+        let id = self.tabs.list[i].id;
+        let next = if i + 1 < self.tabs.list.len() { i + 1 } else { i - 1 };
+        self.activate(next);
+        self.tabs.list.remove(i);
+        if self.tabs.active > i {
+            self.tabs.active -= 1;
+        }
+        // Its subfiles stay open, on their own.
+        let mut orphaned = false;
+        for t in &mut self.tabs.list {
+            if t.root == Some(id) {
+                t.root = None;
+                orphaned |= t.stash.is_none();
+            }
+        }
+        // The closed file's copy on disk is what the other tabs see now.
+        self.cache.clear();
+        if orphaned {
+            self.tabs.current_mut().instance = None;
+        }
+        self.rebuild();
+    }
+
+    pub(super) fn cycle_tab(&mut self, step: isize) {
+        let n = self.tabs.list.len() as isize;
+        self.activate((self.tabs.active as isize + step).rem_euclid(n) as usize);
+    }
+
+    /// Open the subfile referenced on a line of the current file, in the
+    /// context of the part at the top of this tab's tree.
+    pub(super) fn open_subfile(&mut self, line: usize) {
+        let Some(Kind::Ref(r)) = self.doc.lines.get(line).map(|l| &l.kind) else {
+            self.set_status("Not a subfile line (type 1)");
+            return;
+        };
+        let name = normalize_name(&r.file);
+        let tree = self.tabs.tree_id();
+        let root_line = match self.tabs.current().root {
+            None => Some(line as u32),
+            Some(_) => self.tabs.current().root_line,
+        };
+        let embedded = self.doc.lines.iter().any(|l| matches!(l.kind.meta(), Some(("FILE", n)) if normalize_name(n) == name));
+        if embedded {
+            self.set_status(format!("{name} is inside this file: scroll to its 0 FILE line"));
+            return;
+        }
+        // Where the part looks for it: next to the part, then in the library.
+        let root_idx = self.tabs.index_of(tree).unwrap_or(self.tabs.active);
+        let root_dir = base_dir(self.tab_path(root_idx), None);
+        let local = root_dir.map(|d| d.join(name.replace('/', std::path::MAIN_SEPARATOR_STR))).filter(|p| p.is_file());
+        let (path, locked) = match local {
+            Some(p) => (p, false),
+            None => match self.library.as_ref().and_then(|l| l.resolve(&name)) {
+                Some(p) => (p.to_path_buf(), true),
+                None => {
+                    self.set_status(format!("{name} was not found next to the part or in the library"));
+                    return;
+                }
+            },
+        };
+        // Already open (on its own or from this part): use that tab.
+        if let Some(i) = (0..self.tabs.list.len()).find(|&i| self.tab_path(i).is_some_and(|p| same_file(p, &path))) {
+            if self.tabs.list[i].id != tree {
+                let t = &mut self.tabs.list[i];
+                t.root = Some(tree);
+                t.ref_name = Some(name);
+                t.instance = None;
+                t.root_line = root_line;
+            }
+            if i == self.tabs.active {
+                self.rebuild();
+            } else {
+                self.activate(i);
+            }
+            return;
+        }
+        match read_ldraw(&path) {
+            Ok((text, eol)) => {
+                let id = self.new_tab_id();
+                let tab = Tab { root: Some(tree), ref_name: Some(name.clone()), root_line, locked, ..Tab::new(id) };
+                self.push_tab(tab, Some(path), text, eol);
+                self.set_status(if locked {
+                    format!("{name} is a library file: unlock it to edit")
+                } else {
+                    format!("Editing {name} inside its part")
+                });
+            }
+            Err(e) => self.set_status(format!("Could not open {}: {e}", path.display())),
+        }
+    }
+
+    /// Draw around the next or previous copy of the subfile.
+    pub(super) fn cycle_instance(&mut self, step: isize) {
+        let n = self.mesh.instances.len() as isize;
+        let Some(cur) = self.mesh.active_instance else { return };
+        if n < 2 {
+            return;
+        }
+        self.tabs.current_mut().instance = Some((cur as isize + step).rem_euclid(n) as usize);
+        self.rebuild();
+        self.viewport.reframe();
+    }
+
+    /// The files the 3D view draws with instead of their copies on disk, the
+    /// part to draw (when the current file is a subfile shown in context),
+    /// and the folder references are relative to.
+    pub(super) fn build_mesh(&mut self, base: Option<PathBuf>) -> Mesh {
+        let tree = self.tabs.tree_id();
+        let cur = self.tabs.current();
+        let mut open: HashMap<String, &Document> = HashMap::new();
+        for (i, t) in self.tabs.list.iter().enumerate() {
+            if i != self.tabs.active
+                && t.root == Some(tree)
+                && let (Some(n), Some(s)) = (&t.ref_name, &t.stash)
+            {
+                open.insert(n.clone(), &s.doc);
+            }
+        }
+        if let (Some(_), Some(n)) = (cur.root, &cur.ref_name) {
+            open.insert(n.clone(), &self.doc);
+        }
+        let root = cur
+            .root
+            .filter(|_| self.viewport.options.context)
+            .and_then(|id| self.tabs.list.iter().find(|t| t.id == id))
+            .and_then(|t| t.stash.as_deref());
+        let focus = root.and(cur.ref_name.clone()).map(|name| Focus { name, index: cur.instance, root_line: cur.root_line });
+        let root_base = root.and_then(|s| base_dir(s.path.as_deref(), None));
+        let mut builder = MeshBuilder {
+            library: self.library.as_deref(),
+            colours: &self.colours,
+            base_dir: root_base.as_deref().or(base.as_deref()),
+            main_colour: Colour::Code(self.main_colour),
+            cache: &mut self.cache,
+            open: Some(&open),
+            focus,
+        };
+        if let Some(root) = root {
+            let mesh = builder.build(&root.doc);
+            if mesh.active_instance.is_some() {
+                return mesh;
+            }
+        }
+        // On its own (or the part no longer uses it).
+        builder.focus = None;
+        builder.base_dir = base.as_deref();
+        builder.build(&self.doc)
+    }
+
+    /// The tab strip above the text editor.
+    pub(super) fn tab_strip(&mut self, ui: &mut egui::Ui) {
+        let mut activate = None;
+        let mut close = None;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            for i in 0..self.tabs.list.len() {
+                let t = &self.tabs.list[i];
+                let sub = t.root.is_some();
+                let mut label = self.tab_title(i);
+                if sub {
+                    label = format!("  {label}");
+                }
+                if t.locked {
+                    label.push_str(" (library)");
+                }
+                if self.tab_dirty(i) {
+                    label.push_str(" *");
+                }
+                let tip = self.tab_path(i).map_or("Not saved yet".into(), |p| p.display().to_string());
+                let r = ui.add(egui::Button::selectable(i == self.tabs.active, label)).on_hover_text(tip);
+                if r.clicked() {
+                    activate = Some(i);
+                }
+                if r.middle_clicked() {
+                    close = Some(i);
+                }
+                if i == self.tabs.active && self.tabs.list.len() > 1 && ui.small_button("×").on_hover_text("Close (Ctrl+W)").clicked() {
+                    close = Some(i);
+                }
+            }
+        });
+        if self.tabs.current().locked {
+            ui.horizontal(|ui| {
+                ui.colored_label(ui.visuals().warn_fg_color, "A file from the LDraw library: changes would change your library.");
+                if ui.button("Edit anyway").clicked() {
+                    self.tabs.current_mut().locked = false;
+                }
+            });
+        }
+        if let Some(i) = activate {
+            self.activate(i);
+        }
+        if let Some(i) = close {
+            self.activate(i);
+            self.queue(Action::CloseTab);
+        }
+    }
+
+    /// The strip above the 3D view while a subfile is drawn inside its part.
+    pub(super) fn context_strip(&mut self, ui: &mut egui::Ui) {
+        let Some(part) = self.context_title() else { return };
+        let name = self.tab_title(self.tabs.active);
+        ui.horizontal(|ui| {
+            if let Some(k) = self.mesh.active_instance {
+                ui.label(egui::RichText::new(format!("{name} in {part}")).strong());
+                let n = self.mesh.instances.len();
+                if n > 1 {
+                    if ui.small_button("<").on_hover_text("Previous copy").clicked() {
+                        self.cycle_instance(-1);
+                    }
+                    ui.label(format!("copy {} of {n}", k + 1));
+                    if ui.small_button(">").on_hover_text("Next copy").clicked() {
+                        self.cycle_instance(1);
+                    }
+                }
+                if self.mesh.instances[k].xf.det() < 0.0 {
+                    ui.label(egui::RichText::new("mirrored").weak());
+                }
+            } else if self.viewport.options.context {
+                ui.label(egui::RichText::new(format!("{part} does not use {name}")).weak());
+            }
+            let mut on = self.viewport.options.context;
+            if ui.checkbox(&mut on, "Show part").on_hover_text("Draw the part around the subfile").changed() {
+                self.queue(Action::ToggleContext);
+            }
+        });
+    }
+}

@@ -22,15 +22,9 @@ impl Default for Precision {
 /// have too many decimals are touched, but a changed line is written in
 /// canonical form.
 pub fn round_kind(kind: &Kind, p: Precision) -> Option<Kind> {
-    let r = |vs: &[crate::model::Vertex]| -> Vec<crate::model::Vertex> {
-        vs.iter().map(|v| v.round(p.coords)).collect()
-    };
+    let r = |vs: &[crate::model::Vertex]| -> Vec<crate::model::Vertex> { vs.iter().map(|v| v.round(p.coords)).collect() };
     let rounded = match kind {
-        Kind::Ref(s) => Kind::Ref(SubfileRef {
-            pos: s.pos.round(p.coords),
-            mat: s.mat.map(|d| d.round(p.matrix)),
-            file: s.file.clone(),
-        }),
+        Kind::Ref(s) => Kind::Ref(SubfileRef { pos: s.pos.round(p.coords), mat: s.mat.map(|d| d.round(p.matrix)), file: s.file.clone() }),
         Kind::Line(v) => Kind::Line(r(v).try_into().ok()?),
         Kind::Tri(v) => Kind::Tri(r(v).try_into().ok()?),
         Kind::Quad(v) => Kind::Quad(r(v).try_into().ok()?),
@@ -46,11 +40,7 @@ pub fn round_line(line: &Line, p: Precision) -> Option<String> {
 
 /// Edits that round every line of the document.
 pub fn round_document(doc: &Document, p: Precision) -> Vec<TextEdit> {
-    doc.lines
-        .iter()
-        .enumerate()
-        .filter_map(|(i, l)| round_line(l, p).map(|t| TextEdit::replace(i, t)))
-        .collect()
+    doc.lines.iter().enumerate().filter_map(|(i, l)| round_line(l, p).map(|t| TextEdit::replace(i, t))).collect()
 }
 
 #[cfg(test)]
@@ -65,10 +55,7 @@ mod tests {
         let untouched = Line::parse("3 16  1.0004 2 3   4 5 6 7 8 9");
         assert_eq!(round_line(&untouched, Precision { coords: 4, matrix: 4 }), None);
         let r = Line::parse("1 4 0.12345 0 0 0.70710678 0 0.70710678 0 1 0 -0.70710678 0 0.70710678 stud.dat");
-        assert_eq!(
-            round_line(&r, p).unwrap(),
-            "1 4 0.123 0 0 0.7071 0 0.7071 0 1 0 -0.7071 0 0.7071 stud.dat"
-        );
+        assert_eq!(round_line(&r, p).unwrap(), "1 4 0.123 0 0 0.7071 0 0.7071 0 1 0 -0.7071 0 0.7071 stud.dat");
     }
 
     #[test]

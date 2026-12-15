@@ -22,14 +22,9 @@ impl Colour {
     pub const EDGE: Colour = Colour::Code(24);
 
     pub fn parse(t: &str) -> Option<Colour> {
-        let hex = t
-            .strip_prefix("0x")
-            .or_else(|| t.strip_prefix("0X"))
-            .or_else(|| t.strip_prefix('#'));
+        let hex = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")).or_else(|| t.strip_prefix('#'));
         match hex {
-            Some(h) if !h.is_empty() && h.bytes().all(|c| c.is_ascii_hexdigit()) => {
-                u32::from_str_radix(h, 16).ok().map(Colour::Direct)
-            }
+            Some(h) if !h.is_empty() && h.bytes().all(|c| c.is_ascii_hexdigit()) => u32::from_str_radix(h, 16).ok().map(Colour::Direct),
             Some(_) => None,
             None if t.bytes().all(|c| c.is_ascii_digit()) => t.parse().ok().map(Colour::Code),
             None => None,
@@ -177,12 +172,7 @@ impl Default for Vertex {
 impl Line {
     pub fn parse(raw: &str) -> Line {
         let t: Vec<&str> = raw.split_whitespace().collect();
-        let mut line = Line {
-            raw: raw.to_string(),
-            colour_raw: String::new(),
-            colour: None,
-            kind: Kind::Empty,
-        };
+        let mut line = Line { raw: raw.to_string(), colour_raw: String::new(), colour: None, kind: Kind::Empty };
         let Some(&first) = t.first() else { return line };
         if first == "0" {
             line.kind = Kind::Comment(rest_after_tokens(raw, 1).trim_end().to_string());
@@ -200,11 +190,8 @@ impl Line {
         };
         if t.len() < expected || (first != "1" && t.len() > expected) {
             let what = if first == "1" { "a colour, 12 numbers and a file name" } else { "a colour and coordinates" };
-            line.kind = Kind::Invalid(format!(
-                "type {first} line needs {} fields ({what}) after the type, found {}",
-                expected - 1,
-                t.len() - 1
-            ));
+            line.kind =
+                Kind::Invalid(format!("type {first} line needs {} fields ({what}) after the type, found {}", expected - 1, t.len() - 1));
             return line;
         }
         line.colour_raw = t[1].to_string();
@@ -217,11 +204,7 @@ impl Line {
         let kind = match first {
             "1" => parse_vertices::<4>(nums).map(|v| {
                 let mat = [v[1].x, v[1].y, v[1].z, v[2].x, v[2].y, v[2].z, v[3].x, v[3].y, v[3].z];
-                Kind::Ref(SubfileRef {
-                    pos: v[0],
-                    mat,
-                    file: rest_after_tokens(raw, 14).trim_end().to_string(),
-                })
+                Kind::Ref(SubfileRef { pos: v[0], mat, file: rest_after_tokens(raw, 14).trim_end().to_string() })
             }),
             "2" => parse_vertices::<2>(nums).map(Kind::Line),
             "3" => parse_vertices::<3>(nums).map(Kind::Tri),
@@ -240,12 +223,7 @@ impl Line {
 
 /// Canonical text for a line: single spaces, canonical numbers.
 pub fn format_kind(colour_raw: &str, kind: &Kind) -> String {
-    let vs = |vs: &[Vertex]| {
-        vs.iter()
-            .map(|v| format!("{} {} {}", v.x, v.y, v.z))
-            .collect::<Vec<_>>()
-            .join(" ")
-    };
+    let vs = |vs: &[Vertex]| vs.iter().map(|v| format!("{} {} {}", v.x, v.y, v.z)).collect::<Vec<_>>().join(" ");
     match kind {
         Kind::Empty => String::new(),
         Kind::Comment(t) if t.is_empty() => "0".into(),
@@ -323,10 +301,7 @@ impl Document {
         let crlf_judged = parts[..judged].iter().filter(|p| p.ends_with('\r')).count();
         let eol = if crlf * 2 > parts.len().max(1) { Eol::CrLf } else { Eol::Lf };
         let mixed_eol = crlf_judged != 0 && crlf_judged != judged;
-        let lines = parts
-            .iter()
-            .map(|p| Line::parse(p.strip_suffix('\r').unwrap_or(p)))
-            .collect();
+        let lines = parts.iter().map(|p| Line::parse(p.strip_suffix('\r').unwrap_or(p))).collect();
         Document { lines, eol, final_newline, had_bom, mixed_eol, not_utf8: false }
     }
 
@@ -365,8 +340,7 @@ impl Document {
         for e in sorted {
             let start = e.line.min(self.lines.len());
             let end = (e.line + e.remove).min(self.lines.len());
-            self.lines
-                .splice(start..end, e.insert.iter().map(|t| Line::parse(t)));
+            self.lines.splice(start..end, e.insert.iter().map(|t| Line::parse(t)));
         }
     }
 
@@ -448,11 +422,7 @@ mod tests {
     #[test]
     fn edits_apply_bottom_up() {
         let mut doc = Document::parse("0 a\n0 b\n0 c\n");
-        doc.apply(&[
-            TextEdit::delete(0),
-            TextEdit::replace_many(2, vec!["0 c1".into(), "0 c2".into()]),
-            TextEdit::insert(1, "0 new"),
-        ]);
+        doc.apply(&[TextEdit::delete(0), TextEdit::replace_many(2, vec!["0 c1".into(), "0 c2".into()]), TextEdit::insert(1, "0 new")]);
         assert_eq!(doc.to_text(), "0 new\n0 b\n0 c1\n0 c2\n");
     }
 

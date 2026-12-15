@@ -61,9 +61,7 @@ pub enum QuadShape {
 }
 
 pub fn quad_shape(v: [V3; 4]) -> QuadShape {
-    let normals: Vec<V3> = (0..4)
-        .map(|i| cross(sub(v[(i + 1) % 4], v[i]), sub(v[(i + 3) % 4], v[i])))
-        .collect();
+    let normals: Vec<V3> = (0..4).map(|i| cross(sub(v[(i + 1) % 4], v[i]), sub(v[(i + 3) % 4], v[i]))).collect();
     if normals.iter().any(|n| len(*n) < 1e-12) {
         return QuadShape::Degenerate;
     }

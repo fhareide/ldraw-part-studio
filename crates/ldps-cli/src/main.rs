@@ -1,4 +1,4 @@
-﻿//! `ldps`: check, round and fix LDraw files from the command line.
+//! `ldps`: check, round and fix LDraw files from the command line.
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use ldps_core::check::apply_fixes;
@@ -164,9 +164,7 @@ fn open_library(args: &LibArgs) -> Result<Option<Library>, String> {
 }
 
 fn read_doc(path: &Path) -> Result<Document, String> {
-    std::fs::read(path)
-        .map(|b| Document::from_bytes(&b))
-        .map_err(|e| format!("{}: {e}", path.display()))
+    std::fs::read(path).map(|b| Document::from_bytes(&b)).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 fn check_file(path: &Path, lib: Option<&Library>, cfg: &CheckConfig) -> Result<(Document, Vec<Issue>), String> {
@@ -217,10 +215,8 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             let cfg = CheckConfig { precision: precision.get(), ..Default::default() };
             let min: Severity = min.into();
             let files = expand(&paths);
-            let results: Vec<(PathBuf, Result<Vec<Issue>, String>)> = files
-                .par_iter()
-                .map(|p| (p.clone(), check_file(p, library.as_ref(), &cfg).map(|(_, i)| i)))
-                .collect();
+            let results: Vec<(PathBuf, Result<Vec<Issue>, String>)> =
+                files.par_iter().map(|p| (p.clone(), check_file(p, library.as_ref(), &cfg).map(|(_, i)| i))).collect();
             let mut errors = 0;
             let mut report = vec![];
             for (path, r) in &results {
@@ -303,6 +299,8 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                         base_dir: file.parent(),
                         main_colour: ldps_core::model::Colour::Code(16),
                         cache: &mut cache,
+                        open: None,
+                        focus: None,
                     }
                     .build(&doc);
                     let (lines, faces) = surroundings(&doc, &mesh);
@@ -342,10 +340,11 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             let t_index = t0.elapsed();
             let cfg = CheckConfig { precision: precision.get(), ..Default::default() };
             let t1 = Instant::now();
-            let results: Vec<(PathBuf, Result<(bool, Vec<Issue>, usize), String>)> = files
+            type Checked = Result<(bool, Vec<Issue>, usize), String>;
+            let results: Vec<(PathBuf, Checked)> = files
                 .par_iter()
                 .map(|p| {
-                    let r = std::fs::read(p).map_err(|e| e.to_string()).and_then(|bytes| {
+                    let r = std::fs::read(p).map_err(|e| e.to_string()).map(|bytes| {
                         let lines = bytecount_lines(&bytes);
                         let name = p.to_string_lossy();
                         let doc = Document::from_bytes(&bytes);
@@ -354,7 +353,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                         // Round-trip: writing back must give the same bytes
                         // (except for BOMs, mixed endings and non-UTF-8 files).
                         let exact = doc.had_bom || doc.mixed_eol || doc.not_utf8 || doc.to_text().as_bytes() == bytes.as_slice();
-                        Ok((exact, issues, lines))
+                        (exact, issues, lines)
                     });
                     (p.clone(), r)
                 })
@@ -428,7 +427,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
 }
 
 /// What referenced subfiles draw: their lines and faces, for the edger.
-fn surroundings(doc: &Document, mesh: &ldps_core::mesh::Mesh) -> (Vec<[[f64; 3]; 2]>, Vec<[[f64; 3]; 3]>) {
+fn surroundings(doc: &Document, mesh: &ldps_core::mesh::Mesh) -> (ldps_core::tools::Segments, ldps_core::tools::Triangles) {
     let from_ref = |s: u32| matches!(doc.lines.get(s as usize).map(|l| &l.kind), Some(ldps_core::Kind::Ref(_)));
     let lines = mesh
         .lines
