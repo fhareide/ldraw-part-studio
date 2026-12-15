@@ -5,16 +5,19 @@
 //! every change is one undo step.
 
 use super::App;
+use super::occlude::{self, Occluder, lerp};
+use super::xform::{self, Handle, Lock, Orient, Xform, affine_about, scale_matrix};
 use crate::actions::Action;
 use crate::viewport::{ViewResult, project, ray};
 use eframe::egui;
 use egui::{Color32, Pos2, Stroke};
-use glam::DVec3;
+use glam::{DMat3, DVec3};
 use ldps_core::edit::{
     Axis, centre, cond_text, delete_lines, flip_winding, map_vertices, merge_vertices, polygon_text, snap_value, transform_lines,
     transform_lines_adjacent, transform_vertex, transform_vertices, vertex_users,
 };
 use ldps_core::mesh::Affine;
+use ldps_core::mesh::ray_triangle;
 use ldps_core::model::{Kind, TextEdit, Vertex};
 use ldps_core::{Dec, Document};
 use std::collections::{BTreeSet, HashSet};
@@ -23,6 +26,8 @@ use std::collections::{BTreeSet, HashSet};
 pub enum EditMode {
     Primitives,
     Vertices,
+    /// Sides of faces and lines; picking one selects its two vertices.
+    Edges,
 }
 
 /// What a click or box picks when selecting lines: edge lines, conditional
@@ -61,7 +66,7 @@ impl Selection {
     }
 }
 
-enum Target {
+pub(super) enum Target {
     Verts(HashSet<Vertex>),
     Lines(BTreeSet<usize>),
 }
@@ -72,8 +77,32 @@ pub struct Grab {
     target: Target,
     centre: DVec3,
     start: Pos2,
-    axis: Option<Axis>,
-    delta: [f64; 3],
+    pub kind: Xform,
+    pub lock: Option<Lock>,
+    /// Local and Normal axes for what was selected when it started.
+    local: DMat3,
+    normal: DMat3,
+    /// The transform shown now, and how far it went along the locked axis
+    /// (LDU moved, degrees, or the factor), for the guide's steps.
+    pub xf: Affine,
+    amount: f64,
+    /// Turned so far (radians) and the pointer's last angle round the centre.
+    turned: f64,
+    last_angle: Option<f64>,
+    /// Started by dragging a gizmo handle: letting go finishes it.
+    by_drag: bool,
+    /// Work it out again on the next frame (the lock or kind changed).
+    dirty: bool,
+}
+
+impl Grab {
+    fn basis(&self, o: Orient) -> DMat3 {
+        match o {
+            Orient::Global => DMat3::IDENTITY,
+            Orient::Local => self.local,
+            Orient::Normal => self.normal,
+        }
+    }
 }
 
 pub struct ToolState {
@@ -82,6 +111,13 @@ pub struct ToolState {
     pub types: u8,
     pub grid: f64,
     pub grab: Option<Grab>,
+    /// The gizmo shown on the selection (none: hidden), the orientation it
+    /// and the axis locks use, and the handle under the pointer.
+    pub gizmo: Option<Xform>,
+    pub orient: Orient,
+    hot: Option<Handle>,
+    /// Draw: adding geometry with clicks and drags.
+    pub draw: super::draw::DrawState,
     box_start: Option<Pos2>,
     /// Where the mouse last was over the 3D view, and the view itself, so a
     /// Move started from the keyboard or a menu knows where to begin.
@@ -94,12 +130,22 @@ pub struct ToolState {
     pub rotate_axis: Axis,
     pub rotate_deg: f64,
     pub scale_by: f64,
-    pub vertex_edit: [f64; 3],
     /// Moving lines also moves what touches them: other lines' vertices on the
     /// same points (edges, conditional lines, neighbouring faces).
     pub move_adjacent: bool,
+    /// A click to handle on the next frame, after switching files.
+    pub pending_click: Option<(Pos2, bool, bool)>,
     /// Vertex positions of the current document, cached per version.
     verts_cache: (u64, Vec<Vertex>),
+    /// The edges of the current document: every side of a face, every line.
+    edges_cache: (u64, Vec<(Vertex, Vertex)>),
+    /// Vertices drawn by subfiles this file references (library files and
+    /// primitives too), with the line that references them: they can be
+    /// picked to measure or build from, but not moved.
+    sub_verts_cache: (u64, Vec<(Vertex, u32)>),
+    /// The floating vertex window: its numbers, and the selection they are for.
+    pub float_edit: [f64; 3],
+    pub float_key: Vec<Vertex>,
 }
 
 impl ToolState {
@@ -129,9 +175,18 @@ impl Default for ToolState {
     fn default() -> Self {
         ToolState {
             mode: EditMode::Primitives,
+            edges_cache: (u64::MAX, vec![]),
             types: ALL_TYPES,
+            pending_click: None,
+            sub_verts_cache: (u64::MAX, Vec::new()),
+            float_edit: [0.0; 3],
+            float_key: Vec::new(),
             grid: 1.0,
             grab: None,
+            gizmo: Some(Xform::Move),
+            orient: Orient::Global,
+            hot: None,
+            draw: Default::default(),
             box_start: None,
             last_pointer: None,
             view_rect: None,
@@ -141,18 +196,9 @@ impl Default for ToolState {
             rotate_axis: Axis::Y,
             rotate_deg: 90.0,
             scale_by: 1.0,
-            vertex_edit: [0.0; 3],
             move_adjacent: true,
             verts_cache: (u64::MAX, vec![]),
         }
-    }
-}
-
-fn axis_dir(a: Axis) -> DVec3 {
-    match a {
-        Axis::X => DVec3::X,
-        Axis::Y => DVec3::Y,
-        Axis::Z => DVec3::Z,
     }
 }
 
@@ -170,6 +216,73 @@ impl App {
             self.tools.verts_cache = (self.version, v);
         }
         &self.tools.verts_cache.1
+    }
+
+    /// Every edge of this file, once: the sides of its triangles and quads,
+    /// its edge lines and the drawn part of its conditional lines.
+    pub(super) fn mesh_edges(&mut self) -> &[(Vertex, Vertex)] {
+        if self.tools.edges_cache.0 != self.version {
+            let mut seen = HashSet::new();
+            let mut out = vec![];
+            for l in &self.doc.lines {
+                let v = l.kind.vertices();
+                let sides: Vec<(Vertex, Vertex)> = match &l.kind {
+                    Kind::Tri(_) | Kind::Quad(_) => (0..v.len()).map(|i| (v[i], v[(i + 1) % v.len()])).collect(),
+                    Kind::Line(_) | Kind::Cond(_) => vec![(v[0], v[1])],
+                    _ => continue,
+                };
+                for (a, b) in sides {
+                    let key = if a.f() <= b.f() { (a, b) } else { (b, a) };
+                    if a != b && seen.insert(key) {
+                        out.push(key);
+                    }
+                }
+            }
+            self.tools.edges_cache = (self.version, out);
+        }
+        &self.tools.edges_cache.1
+    }
+
+    /// The edges whose both vertices are selected.
+    fn selected_edges(&mut self) -> Vec<(Vertex, Vertex)> {
+        let set: HashSet<Vertex> = self.sel.verts.iter().copied().collect();
+        self.mesh_edges().iter().copied().filter(|(a, b)| set.contains(a) && set.contains(b)).collect()
+    }
+
+    /// Vertices drawn by the subfiles this file references, rounded to the
+    /// file's precision, without the file's own vertices.
+    pub(super) fn sub_vertices(&mut self) -> &[(Vertex, u32)] {
+        if self.tools.sub_verts_cache.0 != self.version {
+            let places = self.config.precision.coords;
+            let own: HashSet<Vertex> = self.vertices().iter().copied().collect();
+            let is_ref = |s: u32| matches!(self.doc.lines.get(s as usize).map(|l| &l.kind), Some(Kind::Ref(_)));
+            let d = |x: f64| Dec::from_f64(x, places).unwrap_or(Dec::ZERO);
+            let mut seen = HashSet::new();
+            let mut out = Vec::new();
+            let pts = self
+                .mesh
+                .tris
+                .iter()
+                .flat_map(|t| t.p.map(|p| (p, t.source)))
+                .chain(self.mesh.lines.iter().flat_map(|l| l.p.map(|p| (p, l.source))))
+                .chain(self.mesh.conds.iter().flat_map(|c| [(c.p[0], c.source), (c.p[1], c.source)]));
+            for (p, src) in pts {
+                if src == ldps_core::mesh::CONTEXT || !is_ref(src) {
+                    continue;
+                }
+                let v = Vertex::new(d(p[0]), d(p[1]), d(p[2]));
+                if !own.contains(&v) && seen.insert(v) {
+                    out.push((v, src));
+                }
+            }
+            self.tools.sub_verts_cache = (self.version, out);
+        }
+        &self.tools.sub_verts_cache.1
+    }
+
+    /// Whether a vertex is the file's own (it can be moved), not one drawn by a subfile.
+    pub(super) fn is_own_vertex(&mut self, v: &Vertex) -> bool {
+        self.vertices().contains(v)
     }
 
     /// Lines the current selection acts on: selected lines, plus (in vertex
@@ -319,6 +432,10 @@ impl App {
 
     pub(super) fn set_vertex(&mut self, to: [f64; 3]) {
         let Some(&from) = self.sel.verts.first() else { return };
+        if !self.is_own_vertex(&from) {
+            self.status = "That vertex belongs to a subfile: it can be measured and built from, not moved".into();
+            return;
+        }
         let places = self.config.precision.coords;
         let d = |x: f64| Dec::from_f64(x, places).unwrap_or(Dec::ZERO);
         let new = Vertex::new(d(to[0]), d(to[1]), d(to[2]));
@@ -327,134 +444,286 @@ impl App {
         self.sel.verts[0] = new;
     }
 
-    fn start_grab(&mut self, pos: Pos2) {
+    fn start_grab(&mut self, pos: Pos2, kind: Xform, lock: Option<Lock>, by_drag: bool) {
         let Some(t) = self.target() else {
-            self.status = "Move: select vertices or lines first".into();
+            self.status = format!("{}: select vertices or lines first", kind.label());
             return;
         };
         let Some(c) = centre(self.target_points(&t)) else { return };
+        let (local, normal) = (self.orient_basis(Orient::Local), self.orient_basis(Orient::Normal));
         self.tools.grab = Some(Grab {
             base_text: self.text.clone(),
             base_doc: self.doc.clone(),
             target: t,
             centre: DVec3::from(c),
             start: pos,
-            axis: None,
-            delta: [0.0; 3],
+            kind,
+            lock,
+            local,
+            normal,
+            xf: Affine::IDENTITY,
+            amount: 0.0,
+            turned: 0.0,
+            last_angle: None,
+            by_drag,
+            dirty: true,
         });
-        self.status = "Move: X/Y/Z lock an axis, click or Enter to finish, Esc or right-click to cancel".into();
+        self.status = if by_drag {
+            format!("{}: Ctrl off the grid, Shift finer, Esc or right-click cancels", kind.label())
+        } else {
+            format!(
+                "{}: X/Y/Z lock an axis (again: {}), Shift+X/Y/Z a plane, G/R/S switch, Ctrl off the grid, Shift finer; click or Enter keeps, Esc cancels",
+                kind.label(),
+                self.second_orient().label()
+            )
+        };
     }
 
-    /// Point under the mouse on the grab's plane or axis.
-    fn grab_point(g: &Grab, v: &ViewResult, pos: Pos2) -> Option<DVec3> {
+    /// What a second press of an axis key locks to.
+    fn second_orient(&self) -> Orient {
+        if self.tools.orient == Orient::Global { Orient::Normal } else { self.tools.orient }
+    }
+
+    /// Point under the mouse on the line through `c` along `d` (the closest
+    /// to the mouse ray).
+    fn line_point(c: DVec3, d: DVec3, v: &ViewResult, pos: Pos2) -> Option<DVec3> {
+        let (o, r) = ray(&v.view_proj, v.rect, pos);
+        let w = c - o;
+        let b = d.dot(r);
+        let den = 1.0 - b * b;
+        (den > 1e-9).then(|| c + d * ((b * r.dot(w) - d.dot(w)) / den))
+    }
+
+    /// Point under the mouse on the plane through `c` across `n`.
+    fn plane_point(c: DVec3, n: DVec3, v: &ViewResult, pos: Pos2) -> Option<DVec3> {
         let (o, d) = ray(&v.view_proj, v.rect, pos);
-        match g.axis {
-            None => {
-                let n = v.forward;
-                let den = d.dot(n);
-                (den.abs() > 1e-9).then(|| o + d * ((g.centre - o).dot(n) / den))
-            }
-            Some(a) => {
-                // Closest point on the axis line to the mouse ray.
-                let ad = axis_dir(a);
-                let w = g.centre - o;
-                let b = ad.dot(d);
-                let den = 1.0 - b * b;
-                if den < 1e-9 {
-                    return None;
-                }
-                let s = (b * d.dot(w) - ad.dot(w)) / den;
-                Some(g.centre + ad * s)
-            }
-        }
+        let den = d.dot(n);
+        (den.abs() > 1e-9).then(|| o + d * ((c - o).dot(n) / den))
     }
 
-    fn update_grab(&mut self, v: &ViewResult, pos: Pos2) {
-        let Some(g) = &self.tools.grab else { return };
-        let (Some(a), Some(b)) = (Self::grab_point(g, v, g.start), Self::grab_point(g, v, pos)) else { return };
-        let grid = self.tools.grid;
-        let mut delta = (b - a).to_array();
-        for (k, d) in delta.iter_mut().enumerate() {
-            if g.axis.is_some_and(|ax| ax.index() != k) {
-                *d = 0.0;
-            } else if grid > 0.0 {
-                *d = (*d / grid).round() * grid;
+    fn update_grab(&mut self, v: &ViewResult, pos: Pos2, free: bool, fine: bool) {
+        let Some(mut g) = self.tools.grab.take() else { return };
+        let snap = |x: f64, step: f64| if free || step <= 0.0 { x } else { (x / step).round() * step };
+        let c = g.centre;
+        let grid = if fine { self.tools.grid / 10.0 } else { self.tools.grid };
+        let angle = |p: Pos2, cs: Pos2| ((p.y - cs.y) as f64).atan2((p.x - cs.x) as f64);
+        let cs = project(&v.view_proj, v.rect, c.to_array());
+        let made: Option<(Affine, f64, String)> = match g.kind {
+            Xform::Move => {
+                let moved = match g.lock {
+                    Some(Lock::Axis(k, o)) => {
+                        let d = g.basis(o).col(k);
+                        match (Self::line_point(c, d, v, g.start), Self::line_point(c, d, v, pos)) {
+                            (Some(a), Some(b)) => {
+                                let s = snap((b - a).dot(d), grid);
+                                Some((d * s, s))
+                            }
+                            _ => None,
+                        }
+                    }
+                    Some(Lock::Plane(k, o)) => {
+                        let m = g.basis(o);
+                        match (Self::plane_point(c, m.col(k), v, g.start), Self::plane_point(c, m.col(k), v, pos)) {
+                            (Some(a), Some(b)) => {
+                                let w = b - a;
+                                Some(((0..3).filter(|&j| j != k).map(|j| m.col(j) * snap(w.dot(m.col(j)), grid)).sum(), 0.0))
+                            }
+                            _ => None,
+                        }
+                    }
+                    None => match (Self::plane_point(c, v.forward, v, g.start), Self::plane_point(c, v.forward, v, pos)) {
+                        (Some(a), Some(b)) => {
+                            let w = b - a;
+                            Some((DVec3::new(snap(w.x, grid), snap(w.y, grid), snap(w.z, grid)), 0.0))
+                        }
+                        _ => None,
+                    },
+                };
+                moved.map(|(d, s)| (Affine::translation(d.to_array()), s, format!("Move {:.4} {:.4} {:.4}", d.x, d.y, d.z)))
             }
+            Xform::Rotate => cs.map(|cs| {
+                let axis = match g.lock {
+                    Some(l) => g.basis(l.orient()).col(l.axis()),
+                    None => -v.forward,
+                };
+                let now = angle(pos, cs);
+                let last = g.last_angle.unwrap_or_else(|| angle(g.start, cs));
+                let mut d = now - last;
+                d -= std::f64::consts::TAU * (d / std::f64::consts::TAU).round();
+                g.turned += d;
+                g.last_angle = Some(now);
+                // The screen's y runs down: a turn on screen is the other way
+                // round an axis that points at the camera.
+                let sign = if axis.dot(v.forward) < 0.0 { -1.0 } else { 1.0 };
+                let deg = snap(g.turned.to_degrees() * sign, if fine { 1.0 } else { 15.0 });
+                (affine_about(DMat3::from_axis_angle(axis.normalize(), deg.to_radians()), c), deg, format!("Rotate {deg:.2}°"))
+            }),
+            Xform::Scale => cs.map(|cs| {
+                let f = pos.distance(cs) as f64 / (g.start.distance(cs) as f64).max(1.0);
+                let step = if fine { 0.01 } else { 0.1 };
+                let f = snap(f, step).max(if free { 1e-3 } else { step });
+                let lock = g.lock.map(|l| (g.basis(l.orient()).col(l.axis()), matches!(l, Lock::Plane(..))));
+                (affine_about(scale_matrix(f, lock), c), f, format!("Scale {f:.3}"))
+            }),
+        };
+        if let Some((xf, amount, label)) = made
+            && (g.dirty || xf.0 != g.xf.0)
+        {
+            let edits = self.edits_for(&g.base_doc, &g.target, &xf);
+            let mut doc = g.base_doc.clone();
+            doc.apply(&edits);
+            self.text = doc.to_text();
+            self.rebuild();
+            g.xf = xf;
+            g.amount = amount;
+            g.dirty = false;
+            self.status = match g.lock {
+                Some(l) => format!("{label}  {}", l.describe()),
+                None => label,
+            };
         }
-        if delta == g.delta {
-            return;
-        }
-        let xf = Affine::translation(delta);
-        let edits = self.edits_for(&g.base_doc, &g.target, &xf);
-        let mut doc = g.base_doc.clone();
-        doc.apply(&edits);
-        self.text = doc.to_text();
-        self.rebuild();
-        if let Some(g) = &mut self.tools.grab {
-            g.delta = delta;
-        }
-        self.status = format!("Move {:.4} {:.4} {:.4}", delta[0], delta[1], delta[2]);
+        self.tools.grab = Some(g);
     }
 
     pub(super) fn finish_grab(&mut self, keep: bool) {
         let Some(g) = self.tools.grab.take() else { return };
-        if keep && g.delta != [0.0; 3] {
-            self.history.record(&g.base_text, "Move");
+        if keep && g.xf.0 != Affine::IDENTITY.0 {
+            self.history.record(&g.base_text, g.kind.label());
             self.last_text = self.text.clone();
-            let xf = Affine::translation(g.delta);
             let places = self.config.precision.coords;
-            self.sel.verts = self.sel.verts.iter().map(|v| transform_vertex(v, &xf, places)).collect();
-            self.status = format!("Moved by {:.4} {:.4} {:.4}", g.delta[0], g.delta[1], g.delta[2]);
+            self.sel.verts = self.sel.verts.iter().map(|v| transform_vertex(v, &g.xf, places)).collect();
+            self.status = format!("{} done", g.kind.label());
         } else {
             self.text = g.base_text;
             self.rebuild();
-            self.status = "Move cancelled".into();
+            self.status = format!("{} cancelled", g.kind.label());
         }
     }
 
+    /// The gizmo's handles on the selection, in the chosen orientation.
+    fn gizmo_handles(&self, v: &ViewResult) -> Vec<(Handle, Vec<Pos2>)> {
+        let Some(kind) = self.tools.gizmo else { return vec![] };
+        let Some(c) = self.target().and_then(|t| centre(self.target_points(&t))) else { return vec![] };
+        xform::handles(kind, &v.view_proj, v.rect, DVec3::from(c), self.orient_basis(self.tools.orient), v.forward)
+    }
+
     /// Pick what is under a screen position: a vertex in vertex mode, a line
-    /// otherwise (edges first, then faces).
+    /// otherwise (edges first, then faces). Only what can be seen, unless
+    /// X-ray is on.
     fn pick_at(&mut self, v: &ViewResult, pos: Pos2) -> Option<PickHit> {
+        let xray = self.settings.xray;
         match self.tools.mode {
             EditMode::Vertices => {
                 let vp = v.view_proj;
                 let rect = v.rect;
                 let eye = v.eye;
                 let radius = self.tools.pick_radius + 2.0;
-                self.vertices()
+                let mut cands: Vec<Vertex> = self.vertices().to_vec();
+                cands.extend(self.sub_vertices().iter().map(|(v, _)| *v));
+                let mut near: Vec<(f32, f64, Vertex)> = cands
                     .iter()
                     .filter_map(|x| {
                         let s = project(&vp, rect, x.f())?;
                         let d = s.distance(pos);
                         (d < radius).then(|| (d, DVec3::from(x.f()).distance(eye), *x))
                     })
-                    .min_by(|a, b| (a.0, a.1).partial_cmp(&(b.0, b.1)).unwrap())
-                    .map(|(_, _, x)| PickHit::Vertex(x))
+                    .collect();
+                near.sort_by(|a, b| (a.0, a.1).partial_cmp(&(b.0, b.1)).unwrap());
+                let occ = (!xray).then(|| Occluder::with_context(&self.mesh, v, self.settings.inline_edit));
+                near.into_iter().find(|(_, _, x)| occ.as_ref().is_none_or(|o| o.visible(x.f()))).map(|(_, _, x)| PickHit::Vertex(x))
+            }
+            EditMode::Edges => {
+                let radius = (self.tools.pick_radius * 0.6).max(2.0);
+                let (vp, rect) = (v.view_proj, v.rect);
+                let mut near: Vec<(f32, (Vertex, Vertex), [f64; 3])> = self
+                    .mesh_edges()
+                    .iter()
+                    .filter_map(|&(a, b)| {
+                        let (a3, b3) = (a.f(), b.f());
+                        let (sa, sb) = (project(&vp, rect, a3)?, project(&vp, rect, b3)?);
+                        let d = dist_to_segment(pos, sa, sb);
+                        let ab = sb - sa;
+                        let k = if ab.length_sq() > 0.0 { ((pos - sa).dot(ab) / ab.length_sq()).clamp(0.0, 1.0) } else { 0.0 };
+                        (d < radius).then_some((d, (a, b), lerp(a3, b3, k as f64)))
+                    })
+                    .collect();
+                near.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+                let occ = (!xray).then(|| Occluder::with_context(&self.mesh, v, self.settings.inline_edit));
+                near.into_iter().find(|(_, _, p)| occ.as_ref().is_none_or(|o| o.visible(*p))).map(|(_, e, _)| PickHit::Edge(e.0, e.1))
             }
             EditMode::Primitives => {
                 let line_radius = (self.tools.pick_radius * 0.6).max(2.0);
                 let types = self.tools.types;
                 let doc = &self.doc;
                 let ok = |src: u32| doc.lines.get(src as usize).is_some_and(|l| type_mask(&l.kind) & types != 0);
-                let near_line = self
+                let mut near: Vec<(f32, u32, [f64; 3])> = self
                     .mesh
                     .lines
                     .iter()
                     .map(|l| (l.p[0], l.p[1], l.source))
                     .chain(self.mesh.conds.iter().map(|c| (c.p[0], c.p[1], c.source)))
                     .filter(|l| l.2 != ldps_core::mesh::CONTEXT && ok(l.2))
-                    .filter_map(|(a, b, src)| {
-                        let (a, b) = (project(&v.view_proj, v.rect, a)?, project(&v.view_proj, v.rect, b)?);
+                    .filter_map(|(a3, b3, src)| {
+                        let (a, b) = (project(&v.view_proj, v.rect, a3)?, project(&v.view_proj, v.rect, b3)?);
                         let d = dist_to_segment(pos, a, b);
-                        (d < line_radius).then_some((d, src))
+                        // The point of the line under the mouse, to test whether it is hidden.
+                        let ab = b - a;
+                        let k = if ab.length_sq() > 0.0 { ((pos - a).dot(ab) / ab.length_sq()).clamp(0.0, 1.0) } else { 0.0 };
+                        (d < line_radius).then_some((d, src, lerp(a3, b3, k as f64)))
                     })
-                    .min_by(|a, b| a.0.partial_cmp(&b.0).unwrap())
-                    .map(|(_, s)| s);
+                    .collect();
+                near.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+                let occ = (!xray).then(|| Occluder::with_context(&self.mesh, v, self.settings.inline_edit));
+                let near_line = near.into_iter().find(|(_, _, p)| occ.as_ref().is_none_or(|o| o.visible(*p))).map(|(_, s, _)| s);
                 let (o, d) = ray(&v.view_proj, v.rect, pos);
-                let face = self.mesh.pick(o.into(), d.into()).map(|(s, _)| s).filter(|&s| ok(s));
+                let face = if xray {
+                    // The nearest face of a type that is picked, even behind others.
+                    self.mesh
+                        .tris
+                        .iter()
+                        .filter(|t| t.source != ldps_core::mesh::CONTEXT && ok(t.source))
+                        .filter_map(|t| ray_triangle(o.into(), d.into(), &t.p).map(|dist| (dist, t.source)))
+                        .min_by(|a, b| a.0.partial_cmp(&b.0).unwrap())
+                        .map(|(_, s)| s)
+                } else {
+                    // The front face only: a face of a type that is not picked does not let a click through.
+                    self.mesh.pick(o.into(), d.into()).map(|(s, _)| s).filter(|&s| ok(s))
+                };
                 near_line.or(face).map(|s| PickHit::Line(s as usize))
             }
         }
+    }
+
+    /// Which editable file is under a screen position (see `Mesh::owners`):
+    /// the nearest visible edge or conditional line, else the front face.
+    fn owner_at(&self, v: &ViewResult, pos: Pos2) -> Option<u32> {
+        let occ = Occluder::with_context(&self.mesh, v, true);
+        let radius = (self.tools.pick_radius * 0.6).max(2.0);
+        let mut near: Vec<(f32, u32, [f64; 3])> = self
+            .mesh
+            .lines
+            .iter()
+            .map(|l| (l.p[0], l.p[1], l.owner.owner))
+            .chain(self.mesh.conds.iter().map(|c| (c.p[0], c.p[1], c.owner.owner)))
+            .filter_map(|(a3, b3, owner)| {
+                let (a, b) = (project(&v.view_proj, v.rect, a3)?, project(&v.view_proj, v.rect, b3)?);
+                let d = dist_to_segment(pos, a, b);
+                let ab = b - a;
+                let k = if ab.length_sq() > 0.0 { ((pos - a).dot(ab) / ab.length_sq()).clamp(0.0, 1.0) } else { 0.0 };
+                (d < radius).then_some((d, owner, lerp(a3, b3, k as f64)))
+            })
+            .collect();
+        near.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+        if let Some((_, k, _)) = near.into_iter().find(|(_, _, p)| occ.visible(*p)) {
+            return Some(k);
+        }
+        let (o, d) = ray(&v.view_proj, v.rect, pos);
+        self.mesh
+            .tris
+            .iter()
+            .filter_map(|t| ray_triangle(o.into(), d.into(), &t.p).map(|dist| (dist, t.owner.owner)))
+            .min_by(|a, b| a.0.partial_cmp(&b.0).unwrap())
+            .map(|(_, k)| k)
     }
 
     /// Select what is inside a screen rectangle. Dragged left to right, a
@@ -465,9 +734,41 @@ impl App {
             self.sel = Selection::default();
         }
         let inside = |p: [f64; 3]| project(&v.view_proj, v.rect, p).is_some_and(|s| r.contains(s));
+        if self.tools.mode == EditMode::Edges {
+            let edges = self.mesh_edges().to_vec();
+            let occ = (!self.settings.xray).then(|| Occluder::with_context(&self.mesh, v, self.settings.inline_edit));
+            let found: Vec<(Vertex, Vertex)> = edges
+                .into_iter()
+                .filter(|(a, b)| {
+                    let (ia, ib) = (inside(a.f()), inside(b.f()));
+                    (if touching { ia || ib } else { ia && ib }) && occ.as_ref().is_none_or(|o| o.segment_visible(a.f(), b.f()))
+                })
+                .collect();
+            if op == BoxOp::Remove {
+                let gone: HashSet<Vertex> = found.iter().flat_map(|(a, b)| [*a, *b]).collect();
+                self.sel.verts.retain(|x| !gone.contains(x));
+            } else {
+                for x in found.into_iter().flat_map(|(a, b)| [a, b]) {
+                    if !self.sel.verts.contains(&x) {
+                        self.sel.verts.push(x);
+                    }
+                }
+            }
+            self.status = format!("{} vertex(es) selected", self.sel.verts.len());
+            return;
+        }
+        let all_verts = if self.tools.mode == EditMode::Vertices {
+            let mut v = self.vertices().to_vec();
+            v.extend(self.sub_vertices().iter().map(|(x, _)| *x));
+            v
+        } else {
+            vec![]
+        };
+        let occ = (!self.settings.xray).then(|| Occluder::with_context(&self.mesh, v, self.settings.inline_edit));
+        let seen = |p: [f64; 3]| occ.as_ref().is_none_or(|o| o.visible(p));
         match self.tools.mode {
-            EditMode::Vertices => {
-                let found: Vec<Vertex> = self.vertices().iter().copied().filter(|x| inside(x.f())).collect();
+            EditMode::Vertices | EditMode::Edges => {
+                let found: Vec<Vertex> = all_verts.into_iter().filter(|x| inside(x.f()) && seen(x.f())).collect();
                 for x in found {
                     let at = self.sel.verts.iter().position(|y| *y == x);
                     match (op, at) {
@@ -480,6 +781,16 @@ impl App {
                 }
             }
             EditMode::Primitives => {
+                // Where to look for a subfile reference: the middles of what it draws.
+                let mut drawn: std::collections::HashMap<u32, Vec<[f64; 3]>> = Default::default();
+                if occ.is_some() {
+                    for t in &self.mesh.tris {
+                        drawn.entry(t.source).or_default().push(occlude::lerp(lerp(t.p[0], t.p[1], 0.5), t.p[2], 1.0 / 3.0));
+                    }
+                    for l in &self.mesh.lines {
+                        drawn.entry(l.source).or_default().push(lerp(l.p[0], l.p[1], 0.5));
+                    }
+                }
                 for (i, l) in self.doc.lines.iter().enumerate() {
                     if type_mask(&l.kind) & self.tools.types == 0 {
                         continue;
@@ -488,7 +799,22 @@ impl App {
                         Kind::Ref(rf) => vec![rf.pos.f()],
                         k => k.vertices().iter().map(|x| x.f()).collect(),
                     };
-                    let hit = !pts.is_empty() && if touching { pts.iter().any(|p| inside(*p)) } else { pts.iter().all(|p| inside(*p)) };
+                    let mut hit = !pts.is_empty() && if touching { pts.iter().any(|p| inside(*p)) } else { pts.iter().all(|p| inside(*p)) };
+                    if hit && let Some(o) = &occ {
+                        // Some of it must be in view, inside the box.
+                        hit = match &l.kind {
+                            Kind::Line([a, b]) | Kind::Cond([a, b, _, _]) => o.segment_visible(a.f(), b.f()),
+                            Kind::Ref(_) => {
+                                let d = drawn.get(&(i as u32)).map_or(&[][..], |v| v.as_slice());
+                                d.iter().any(|p| inside(*p) && o.visible(*p)) || (d.is_empty() && o.visible(pts[0]))
+                            }
+                            _ => {
+                                let n = pts.len() as f64;
+                                let c = pts.iter().fold([0.0; 3], |s, p| [s[0] + p[0] / n, s[1] + p[1] / n, s[2] + p[2] / n]);
+                                o.visible(c) || pts.iter().any(|p| inside(*p) && o.visible(*p))
+                            }
+                        };
+                    }
                     if hit {
                         if op == BoxOp::Remove {
                             self.sel.lines.remove(&i);
@@ -515,36 +841,79 @@ impl App {
         if hover.is_some() {
             self.tools.last_pointer = hover;
         }
+        if self.tools.draw.on && self.tools.grab.is_none() {
+            self.draw_interaction(ui, v);
+            self.overlay(ui, v);
+            return;
+        }
         let (ctrl, shift) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
         let key = |k: egui::Key| !typing && ui.input(|i| i.key_pressed(k));
 
         if self.tools.grab.is_some() {
-            if key(egui::Key::X) || key(egui::Key::Y) || key(egui::Key::Z) {
-                let a = if key(egui::Key::X) {
-                    Axis::X
-                } else if key(egui::Key::Y) {
-                    Axis::Y
-                } else {
-                    Axis::Z
-                };
-                if let Some(g) = &mut self.tools.grab {
-                    g.axis = if g.axis == Some(a) { None } else { Some(a) };
-                    g.delta = [f64::NAN; 3];
+            let second = self.second_orient();
+            let plane = ui.input(|i| i.modifiers.shift);
+            let pointer = hover.or_else(|| ui.input(|i| i.pointer.latest_pos()));
+            if let Some(g) = &mut self.tools.grab {
+                for (k, a) in [(egui::Key::X, 0), (egui::Key::Y, 1), (egui::Key::Z, 2)] {
+                    if key(k) {
+                        g.lock = Lock::cycle(g.lock, a, plane, second);
+                        g.dirty = true;
+                    }
+                }
+                if !g.by_drag {
+                    for (k, kind) in [(egui::Key::G, Xform::Move), (egui::Key::R, Xform::Rotate), (egui::Key::S, Xform::Scale)] {
+                        if key(k) && g.kind != kind {
+                            g.kind = kind;
+                            g.start = pointer.unwrap_or(g.start);
+                            g.turned = 0.0;
+                            g.last_angle = None;
+                            g.dirty = true;
+                        }
+                    }
                 }
             }
-            if let Some(p) = hover.or_else(|| ui.input(|i| i.pointer.latest_pos())) {
-                self.update_grab(v, p);
+            if let Some(p) = pointer {
+                self.update_grab(v, p, ctrl, shift);
             }
+            let by_drag = self.tools.grab.as_ref().is_some_and(|g| g.by_drag);
             if key(egui::Key::Escape) || resp.secondary_clicked() {
                 self.finish_grab(false);
+            } else if by_drag {
+                if !ui.input(|i| i.pointer.primary_down()) {
+                    self.finish_grab(true);
+                }
             } else if key(egui::Key::Enter) || resp.clicked() {
                 self.finish_grab(true);
             }
         } else {
+            // A drag on a gizmo handle moves, turns or scales along it; a click
+            // on the orientation name under it picks the next one.
+            let alt = ui.input(|i| i.modifiers.alt);
+            let handles = if self.tools.box_start.is_none() { self.gizmo_handles(v) } else { vec![] };
+            let pill = match (self.tools.gizmo, handles.is_empty()) {
+                (Some(kind), false) => self.target().and_then(|t| centre(self.target_points(&t))).and_then(|c| {
+                    xform::orient_pill(&v.view_proj, v.rect, DVec3::from(c), kind, &ui.painter_at(v.rect), self.tools.orient.label())
+                }),
+                _ => None,
+            };
+            let on_pill = hover.is_some_and(|p| pill.is_some_and(|r| r.contains(p)));
+            self.tools.hot = if on_pill { None } else { hover.and_then(|p| xform::hit(&handles, p)) };
+            if on_pill && resp.clicked() {
+                self.tools.orient = self.tools.orient.next();
+                self.status = format!("Orientation: {}", self.tools.orient.label());
+            }
+            let press = ui.input(|i| i.pointer.press_origin());
+            let on_handle = press.and_then(|p| xform::hit(&handles, p));
+            if !alt
+                && resp.drag_started_by(egui::PointerButton::Primary)
+                && let (Some(h), Some(p)) = (on_handle, press)
+            {
+                let lock = (h.axis < 3).then_some(Lock::Axis(h.axis, self.tools.orient));
+                self.start_grab(p, h.kind, lock, true);
+            }
             // Left-drag: box select (Alt+drag orbits instead). Shift adds,
             // Ctrl removes.
-            let alt = ui.input(|i| i.modifiers.alt);
-            if !alt && resp.drag_started_by(egui::PointerButton::Primary) {
+            if !alt && self.tools.grab.is_none() && on_handle.is_none() && resp.drag_started_by(egui::PointerButton::Primary) {
                 self.tools.box_start = ui.input(|i| i.pointer.press_origin()).or(resp.interact_pointer_pos());
             }
             if let Some(start) = self.tools.box_start
@@ -576,9 +945,26 @@ impl App {
                     self.box_select(v, r, op, touching);
                 }
             }
-            if resp.clicked()
-                && let Some(pos) = resp.interact_pointer_pos()
-            {
+            // A click, or one carried over from the last frame after switching
+            // files to edit in place.
+            let carried = self.tools.pending_click.take();
+            let click = resp.clicked().then(|| resp.interact_pointer_pos()).flatten().map(|p| (p, ctrl, shift));
+            // Editing in place: a click on another file's geometry switches to
+            // it (a click carried over from a switch never switches again).
+            let click = match click {
+                _ if carried.is_some() => carried,
+                Some((pos, c, s)) if self.settings.inline_edit => match self.owner_at(v, pos) {
+                    Some(k) if Some(k) != self.mesh.active_owner => {
+                        self.edit_owner(k);
+                        self.tools.pending_click = Some((pos, c, s));
+                        None
+                    }
+                    _ => Some((pos, c, s)),
+                },
+                c => c,
+            };
+            let over_gizmo = self.tools.hot.is_some() || on_pill;
+            if let Some((pos, ctrl, shift)) = click.filter(|_| !over_gizmo) {
                 let hit = self.pick_at(v, pos);
                 match hit {
                     Some(PickHit::Vertex(x)) => {
@@ -586,8 +972,30 @@ impl App {
                             self.sel.verts.clear();
                         }
                         self.sel.toggle_vert(x);
-                        self.tools.vertex_edit = x.f();
                         self.status = format!("Vertex {} {} {}", x.x, x.y, x.z);
+                    }
+                    Some(PickHit::Edge(a, b)) => {
+                        let both = self.sel.verts.contains(&a) && self.sel.verts.contains(&b);
+                        if !(ctrl || shift) {
+                            self.sel.verts = vec![a, b];
+                        } else if both {
+                            // Off again; a vertex stays while another selected edge uses it.
+                            let rest: HashSet<Vertex> = self
+                                .selected_edges()
+                                .into_iter()
+                                .filter(|e| *e != (a, b) && *e != (b, a))
+                                .flat_map(|(x, y)| [x, y])
+                                .collect();
+                            self.sel.verts.retain(|x| !((*x == a || *x == b) && !rest.contains(x)));
+                        } else {
+                            for x in [a, b] {
+                                if !self.sel.verts.contains(&x) {
+                                    self.sel.verts.push(x);
+                                }
+                            }
+                        }
+                        let len = DVec3::from(a.f()).distance(DVec3::from(b.f()));
+                        self.status = format!("Edge {} {} {} – {} {} {} (length {len:.3})", a.x, a.y, a.z, b.x, b.y, b.z);
                     }
                     Some(PickHit::Line(l)) => {
                         if ctrl || shift {
@@ -616,23 +1024,106 @@ impl App {
     fn overlay(&mut self, ui: &egui::Ui, v: &ViewResult) {
         let painter = ui.painter_at(v.rect);
         let hl = Color32::from_rgb(255, 200, 40);
-        if self.tools.mode == EditMode::Vertices || self.settings.show_vertex_dots {
-            let (vp, rect) = (v.view_proj, v.rect);
-            let all: Vec<Pos2> = self.vertices().iter().filter_map(|x| project(&vp, rect, x.f())).collect();
-            let r = (self.tools.marker_size * 0.5).max(1.5);
-            let (fill, ring) = if ui.visuals().dark_mode {
-                (Color32::from_gray(225), Color32::from_black_alpha(150))
-            } else {
-                (Color32::from_gray(35), Color32::from_white_alpha(170))
-            };
-            for p in all {
-                painter.circle(p, r, fill, Stroke::new(1.0, ring));
+        let (vp, rect) = (v.view_proj, v.rect);
+        let vert_mode = self.tools.mode == EditMode::Vertices;
+        let face_mode = self.tools.mode == EditMode::Primitives && self.tools.types == T_FACES;
+        let need_occ = (vert_mode || face_mode || self.settings.show_vertex_dots) && !self.settings.xray;
+        let all: Vec<[f64; 3]> =
+            if vert_mode || self.settings.show_vertex_dots { self.vertices().iter().map(|x| x.f()).collect() } else { vec![] };
+        let subs: Vec<[f64; 3]> = if vert_mode { self.sub_vertices().iter().map(|(x, _)| x.f()).collect() } else { vec![] };
+        let occ = need_occ.then(|| Occluder::with_context(&self.mesh, v, self.settings.inline_edit));
+        let seen = |p: [f64; 3]| occ.as_ref().is_none_or(|o| o.visible(p));
+        // Vertex mode: clear dots on every vertex, as in Blender: dark with a
+        // light ring. Hidden ones are not drawn (X-ray shows them). Otherwise
+        // (dots switched on in Overlays) smaller.
+        if !all.is_empty() {
+            let r = if vert_mode { (self.tools.marker_size * 0.75).max(2.5) } else { (self.tools.marker_size * 0.5).max(1.5) };
+            let fill = Color32::from_gray(18);
+            let ring = Color32::from_white_alpha(if vert_mode { 200 } else { 140 });
+            for &x in &all {
+                if let Some(p) = project(&vp, rect, x).filter(|_| seen(x)) {
+                    painter.circle(p, r, fill, Stroke::new(1.0, ring));
+                }
+            }
+            // Vertices drawn by subfiles: hollow rings (they can be picked, not moved).
+            if vert_mode {
+                for &x in &subs {
+                    if let Some(p) = project(&vp, rect, x).filter(|_| seen(x)) {
+                        painter.circle(p, r * 0.8, Color32::from_white_alpha(60), Stroke::new(1.2, fill));
+                    }
+                }
+            }
+            // The same vertices in the other copies of this subfile, fainter.
+            for (_, xf) in &self.copies {
+                for &x in &all {
+                    let y = xf.apply(x);
+                    if let Some(p) = project(&vp, rect, y).filter(|_| seen(y)) {
+                        painter.circle_filled(p, r * 0.7, fill.gamma_multiply(0.5));
+                    }
+                }
             }
         }
+        // Face mode: a dot in the middle of every face of this file.
+        if face_mode {
+            let accent = ui.visuals().selection.stroke.color;
+            for (i, l) in self.doc.lines.iter().enumerate() {
+                let pts: Vec<[f64; 3]> = match &l.kind {
+                    Kind::Tri(_) | Kind::Quad(_) => l.kind.vertices().iter().map(|x| x.f()).collect(),
+                    _ => continue,
+                };
+                let n = pts.len() as f64;
+                let c = pts.iter().fold([0.0; 3], |s, p| [s[0] + p[0] / n, s[1] + p[1] / n, s[2] + p[2] / n]);
+                let Some(p) = project(&vp, rect, c) else { continue };
+                let sel = self.sel.lines.contains(&i);
+                let side = if sel { 6.0 } else { 4.5 };
+                let col = if sel {
+                    hl
+                } else if seen(c) {
+                    Color32::from_gray(18)
+                } else {
+                    continue;
+                };
+                let r = egui::Rect::from_center_size(p, egui::vec2(side, side));
+                painter.rect_filled(r, 0.0, col);
+                if !sel {
+                    painter.rect_stroke(r, 0.0, Stroke::new(1.0, accent.gamma_multiply(0.6)), egui::StrokeKind::Outside);
+                }
+            }
+        }
+        // Selected vertices in the other copies: hollow markers.
+        for (_, xf) in &self.copies {
+            for x in &self.sel.verts {
+                let y = xf.apply(x.f());
+                if let Some(p) = project(&vp, rect, y).filter(|_| seen(y)) {
+                    let m = self.tools.marker_size * 2.0;
+                    painter.rect_stroke(
+                        egui::Rect::from_center_size(p, egui::vec2(m, m)),
+                        1.0,
+                        Stroke::new(1.5, hl),
+                        egui::StrokeKind::Middle,
+                    );
+                }
+            }
+        }
+        // Edge mode: the selected edges, bold.
+        if self.tools.mode == EditMode::Edges {
+            let now = self.tools.grab.as_ref().map_or(Affine::IDENTITY, |g| Affine(g.xf.0));
+            for (a, b) in self.selected_edges() {
+                if let (Some(pa), Some(pb)) = (project(&vp, rect, now.apply(a.f())), project(&vp, rect, now.apply(b.f()))) {
+                    painter.line_segment([pa, pb], Stroke::new(3.0, hl));
+                }
+            }
+        }
+        let edge_mode = self.tools.mode == EditMode::Edges;
+        // While moving, the selection is drawn where it is going.
+        let now = self.tools.grab.as_ref().map_or(Affine::IDENTITY, |g| Affine(g.xf.0));
         for (k, x) in self.sel.verts.iter().enumerate() {
-            if let Some(p) = project(&v.view_proj, v.rect, x.f()) {
-                let m = self.tools.marker_size * 2.0;
+            if let Some(p) = project(&v.view_proj, v.rect, now.apply(x.f())) {
+                let m = self.tools.marker_size * if edge_mode { 1.4 } else { 2.0 };
                 painter.rect_filled(egui::Rect::from_center_size(p, egui::vec2(m, m)), 1.0, hl);
+                if edge_mode {
+                    continue; // the order picked matters for vertices, not for edges
+                }
                 painter.text(
                     p + egui::vec2(7.0, -7.0),
                     egui::Align2::LEFT_BOTTOM,
@@ -643,20 +1134,46 @@ impl App {
             }
         }
         if let Some(g) = &self.tools.grab {
-            let c = g.centre.to_array();
-            if let (Some(axis), Some(p)) = (g.axis, project(&v.view_proj, v.rect, c)) {
-                let col = match axis {
-                    Axis::X => Color32::from_rgb(230, 70, 70),
-                    Axis::Y => Color32::from_rgb(80, 200, 80),
-                    Axis::Z => Color32::from_rgb(80, 130, 240),
-                };
-                let d = axis_dir(axis) * 1000.0;
-                let (a, b) =
-                    (project(&v.view_proj, v.rect, (g.centre - d).to_array()), project(&v.view_proj, v.rect, (g.centre + d).to_array()));
-                if let (Some(a), Some(b)) = (a, b) {
-                    painter.line_segment([a, b], Stroke::new(1.0, col));
+            // Blender's guide lines: the locked axis through where it started,
+            // with steps where a move lands; a plane lock shows its two axes.
+            let c = g.centre;
+            match g.lock {
+                Some(Lock::Axis(k, o)) => {
+                    let d = g.basis(o).col(k);
+                    if let Some(line) = xform::guide_line(&vp, rect, c, d) {
+                        painter.line_segment(line, Stroke::new(1.5, xform::COLOURS[k]));
+                        if g.kind == Xform::Move {
+                            xform::draw_steps(&painter, &vp, rect, c, d, g.amount, self.tools.grid, xform::COLOURS[k]);
+                        }
+                    }
                 }
-                painter.circle_stroke(p, 5.0, Stroke::new(1.5, col));
+                Some(Lock::Plane(k, o)) => {
+                    for j in (0..3).filter(|&j| j != k) {
+                        if let Some(line) = xform::guide_line(&vp, rect, c, g.basis(o).col(j)) {
+                            painter.line_segment(line, Stroke::new(1.0, xform::COLOURS[j].gamma_multiply(0.7)));
+                        }
+                    }
+                }
+                None => {}
+            }
+            // Turning and scaling: a dashed line from the centre to the pointer.
+            if g.kind != Xform::Move
+                && let (Some(cs), Some(p)) = (project(&vp, rect, c.to_array()), self.tools.last_pointer)
+            {
+                painter.extend(egui::Shape::dashed_line(&[cs, p], Stroke::new(1.0, Color32::from_white_alpha(150)), 4.0, 4.0));
+            }
+        } else if self.tools.draw.on {
+            self.draw_overlay(&painter, v);
+        } else if self.tools.gizmo.is_some() {
+            let handles = self.gizmo_handles(v);
+            xform::draw(&painter, &handles, self.tools.hot);
+            if let (Some(kind), Some(c)) = (self.tools.gizmo, self.target().and_then(|t| centre(self.target_points(&t))).filter(|_| !handles.is_empty())) {
+                let label = self.tools.orient.label();
+                if let Some(r) = xform::orient_pill(&vp, rect, DVec3::from(c), kind, &painter, label) {
+                    let lit = self.tools.last_pointer.is_some_and(|p| r.contains(p));
+                    painter.rect_filled(r, 7.0, Color32::from_black_alpha(if lit { 200 } else { 140 }));
+                    painter.text(r.center(), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(11.0), Color32::from_white_alpha(if lit { 255 } else { 200 }));
+                }
             }
         }
         self.stats(ui, v);
@@ -672,20 +1189,9 @@ impl App {
             r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
         };
         ui.label(format!("{} line(s), {} vertex(es) selected", self.sel.lines.len(), self.sel.verts.len()));
-        if let Some(first) = self.sel.verts.first().copied() {
+        if !self.sel.verts.is_empty() {
             ui.add_space(4.0);
-            ui.strong(if self.sel.verts.len() == 1 { "Vertex".to_string() } else { format!("Vertex 1 of {}", self.sel.verts.len()) });
-            ui.label(egui::RichText::new(format!("{} {} {}", first.x, first.y, first.z)).monospace());
-            ui.horizontal(|ui| {
-                let mut enter = false;
-                for k in 0..3 {
-                    enter |= drag(ui, &mut self.tools.vertex_edit[k]);
-                }
-                if ui.button("Set").on_hover_text("Move this vertex everywhere it is used (or press Enter)").clicked() || enter {
-                    let to = self.tools.vertex_edit;
-                    self.set_vertex(to);
-                }
-            });
+            self.vertex_section(ui);
         }
         ui.separator();
         ui.strong("Transform");
@@ -762,11 +1268,17 @@ impl App {
     }
 
     /// Start moving the selection from wherever the mouse last was in the view.
-    pub(super) fn begin_move(&mut self) {
+    /// Show this gizmo, or hide it when it is the one shown.
+    pub(super) fn toggle_gizmo(&mut self, kind: Xform) {
+        self.tools.gizmo = if self.tools.gizmo == Some(kind) { None } else { Some(kind) };
+    }
+
+    /// G, R or S: move, turn or scale with the mouse.
+    pub(super) fn begin_transform(&mut self, kind: Xform) {
         let pos = self.tools.last_pointer.or(self.tools.view_rect.map(|r| r.center()));
         match pos {
-            Some(p) => self.start_grab(p),
-            None => self.status = "Move: use it over the 3D view".into(),
+            Some(p) => self.start_grab(p, kind, None, false),
+            None => self.status = format!("{}: use it over the 3D view", kind.label()),
         }
     }
 
@@ -774,7 +1286,7 @@ impl App {
 
     pub(super) fn select_all(&mut self) {
         match self.tools.mode {
-            EditMode::Vertices => self.sel.verts = self.vertices().to_vec(),
+            EditMode::Vertices | EditMode::Edges => self.sel.verts = self.vertices().to_vec(),
             EditMode::Primitives => {
                 let t = self.tools.types;
                 self.sel.lines = (0..self.doc.lines.len()).filter(|&i| type_mask(&self.doc.lines[i].kind) & t != 0).collect()
@@ -784,7 +1296,7 @@ impl App {
 
     pub(super) fn select_inverse(&mut self) {
         match self.tools.mode {
-            EditMode::Vertices => {
+            EditMode::Vertices | EditMode::Edges => {
                 let had: HashSet<Vertex> = self.sel.verts.iter().copied().collect();
                 self.sel.verts = self.vertices().iter().copied().filter(|v| !had.contains(v)).collect();
             }
@@ -817,7 +1329,9 @@ impl App {
             }
         }
         match self.tools.mode {
-            EditMode::Vertices => self.sel.verts = self.vertices().iter().copied().filter(|v| verts.contains(v)).collect(),
+            EditMode::Vertices | EditMode::Edges => {
+                self.sel.verts = self.vertices().iter().copied().filter(|v| verts.contains(v)).collect()
+            }
             EditMode::Primitives => self.sel.lines = lines,
         }
     }
@@ -894,5 +1408,6 @@ enum BoxOp {
 
 enum PickHit {
     Vertex(Vertex),
+    Edge(Vertex, Vertex),
     Line(usize),
 }

@@ -109,8 +109,38 @@ impl App {
             self.view_header(ui);
             self.context_strip(ui);
         });
+        // Blender-style sidebar: tabs on the right edge, the panel beside them.
+        egui::Panel::right("ldps-view-tabs")
+            .resizable(false)
+            .exact_size(24.0)
+            .frame(egui::Frame::NONE.fill(ui.visuals().panel_fill))
+            .show(ui, |ui| self.sidebar_tabs(ui));
+        if self.settings.sidebar {
+            egui::Panel::right("ldps-view-sidebar")
+                .resizable(true)
+                .default_size(250.0)
+                .min_size(190.0)
+                .frame(egui::Frame::NONE.fill(ui.visuals().panel_fill).inner_margin(egui::Margin::symmetric(8, 4)))
+                .show(ui, |ui| self.sidebar(ui));
+        }
         let selected: Vec<usize> = self.sel.lines.iter().copied().collect();
-        let view = self.viewport.ui(ui, &rs, &self.mesh, self.version, &selected, true);
+        // Each select mode shows what it picks more clearly (as Blender does).
+        {
+            use super::tools::{ALL_TYPES, EditMode, T_CONDS, T_LINES};
+            let t = self.tools.types;
+            let o = &mut self.viewport.options;
+            let lines_mode = self.tools.mode == EditMode::Primitives && t != ALL_TYPES;
+            let (edge, cond) = match () {
+                _ if !lines_mode => (1.0, 1.0),
+                _ if t & (T_LINES | T_CONDS) == 0 => (0.7, 0.7), // faces
+                _ => (if t & T_LINES != 0 { 1.7 } else { 0.7 }, if t & T_CONDS != 0 { 1.7 } else { 0.7 }),
+            };
+            o.edge_scale = edge;
+            o.cond_scale = cond;
+            o.force_all_conds = lines_mode && t & T_CONDS != 0;
+        }
+        let copies: Vec<u32> = self.copies.iter().map(|c| c.0).collect();
+        let view = self.viewport.ui(ui, &rs, &self.mesh, self.version, &selected, &copies);
         self.view_interaction(ui, &view);
         self.last_tool_box(ui, view.rect);
         view.response.context_menu(|ui| self.view_context_menu(ui));

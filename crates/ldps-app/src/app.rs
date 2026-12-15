@@ -9,9 +9,13 @@
 //! (see [`crate::dock`]). Settings, the layout and recent files are saved in
 //! the user's config folder.
 
+mod bi_import;
+mod bi_index;
 mod construct;
+mod draw;
 mod geo;
 mod header;
+mod occlude;
 mod panes;
 mod prims;
 mod settings_ui;
@@ -19,6 +23,7 @@ mod shell;
 mod tabs;
 mod tools;
 mod viewheader;
+mod xform;
 
 use crate::actions::{Action, Keymap};
 use crate::dock::{Dock, Pane};
@@ -62,6 +67,11 @@ pub struct App {
     issues: Vec<Issue>,
     marks: HashMap<usize, Severity>,
     mesh: Mesh,
+    /// Editing a subfile in context: its other copies in the part, as mesh
+    /// owners, and the placement of each in mesh coordinates.
+    copies: Vec<(u32, ldps_core::mesh::Affine)>,
+    /// File > Import from LEGO instructions.
+    bi: bi_import::ImportState,
     version: u64,
     build_ms: f64,
 
@@ -138,6 +148,8 @@ impl App {
             issues: vec![],
             marks: HashMap::new(),
             mesh: Mesh::default(),
+            copies: Vec::new(),
+            bi: Default::default(),
             version: 0,
             build_ms: 0.0,
             library,
@@ -240,6 +252,9 @@ impl App {
         o.ortho_views = s.ortho_views;
         o.cond_own_colour = s.cond_own_colour;
         o.cond_colour = s.cond_colour;
+        o.edge_own_colour = s.edge_own_colour;
+        o.edge_colour = s.edge_colour;
+        o.floor = s.show_floor;
         o.background_dark = s.background_dark;
         o.background_light = s.background_light;
         o.middle_orbit = s.mouse == crate::settings::MouseScheme::MiddleOrbit;
@@ -261,7 +276,9 @@ impl App {
             ..self.config.clone()
         };
         let library_changed = self.library.as_ref().map(|l| l.root.clone()) != open_library_root(&s);
-        let rebuild = config != self.config || s.main_colour != self.main_colour || library_changed;
+        // Edit in place changes how the mesh is placed and drawn.
+        let inline_changed = self.viewport.options.fade_context == s.inline_edit;
+        let rebuild = config != self.config || s.main_colour != self.main_colour || library_changed || inline_changed;
         self.config = config;
         self.main_colour = s.main_colour;
         if library_changed {
@@ -442,14 +459,45 @@ impl App {
             }
         }
         self.mesh = self.build_mesh(base_dir);
+        self.place_in_scene();
         self.version += 1;
         let n = self.doc.lines.len();
         self.sel.lines.retain(|&l| l < n);
         if !self.sel.verts.is_empty() && self.tools.grab.is_none() {
+            // Keep vertices that still exist: the file's own, or drawn by a subfile.
             let users = ldps_core::edit::vertex_users(&self.doc);
-            self.sel.verts.retain(|v| users.contains_key(v));
+            let subs: std::collections::HashSet<_> = self.sub_vertices().iter().map(|(v, _)| *v).collect();
+            self.sel.verts.retain(|v| users.contains_key(v) || subs.contains(v));
         }
         self.build_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    }
+
+    /// Editing in place, a subfile is drawn where its copy sits in the part
+    /// (the camera keeps looking at the part); otherwise in its own
+    /// coordinates. The part around it is drawn solid when editing in place.
+    fn place_in_scene(&mut self) {
+        let inline = self.settings.inline_edit;
+        let xf = self.mesh.active_instance.filter(|_| inline).map(|k| self.mesh.instances[k].xf.0);
+        self.viewport.model = match xf {
+            Some(m) => glam::DMat4::from_cols_array(&[
+                m[0], m[4], m[8], 0.0, m[1], m[5], m[9], 0.0, m[2], m[6], m[10], 0.0, m[3], m[7], m[11], 1.0,
+            ]),
+            None => glam::DMat4::IDENTITY,
+        };
+        self.viewport.options.fade_context = !inline;
+        // The other copies of the subfile being edited, so they can show
+        // the selection and vertices too.
+        self.copies.clear();
+        if let (Some(k), Some(i)) = (self.mesh.active_owner, self.mesh.active_instance)
+            && let Some(back) = self.mesh.instances[i].xf.inverse()
+        {
+            let file = self.mesh.owners[k as usize].file.clone();
+            for (j, o) in self.mesh.owners.iter().enumerate() {
+                if j as u32 != k && file.is_some() && o.file == file {
+                    self.copies.push((j as u32, back.mul(&o.xf)));
+                }
+            }
+        }
     }
 
     fn apply_doc_change(&mut self, f: impl FnOnce(&mut Document) -> usize, what: &str) {
@@ -502,6 +550,8 @@ impl App {
             | Action::SelectSameType
             | Action::FrameSelection
             | Action::Move
+            | Action::Rotate
+            | Action::Scale
             | Action::Flip
             | Action::SnapToGrid
             | Action::MirrorX
@@ -523,6 +573,7 @@ impl App {
             Action::ToggleConds => o.conds,
             Action::ToggleBfc => o.bfc,
             Action::ToggleAxes => o.axes,
+            Action::ToggleFloor => o.floor,
             Action::ToggleFaces => !o.faces,
             Action::ToggleMoveAdjacent => self.tools.move_adjacent,
             Action::ToggleOrtho => self.viewport.camera.ortho,
@@ -532,12 +583,20 @@ impl App {
             Action::ToggleContext => o.context,
             Action::ModePrimitives => self.tools.mode == EditMode::Primitives && self.tools.types == tools::ALL_TYPES,
             Action::ModeVertices => self.tools.mode == EditMode::Vertices,
+            Action::ModeEdges => self.tools.mode == EditMode::Edges,
             Action::SelectLines => self.tools.selects(tools::T_LINES),
             Action::SelectConds => self.tools.selects(tools::T_CONDS),
             Action::SelectFaces => self.tools.selects(tools::T_FACES),
             Action::ToggleFaceWires => o.face_wires,
             Action::ToggleVertexDots => self.settings.show_vertex_dots,
             Action::ToggleStats => self.settings.show_stats,
+            Action::ToggleSidebar => self.settings.sidebar,
+            Action::ToggleXray => self.settings.xray,
+            Action::ToggleInline => self.settings.inline_edit,
+            Action::GizmoMove => self.tools.gizmo == Some(xform::Xform::Move),
+            Action::ToggleDraw => self.tools.draw.on,
+            Action::GizmoRotate => self.tools.gizmo == Some(xform::Xform::Rotate),
+            Action::GizmoScale => self.tools.gizmo == Some(xform::Xform::Scale),
             Action::ShadeWireframe => !o.faces,
             Action::ShadeSolid => o.faces && o.lighting && !o.smooth,
             Action::ShadeSmooth => o.faces && o.lighting && o.smooth,
@@ -552,6 +611,14 @@ impl App {
         }
         if !self.enabled(a) {
             return;
+        }
+        // Picking a select mode leaves Draw.
+        if matches!(
+            a,
+            Action::ModeVertices | Action::ModeEdges | Action::SelectFaces | Action::SelectLines | Action::SelectConds | Action::ModePrimitives
+        ) {
+            self.tools.draw.on = false;
+            self.tools.draw.reset();
         }
         let eye = self.viewport.camera.eye();
         match a {
@@ -605,11 +672,22 @@ impl App {
             Action::SelectConnected => self.select_connected(),
             Action::SelectSameColour => self.select_similar(true),
             Action::SelectSameType => self.select_similar(false),
+            Action::ToggleDraw => {
+                self.tools.draw.on ^= true;
+                self.tools.draw.reset();
+                self.status = if self.tools.draw.on {
+                    "Draw: click from an open edge to add a face, elsewhere to start a line; drag an edge to extrude; F fill, B bridge, Shift+click delete, Ctrl no snapping, Esc leaves".into()
+                } else {
+                    "Left Draw".into()
+                };
+            }
+            Action::DrawPlaneFromSelection => self.draw_plane_from_selection(),
             Action::ModePrimitives => {
                 self.tools.mode = EditMode::Primitives;
                 self.tools.types = tools::ALL_TYPES;
             }
             Action::ModeVertices => self.tools.mode = EditMode::Vertices,
+            Action::ModeEdges => self.tools.mode = EditMode::Edges,
             Action::SelectLines => self.tools.select_only(tools::T_LINES),
             Action::SelectConds => self.tools.select_only(tools::T_CONDS),
             Action::SelectFaces => self.tools.select_only(tools::T_FACES),
@@ -622,9 +700,28 @@ impl App {
                 self.settings.show_vertex_dots ^= true;
                 self.save_settings();
             }
+            Action::ToggleSidebar => {
+                self.settings.sidebar ^= true;
+                self.save_settings();
+            }
             Action::ToggleStats => {
                 self.settings.show_stats ^= true;
                 self.save_settings();
+            }
+            Action::ToggleInline => {
+                self.settings.inline_edit ^= true;
+                self.save_settings();
+                self.rebuild();
+                self.set_status(if self.settings.inline_edit {
+                    "Edit in place: click a subfile of your own to edit it inside the part"
+                } else {
+                    "Edit in place is off"
+                });
+            }
+            Action::ToggleXray => {
+                self.settings.xray ^= true;
+                self.save_settings();
+                self.set_status(if self.settings.xray { "X-ray: picking goes through faces" } else { "Picking only what can be seen" });
             }
             Action::ShadeWireframe => self.viewport.options.faces = false,
             Action::ShadeSolid | Action::ShadeSmooth | Action::ShadeUnlit => {
@@ -671,6 +768,10 @@ impl App {
                 self.settings.show_axes ^= true;
                 self.viewport.options.axes = self.settings.show_axes;
             }
+            Action::ToggleFloor => {
+                self.settings.show_floor ^= true;
+                self.viewport.options.floor = self.settings.show_floor;
+            }
             Action::ToggleFaces => self.viewport.options.faces ^= true,
             Action::ToggleOrtho => self.viewport.toggle_ortho(),
             Action::ToggleMoveAdjacent => {
@@ -696,7 +797,16 @@ impl App {
                 let _ = self.settings.save();
             }
 
-            Action::Move => self.begin_move(),
+            Action::Move => self.begin_transform(xform::Xform::Move),
+            Action::Rotate => self.begin_transform(xform::Xform::Rotate),
+            Action::Scale => self.begin_transform(xform::Xform::Scale),
+            Action::GizmoMove => self.toggle_gizmo(xform::Xform::Move),
+            Action::GizmoRotate => self.toggle_gizmo(xform::Xform::Rotate),
+            Action::GizmoScale => self.toggle_gizmo(xform::Xform::Scale),
+            Action::NextOrientation => {
+                self.tools.orient = self.tools.orient.next();
+                self.status = format!("Orientation: {}", self.tools.orient.label());
+            }
             Action::Create => self.create_from_selection(false, eye),
             Action::CreateCond => self.create_from_selection(true, eye),
             Action::Merge => self.merge_selection(),
@@ -750,6 +860,7 @@ impl App {
             }
 
             Action::Shortcuts => self.shell.show_shortcuts = true,
+            Action::ImportLego => self.bi.open = true,
             Action::LdrawSpec => ctx.open_url(egui::OpenUrl::new_tab("https://www.ldraw.org/article/218.html")),
             Action::About => self.shell.show_about = true,
         }
@@ -773,6 +884,16 @@ impl App {
             // While moving, X/Y/Z, Enter and Esc belong to the move.
             if plain && self.tools.grab.is_some() {
                 continue;
+            }
+            // In Draw, X/Y/Z lock, F fills and B bridges; digits type a length
+            // while a line or drag is under way.
+            use egui::Key as K;
+            if plain && self.tools.draw.on {
+                let draw_keys = [K::X, K::Y, K::Z, K::F, K::B];
+                let digits = [K::Num0, K::Num1, K::Num2, K::Num3, K::Num4, K::Num5, K::Num6, K::Num7, K::Num8, K::Num9, K::Period, K::Minus];
+                if draw_keys.contains(&s.logical_key) || (self.tools.draw.busy() && digits.contains(&s.logical_key)) {
+                    continue;
+                }
             }
             if typing && (plain || matches!(a, Action::SelectAll | Action::SelectNone | Action::SelectInverse | Action::Duplicate)) {
                 continue;
@@ -884,6 +1005,7 @@ impl eframe::App for App {
         });
 
         self.dialogs(&ctx);
+        self.import_dialog(&ctx);
         self.settings_window(&ctx);
 
         let queued: Vec<Action> = std::mem::take(&mut self.queued);

@@ -98,6 +98,8 @@ pub struct MeshTri {
     pub colour: Rgba,
     pub winding: Winding,
     pub source: u32,
+    /// The editable file it belongs to (see [`Owner`]).
+    pub owner: OwnerRef,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -105,6 +107,7 @@ pub struct MeshLine {
     pub p: [P3; 2],
     pub colour: Rgba,
     pub source: u32,
+    pub owner: OwnerRef,
 }
 
 /// A conditional line: drawn only when both control points are on the same
@@ -114,6 +117,7 @@ pub struct MeshCond {
     pub p: [P3; 4],
     pub colour: Rgba,
     pub source: u32,
+    pub owner: OwnerRef,
 }
 
 /// `source` of primitives that only give context: they belong to the file
@@ -133,10 +137,35 @@ pub struct Focus {
     pub index: Option<usize>,
     /// ... or else the first copy that comes from this line of the top file.
     pub root_line: Option<u32>,
+    /// ... or first of all the copy placed exactly here (from an [`Owner`]).
+    pub xf: Option<Affine>,
+}
+
+/// A file whose lines can be edited in place: the file the mesh is built
+/// from (`file` None), or a subfile that is open in the editor or lies next
+/// to the part (not a library file). Library files and primitives belong to
+/// the editable file that references them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Owner {
+    /// Normalised reference name, or None for the file the mesh is built from.
+    pub file: Option<String>,
+    /// The file's coordinates to the top file's coordinates (also with a
+    /// [`Focus`], where the mesh itself is moved).
+    pub xf: Affine,
+    /// The line of the top file this copy comes from (None for the top file).
+    pub root_line: Option<u32>,
+}
+
+/// Which [`Owner`] a primitive belongs to, and its line in that file (for
+/// primitives from library files: the line that references them).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OwnerRef {
+    pub owner: u32,
+    pub line: u32,
 }
 
 /// One place where the focused subfile is used.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Instance {
     /// Subfile coordinates to top-file coordinates.
     pub xf: Affine,
@@ -158,6 +187,11 @@ pub struct Mesh {
     /// is drawn around (None when the subfile is not used at all).
     pub instances: Vec<Instance>,
     pub active_instance: Option<usize>,
+    /// The editable files primitives belong to; the first is the top file.
+    pub owners: Vec<Owner>,
+    /// The owner being edited: the top file, or with a [`Focus`] the copy
+    /// of the subfile the mesh is drawn around.
+    pub active_owner: Option<u32>,
 }
 
 impl Mesh {
@@ -210,7 +244,7 @@ fn dot(a: P3, b: P3) -> f64 {
 }
 
 /// Möller–Trumbore, both sides.
-fn ray_triangle(o: P3, d: P3, t: &[P3; 3]) -> Option<f64> {
+pub fn ray_triangle(o: P3, d: P3, t: &[P3; 3]) -> Option<f64> {
     let e1 = sub(t[1], t[0]);
     let e2 = sub(t[2], t[0]);
     let p = cross(d, e2);
@@ -239,16 +273,20 @@ pub struct SubfileCache {
     docs: HashMap<(Option<PathBuf>, String), Option<Arc<Document>>>,
 }
 
+/// A parsed subfile, and whether it lies next to the part (not in the library).
+type Found = (Arc<Document>, bool);
+
 impl SubfileCache {
     pub fn clear(&mut self) {
         self.docs.clear();
     }
 
-    fn get(&mut self, lib: Option<&Library>, base_dir: Option<&Path>, name: &str) -> Option<Arc<Document>> {
+    fn get(&mut self, lib: Option<&Library>, base_dir: Option<&Path>, name: &str) -> Option<Found> {
         let key = normalize_name(name);
         // Files next to the edited file take priority over the library.
         let local = base_dir.map(|d| d.join(key.replace('/', std::path::MAIN_SEPARATOR_STR)));
         let cache_key = (local.clone().filter(|p| p.is_file()), key.clone());
+        let is_local = cache_key.0.is_some();
         self.docs
             .entry(cache_key)
             .or_insert_with(|| {
@@ -257,6 +295,7 @@ impl SubfileCache {
                 Some(Arc::new(Document::from_bytes(&bytes)))
             })
             .clone()
+            .map(|d| (d, is_local))
     }
 }
 
@@ -316,6 +355,10 @@ struct Frame<'d> {
     in_focus: bool,
     /// The top-file line this frame comes from.
     root_line: Option<u32>,
+    /// The editable file this frame belongs to, and the line in it when the
+    /// frame is a library file referenced from there.
+    owner: u32,
+    owner_line: Option<u32>,
 }
 
 const MAX_DEPTH: u32 = 48;
@@ -336,16 +379,25 @@ impl MeshBuilder<'_> {
             depth: 0,
             in_focus: !focused,
             root_line: None,
+            owner: 0,
+            owner_line: None,
         };
+        mesh.owners.push(Owner { file: None, xf: Affine::IDENTITY, root_line: None });
         self.expand(&frame, &embedded, &mut mesh);
         mesh.missing.sort();
         mesh.missing.dedup();
+        mesh.active_owner = (!focused).then_some(0);
         if let Some(focus) = &self.focus {
             let pick = focus
-                .index
-                .filter(|&i| i < mesh.instances.len())
+                .xf
+                .and_then(|x| mesh.instances.iter().position(|i| i.xf == x))
+                .or(focus.index.filter(|&i| i < mesh.instances.len()))
                 .or_else(|| mesh.instances.iter().position(|i| Some(i.root_line) == focus.root_line));
             mesh.active_instance = pick.or((!mesh.instances.is_empty()).then_some(0));
+            mesh.active_owner = mesh.active_instance.and_then(|k| {
+                let x = mesh.instances[k].xf;
+                mesh.owners.iter().position(|o| o.file.as_deref() == Some(focus.name.as_str()) && o.xf == x).map(|i| i as u32)
+            });
             if let Some(inv) = mesh.active_instance.and_then(|k| mesh.instances[k].xf.inverse()) {
                 move_mesh(&mut mesh, &inv);
             }
@@ -384,6 +436,7 @@ impl MeshBuilder<'_> {
 
         for (k, l) in lines.iter().enumerate() {
             let source = f.source.unwrap_or((f.range.start + k) as u32);
+            let owner = OwnerRef { owner: f.owner, line: f.owner_line.unwrap_or((f.range.start + k) as u32) };
             match &l.kind {
                 Kind::Comment(_) => {
                     let Some(("BFC", rest)) = l.kind.meta() else { continue };
@@ -414,7 +467,18 @@ impl MeshBuilder<'_> {
                     if enters {
                         mesh.instances.push(Instance { xf, root_line });
                     }
-                    let child = |doc, range| Frame {
+                    // An editable subfile (open in the editor, or next to the part)
+                    // becomes the owner of what it draws; a library file belongs
+                    // to the line that references it.
+                    let own = |mesh: &mut Mesh, editable: bool| {
+                        if editable {
+                            mesh.owners.push(Owner { file: Some(key.clone()), xf, root_line: Some(root_line) });
+                            ((mesh.owners.len() - 1) as u32, None)
+                        } else {
+                            (owner.owner, Some(owner.line))
+                        }
+                    };
+                    let child = |doc, range, (owner, owner_line): (u32, Option<u32>)| Frame {
                         doc,
                         range,
                         xf,
@@ -425,15 +489,20 @@ impl MeshBuilder<'_> {
                         depth: f.depth + 1,
                         in_focus: f.in_focus || enters,
                         root_line: Some(root_line),
+                        owner,
+                        owner_line,
                     };
                     if let Some(doc) = self.open.and_then(|o| o.get(&key)).copied() {
                         let (main, embedded) = sections(doc);
-                        self.expand(&child(doc, main), &embedded, mesh);
+                        let o = own(mesh, true);
+                        self.expand(&child(doc, main, o), &embedded, mesh);
                     } else if let Some(range) = embedded.get(&key) {
-                        self.expand(&child(f.doc, range.clone()), embedded, mesh);
-                    } else if let Some(sub) = self.cache.get(self.library, self.base_dir, &r.file) {
+                        let o = own(mesh, false);
+                        self.expand(&child(f.doc, range.clone(), o), embedded, mesh);
+                    } else if let Some((sub, local)) = self.cache.get(self.library, self.base_dir, &r.file) {
                         let (main, _) = sections(&sub);
-                        self.expand(&child(&sub, main), &HashMap::new(), mesh);
+                        let o = own(mesh, local);
+                        self.expand(&child(&sub, main, o), &HashMap::new(), mesh);
                     } else {
                         mesh.missing.push(r.file.clone());
                     }
@@ -447,23 +516,23 @@ impl MeshBuilder<'_> {
                     let winding = if known { Winding::Ccw } else { Winding::Unknown };
                     let mut push = |a: P3, b: P3, c: P3| {
                         let p = if flip { [a, c, b] } else { [a, b, c] };
-                        mesh.tris.push(MeshTri { p, colour, winding, source });
+                        mesh.tris.push(MeshTri { p, colour, winding, source, owner });
                     };
                     push(v[0], v[1], v[2]);
                     if v.len() == 4 {
                         push(v[2], v[3], v[0]);
                     }
                     for k in 0..v.len() {
-                        mesh.outlines.push(MeshLine { p: [v[k], v[(k + 1) % v.len()]], colour, source });
+                        mesh.outlines.push(MeshLine { p: [v[k], v[(k + 1) % v.len()]], colour, source, owner });
                     }
                 }
                 Kind::Line(v) => {
                     let colour = self.face(l.colour.unwrap_or(Colour::EDGE), f.main);
-                    mesh.lines.push(MeshLine { p: [f.xf.apply(v[0].f()), f.xf.apply(v[1].f())], colour, source });
+                    mesh.lines.push(MeshLine { p: [f.xf.apply(v[0].f()), f.xf.apply(v[1].f())], colour, source, owner });
                 }
                 Kind::Cond(v) => {
                     let colour = self.face(l.colour.unwrap_or(Colour::EDGE), f.main);
-                    mesh.conds.push(MeshCond { p: v.map(|x| f.xf.apply(x.f())), colour, source });
+                    mesh.conds.push(MeshCond { p: v.map(|x| f.xf.apply(x.f())), colour, source, owner });
                 }
                 Kind::Empty | Kind::Invalid(_) => {}
             }
@@ -571,6 +640,40 @@ mod tests {
     }
 
     #[test]
+    fn owners_follow_editable_files_only() {
+        // sub.dat is open (editable); the part also has a quad of its own and
+        // uses a file embedded in it.
+        let sub = Document::parse("3 16 0 0 0 1 0 0 0 1 0\n");
+        let part = Document::parse(
+            "0 FILE part.dat\n1 16 5 0 0 1 0 0 0 1 0 0 0 1 s/sub.dat\n4 16 0 0 9 1 0 9 1 1 9 0 1 9\n1 16 0 0 0 1 0 0 0 1 0 0 0 1 inner.dat\n0 FILE inner.dat\n2 24 0 0 0 1 0 0\n",
+        );
+        let open: HashMap<String, &Document> = [("s/sub.dat".to_string(), &sub)].into();
+        let colours = Colours::default();
+        let mut cache = SubfileCache::default();
+        let mut b = MeshBuilder {
+            library: None,
+            colours: &colours,
+            base_dir: None,
+            main_colour: Colour::Code(16),
+            cache: &mut cache,
+            open: Some(&open),
+            focus: None,
+        };
+        let m = b.build(&part);
+        assert_eq!(m.owners.len(), 2);
+        assert_eq!(m.owners[1].file.as_deref(), Some("s/sub.dat"));
+        assert_eq!(m.owners[1].xf.apply([0., 0., 0.]), [5., 0., 0.]);
+        // The subfile's triangle: owner 1, its line 0. The part's quad: owner 0, line 2.
+        let sub_tri = m.tris.iter().find(|t| t.source == 1).unwrap();
+        assert_eq!(sub_tri.owner, OwnerRef { owner: 1, line: 0 });
+        assert!(m.tris.iter().filter(|t| t.source == 2).all(|t| t.owner == OwnerRef { owner: 0, line: 2 }));
+        // inner.dat is embedded in the part, so it is not edited on its own:
+        // it belongs to the line of the part that uses it.
+        assert_eq!(m.lines.len(), 1);
+        assert_eq!(m.lines[0].owner, OwnerRef { owner: 0, line: 3 });
+    }
+
+    #[test]
     fn inverse_undoes_a_transform() {
         let a = Affine([0., 0., -2., 5., 0., 1., 0., -3., 1., 0., 0., 7.]);
         let p = [1.5, -2.0, 4.0];
@@ -590,7 +693,7 @@ mod tests {
         let colours = Colours::default();
         let mut cache = SubfileCache::default();
         let mut build = |root_line| {
-            let focus = Some(Focus { name: "s/sub.dat".into(), index: None, root_line });
+            let focus = Some(Focus { name: "s/sub.dat".into(), index: None, root_line, xf: None });
             let mut b = MeshBuilder {
                 library: None,
                 colours: &colours,

@@ -162,6 +162,25 @@ fn page_general(ui: &mut Ui, d: &mut Settings, f: &str) {
             },
         );
     });
+    section(ui, "Import from LEGO instructions", |ui| {
+        row(
+            ui,
+            f,
+            "tex2ldraw command",
+            "How to run tex2ldraw's command line, for example tex2ldraw-cli, \"C:\\Program Files\\tex2ldraw\\tex2ldraw.exe\" cli, or python -m tex2ldraw.cli_tool. Empty finds it.",
+            |ui| {
+                ui.add(egui::TextEdit::singleline(&mut d.tex2ldraw_command).hint_text("automatic").desired_width(260.0));
+            },
+        );
+        row(ui, f, "Work folder", "Imported parts are saved in parts/ and parts/s/ inside it.", |ui| {
+            if ui.button("Browse...").clicked()
+                && let Some(p) = rfd::FileDialog::new().pick_folder()
+            {
+                d.import_folder = p.display().to_string();
+            }
+            ui.add(egui::TextEdit::singleline(&mut d.import_folder).hint_text("not set").desired_width(200.0));
+        });
+    });
     section(ui, "New parts", |ui| {
         row(ui, f, "Author name", "Written in the header of new parts.", |ui| {
             ui.add(egui::TextEdit::singleline(&mut d.author_name).hint_text("Your Name").desired_width(200.0));
@@ -252,6 +271,9 @@ fn page_view(ui: &mut Ui, d: &mut Settings, f: &str) {
         row(ui, f, "Axis gizmo", "", |ui| {
             ui.checkbox(&mut d.show_axes, "");
         });
+        row(ui, f, "Floor", "A grid of studs (20 LDU) under the part, with its X and Z axes.", |ui| {
+            ui.checkbox(&mut d.show_floor, "");
+        });
         row(ui, f, "Wires on faces", "Thin outlines of every triangle and quad over the shaded faces.", |ui| {
             ui.checkbox(&mut d.show_face_wires, "");
         });
@@ -260,6 +282,12 @@ fn page_view(ui: &mut Ui, d: &mut Settings, f: &str) {
         });
         row(ui, f, "Statistics", "View, file and selection in the 3D view's corner.", |ui| {
             ui.checkbox(&mut d.show_stats, "");
+        });
+        row(ui, f, "X-ray", "Clicks and boxes also pick what is hidden behind faces.", |ui| {
+            ui.checkbox(&mut d.xray, "");
+        });
+        row(ui, f, "Edit in place", "A click on a subfile of your own (not a library file) edits it inside the part.", |ui| {
+            ui.checkbox(&mut d.inline_edit, "");
         });
         row(ui, f, "Line width", "Edge and conditional lines.", |ui| {
             num(ui, &mut d.line_width, 0.5..=6.0, 0.02, " pt");
@@ -273,6 +301,10 @@ fn page_view(ui: &mut Ui, d: &mut Settings, f: &str) {
                 ui.checkbox(&mut d.ortho_views, "");
             },
         );
+        row(ui, f, "Edge line colour", "Off: their LDraw edge colour (light on dark parts).", |ui| {
+            ui.checkbox(&mut d.edge_own_colour, "");
+            ui.add_enabled_ui(d.edge_own_colour, |ui| ui.color_edit_button_srgb(&mut d.edge_colour));
+        });
         row(ui, f, "Conditional line colour", "Off: their LDraw colour, the same as edge lines.", |ui| {
             ui.checkbox(&mut d.cond_own_colour, "");
             ui.add_enabled_ui(d.cond_own_colour, |ui| ui.color_edit_button_srgb(&mut d.cond_colour));
@@ -390,10 +422,15 @@ fn reset_page(page: Page, d: &mut Settings, km: &mut Keymap) {
             d.show_face_wires = def.show_face_wires;
             d.show_vertex_dots = def.show_vertex_dots;
             d.show_stats = def.show_stats;
+            d.xray = def.xray;
+            d.inline_edit = def.inline_edit;
             d.line_width = def.line_width;
             d.ortho_views = def.ortho_views;
             d.cond_own_colour = def.cond_own_colour;
             d.cond_colour = def.cond_colour;
+            d.edge_own_colour = def.edge_own_colour;
+            d.edge_colour = def.edge_colour;
+            d.show_floor = def.show_floor;
             d.vertex_marker_size = def.vertex_marker_size;
             d.main_colour = def.main_colour;
             d.background_dark = def.background_dark;
@@ -464,10 +501,15 @@ fn copy_page(page: Page, src: &Settings, dst: &mut Settings) {
             dst.show_face_wires = s.show_face_wires;
             dst.show_vertex_dots = s.show_vertex_dots;
             dst.show_stats = s.show_stats;
+            dst.xray = s.xray;
+            dst.inline_edit = s.inline_edit;
             dst.line_width = s.line_width;
             dst.ortho_views = s.ortho_views;
             dst.cond_own_colour = s.cond_own_colour;
             dst.cond_colour = s.cond_colour;
+            dst.edge_own_colour = s.edge_own_colour;
+            dst.edge_colour = s.edge_colour;
+            dst.show_floor = s.show_floor;
             dst.vertex_marker_size = s.vertex_marker_size;
             dst.main_colour = s.main_colour;
             dst.background_dark = s.background_dark;

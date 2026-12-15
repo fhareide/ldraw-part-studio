@@ -45,6 +45,7 @@ const fn k(m: Modifiers, key: Key) -> Option<KeyboardShortcut> {
 actions! {
     New: "New part", "File", k(CMD, Key::N);
     Open: "Open...", "File", k(CMD, Key::O);
+    ImportLego: "Import from LEGO instructions...", "File", k(CMD_SHIFT, Key::I);
     Save: "Save", "File", k(CMD, Key::S);
     SaveAs: "Save as...", "File", k(CMD_SHIFT, Key::S);
     SaveAll: "Save all", "File", k(Modifiers { alt: true, ..Modifiers::COMMAND }, Key::S);
@@ -69,10 +70,11 @@ actions! {
     SelectSameColour: "Select same colour", "Edit", k(ALT, Key::S);
     SelectSameType: "Select same type", "Edit", None;
     ModeVertices: "Select vertices", "Edit", k(NONE, Key::Num1);
-    SelectLines: "Select edge lines", "Edit", k(NONE, Key::Num2);
-    SelectConds: "Select conditional lines", "Edit", k(NONE, Key::Num3);
-    SelectFaces: "Select faces and subfiles", "Edit", k(NONE, Key::Num4);
-    ModePrimitives: "Select everything", "Edit", k(NONE, Key::Num5);
+    ModeEdges: "Select edges", "Edit", k(NONE, Key::Num2);
+    SelectFaces: "Select faces and subfiles", "Edit", k(NONE, Key::Num3);
+    SelectLines: "Select edge lines (type 2)", "Edit", k(NONE, Key::Num4);
+    SelectConds: "Select conditional lines (type 5)", "Edit", k(NONE, Key::Num5);
+    ModePrimitives: "Select everything", "Edit", k(NONE, Key::Num6);
     CommandPalette: "Command palette...", "Edit", k(CMD_SHIFT, Key::P);
 
     FrameAll: "Frame all", "View", k(NONE, Key::F);
@@ -88,11 +90,15 @@ actions! {
     ToggleConds: "Conditional lines", "View", None;
     ToggleBfc: "BFC colours", "View", k(NONE, Key::B);
     ToggleAxes: "Axes indicator", "View", None;
+    ToggleFloor: "Floor grid", "View", None;
     ToggleFaces: "Toggle wireframe", "View", k(NONE, Key::Z);
     ToggleOrtho: "Orthographic", "View", k(NONE, Key::O);
     ToggleFaceWires: "Wires on faces", "View", k(SHIFT, Key::W);
     ToggleVertexDots: "Dots on all vertices", "View", k(NONE, Key::V);
     ToggleStats: "Statistics", "View", None;
+    ToggleSidebar: "Sidebar", "View", k(NONE, Key::T);
+    ToggleXray: "X-ray: pick through faces", "Edit", k(ALT, Key::Z);
+    ToggleInline: "Edit subfiles in place", "Edit", k(NONE, Key::E);
     ShadeWireframe: "Wireframe", "View", None;
     ShadeSolid: "Solid", "View", None;
     ShadeSmooth: "Solid, smooth", "View", None;
@@ -106,7 +112,15 @@ actions! {
     ZoomOut: "Zoom interface out", "View", k(CMD, Key::Minus);
     ZoomReset: "Reset interface zoom", "View", k(CMD, Key::Num0);
 
+    ToggleDraw: "Draw: add lines and faces", "Geometry", k(NONE, Key::D);
+    DrawPlaneFromSelection: "Draw on the selection's plane", "Geometry", None;
     Move: "Move", "Geometry", k(NONE, Key::G);
+    Rotate: "Rotate", "Geometry", k(NONE, Key::R);
+    Scale: "Scale", "Geometry", k(NONE, Key::S);
+    GizmoMove: "Move gizmo", "Geometry", k(SHIFT, Key::G);
+    GizmoRotate: "Rotate gizmo", "Geometry", k(SHIFT, Key::R);
+    GizmoScale: "Scale gizmo", "Geometry", k(SHIFT, Key::S);
+    NextOrientation: "Next orientation (Global, Local, Normal)", "Geometry", k(NONE, Key::Comma);
     Create: "Create line/triangle/quad", "Geometry", k(NONE, Key::N);
     CreateCond: "Create conditional line", "Geometry", k(SHIFT, Key::N);
     Merge: "Merge onto first vertex", "Geometry", k(NONE, Key::M);

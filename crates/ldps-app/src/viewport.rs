@@ -6,7 +6,7 @@ use eframe::egui;
 use egui_wgpu::wgpu;
 use egui_wgpu::wgpu::util::DeviceExt;
 use glam::{DMat4, DVec3, DVec4, Vec3};
-use ldps_core::mesh::{CONTEXT, Mesh, Winding};
+use ldps_core::mesh::{CONTEXT, Mesh, OwnerRef, Winding};
 use std::collections::{HashMap, HashSet};
 
 const SAMPLES: u32 = 4;
@@ -58,6 +58,7 @@ struct Uniforms {
     highlight: [f32; 4],
     view: [f32; 4],
     cond: [f32; 4],
+    edge: [f32; 4],
 }
 
 /// Right-handed view matrix (camera looks down its -Z).
@@ -231,6 +232,9 @@ struct Gpu {
     sel_lines: Buf,
     /// Face outlines drawn over shaded faces.
     face_wire: Buf,
+    /// The floor grid, and what it was made for (mesh version, dark theme).
+    floor: Buf,
+    floor_key: (u64, bool),
 }
 
 pub struct ViewOptions {
@@ -247,8 +251,15 @@ pub struct ViewOptions {
     /// to tell them from edge lines.
     pub cond_own_colour: bool,
     pub cond_colour: [u8; 3],
+    /// Edge lines in `edge_colour` instead of their LDraw edge colour.
+    pub edge_own_colour: bool,
+    pub edge_colour: [u8; 3],
+    /// A floor with a stud grid under the part.
+    pub floor: bool,
     /// Draw the part around a subfile that is being edited.
     pub context: bool,
+    /// ... see-through, or (when editing in place) as solid as the rest.
+    pub fade_context: bool,
     /// Smooth shading where conditional lines mark a curved surface.
     pub smooth: bool,
     /// Thin outlines of every triangle and quad over the shaded faces.
@@ -257,6 +268,11 @@ pub struct ViewOptions {
     pub all_conds: bool,
     /// Line width in points (scaled for high-DPI screens).
     pub line_width: f32,
+    /// Set per frame by the select mode: wider edge or conditional lines,
+    /// and every conditional line while picking them.
+    pub edge_scale: f32,
+    pub cond_scale: f32,
+    pub force_all_conds: bool,
     /// Small X/Y/Z indicator in the corner.
     pub axes: bool,
     /// Background for dark and light themes.
@@ -280,13 +296,20 @@ impl Default for ViewOptions {
             ortho_views: true,
             cond_own_colour: true,
             cond_colour: [70, 140, 255],
+            edge_own_colour: true,
+            edge_colour: [12, 12, 14],
+            floor: true,
             context: true,
+            fade_context: true,
             smooth: true,
             face_wires: true,
             all_conds: false,
             line_width: 1.5,
+            edge_scale: 1.0,
+            cond_scale: 1.0,
+            force_all_conds: false,
             axes: true,
-            background_dark: [30, 32, 38],
+            background_dark: [58, 61, 68],
             background_light: [232, 234, 238],
             middle_orbit: false,
             zoom_to_mouse: true,
@@ -324,6 +347,9 @@ impl StdView {
 pub struct Viewport {
     pub camera: Camera,
     pub options: ViewOptions,
+    /// Where the mesh sits in the scene the camera looks at: identity, or
+    /// when a subfile is edited in place, its copy's placement in the part.
+    pub model: DMat4,
     gpu: Option<Gpu>,
     mesh_version: u64,
     selection_key: (u64, Vec<usize>),
@@ -480,6 +506,8 @@ impl Gpu {
             sel_tris: Buf::empty(),
             sel_lines: Buf::empty(),
             face_wire: Buf::empty(),
+            floor: Buf::empty(),
+            floor_key: (u64::MAX, false),
         }
     }
 
@@ -588,18 +616,46 @@ fn faded(c: [u8; 4], alpha: u8) -> [u8; 4] {
     c
 }
 
-fn line_colour(source: u32, c: [u8; 4]) -> [u8; 4] {
-    if source == CONTEXT { faded(c, CONTEXT_LINE_ALPHA) } else { rgba(c) }
+fn line_colour(source: u32, c: [u8; 4], fade: bool) -> [u8; 4] {
+    if source == CONTEXT && fade { faded(c, CONTEXT_LINE_ALPHA) } else { rgba(c) }
 }
 
-fn tri_vertices(mesh: &Mesh, normals: &[[DVec3; 3]], keep: impl Fn(usize) -> bool) -> Vec<TriVertex> {
+/// The floor: a stud grid (20 LDU, stronger every 5 studs) on the plane
+/// under the part (LDraw's +Y is down), around the origin and the part, with
+/// the X axis in red and the Z axis in blue.
+fn floor_lines(mesh: &Mesh, dark: bool) -> Vec<LineInst> {
+    const STUD: f64 = 20.0;
+    let (lo, hi) = mesh.bounds().unwrap_or(([-40.0; 3], [40.0; 3]));
+    let y = hi[1].max(0.0);
+    let reach = [lo[0], hi[0], lo[2], hi[2]].iter().fold(0.0f64, |m, v| m.max(v.abs()));
+    let n = ((reach * 1.5 / STUD).ceil() as i64).clamp(4, 200);
+    let ext = n as f64 * STUD;
+    let (minor, major) = if dark { ([255, 255, 255, 22], [255, 255, 255, 48]) } else { ([0, 0, 0, 22], [0, 0, 0, 50]) };
+    let mut out = vec![];
+    for k in -n..=n {
+        let t = k as f64 * STUD;
+        let (cx, cz) = if k == 0 {
+            ([200, 70, 70, 200], [70, 110, 220, 200])
+        } else if k % 5 == 0 {
+            (major, major)
+        } else {
+            (minor, minor)
+        };
+        // Lines along X (at z = t; z = 0 is the X axis) and along Z.
+        out.push(LineInst::new([[-ext, y, t], [ext, y, t]], cx, FACE_WIRE));
+        out.push(LineInst::new([[t, y, -ext], [t, y, ext]], cz, FACE_WIRE));
+    }
+    out
+}
+
+fn tri_vertices(mesh: &Mesh, normals: &[[DVec3; 3]], fade: bool, keep: impl Fn(usize) -> bool) -> Vec<TriVertex> {
     let mut out = Vec::new();
     for (i, t) in mesh.tris.iter().enumerate() {
         if !keep(i) {
             continue;
         }
         let flags = (t.winding == Winding::Ccw) as u32;
-        let color = if t.source == CONTEXT { faded(t.colour, CONTEXT_FACE_ALPHA) } else { rgba(t.colour) };
+        let color = if t.source == CONTEXT && fade { faded(t.colour, CONTEXT_FACE_ALPHA) } else { rgba(t.colour) };
         for (k, p) in t.p.into_iter().enumerate() {
             out.push(TriVertex { pos: f3(p), normal: f3(normals[i][k].into()), color, flags });
         }
@@ -612,6 +668,7 @@ impl Default for Viewport {
         Viewport {
             camera: Camera::default(),
             options: ViewOptions::default(),
+            model: DMat4::IDENTITY,
             gpu: None,
             mesh_version: u64::MAX,
             selection_key: (u64::MAX, vec![]),
@@ -645,12 +702,39 @@ impl Viewport {
         self.camera.ortho_from_view = false;
     }
 
-    /// Frame a box (for example the selection).
-    pub fn frame_box(&mut self, lo: [f64; 3], hi: [f64; 3]) {
-        self.camera.frame(DVec3::from(lo), DVec3::from(hi));
+    /// Keep looking at the scene from here, whatever the next mesh is.
+    pub fn keep_camera(&mut self, c: Camera) {
+        self.camera = c;
         self.framed = true;
     }
 
+    /// Frame a box (for example the selection).
+    pub fn frame_box(&mut self, lo: [f64; 3], hi: [f64; 3]) {
+        let (lo, hi) = to_scene(&self.model, DVec3::from(lo), DVec3::from(hi));
+        self.camera.frame(lo, hi);
+        self.framed = true;
+    }
+}
+
+/// A box in mesh coordinates, as a box in the scene.
+fn to_scene(model: &DMat4, lo: DVec3, hi: DVec3) -> (DVec3, DVec3) {
+    let mut b: Option<(DVec3, DVec3)> = None;
+    for k in 0..8 {
+        let c =
+            DVec3::new(if k & 1 == 0 { lo.x } else { hi.x }, if k & 2 == 0 { lo.y } else { hi.y }, if k & 4 == 0 { lo.z } else { hi.z });
+        let p = model.transform_point3(c);
+        b = Some(b.map_or((p, p), |(a, z)| (a.min(p), z.max(p))));
+    }
+    b.unwrap_or((lo, hi))
+}
+
+/// Scene radius for the depth range, with the mesh moved by `model`.
+fn scene_radius(model: &DMat4, radius: f64) -> f64 {
+    let scale = [model.x_axis, model.y_axis, model.z_axis].iter().map(|a| a.truncate().length()).fold(1.0, f64::max);
+    radius * scale + model.w_axis.truncate().length()
+}
+
+impl Viewport {
     pub fn ui(
         &mut self,
         ui: &mut egui::Ui,
@@ -658,7 +742,7 @@ impl Viewport {
         mesh: &Mesh,
         mesh_version: u64,
         selection: &[usize],
-        allow_orbit: bool,
+        copies: &[u32],
     ) -> ViewResult {
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
         let ppp = ui.ctx().pixels_per_point();
@@ -670,31 +754,33 @@ impl Viewport {
             self.mesh_version = mesh_version;
             let normals = corner_normals(mesh, self.options.smooth);
             // The part around an edited subfile is drawn see-through.
-            let solid = |i: usize| mesh.tris[i].colour[3] == 255 && mesh.tris[i].source != CONTEXT;
-            let opaque = tri_vertices(mesh, &normals, solid);
-            let trans = tri_vertices(mesh, &normals, |i| !solid(i));
-            let edges: Vec<LineInst> = mesh.lines.iter().map(|l| LineInst::new(l.p, line_colour(l.source, l.colour), EDGE)).collect();
+            let fade = self.options.fade_context;
+            let solid = |i: usize| mesh.tris[i].colour[3] == 255 && !(fade && mesh.tris[i].source == CONTEXT);
+            let opaque = tri_vertices(mesh, &normals, fade, solid);
+            let trans = tri_vertices(mesh, &normals, fade, |i| !solid(i));
+            let edges: Vec<LineInst> = mesh.lines.iter().map(|l| LineInst::new(l.p, line_colour(l.source, l.colour, fade), EDGE)).collect();
             // Conditional lines: which ones show is decided per frame on the GPU.
             let conds: Vec<LineInst> = mesh
                 .conds
                 .iter()
                 .map(|c| {
                     let [a, b, c0, c1] = c.p.map(f3);
-                    LineInst { a, b, c: c0, d: c1, color: line_colour(c.source, c.colour), kind: COND }
+                    LineInst { a, b, c: c0, d: c1, color: line_colour(c.source, c.colour, fade), kind: COND }
                 })
                 .collect();
             gpu.cond.set(&rs.device, &conds, "cond lines");
             gpu.opaque.set(&rs.device, &opaque, "faces");
             gpu.trans.set(&rs.device, &trans, "transparent faces");
             gpu.edge.set(&rs.device, &edges, "edges");
-            let wire: Vec<LineInst> = mesh.outlines.iter().map(|l| LineInst::new(l.p, line_colour(l.source, l.colour), EDGE)).collect();
+            let wire: Vec<LineInst> =
+                mesh.outlines.iter().map(|l| LineInst::new(l.p, line_colour(l.source, l.colour, fade), EDGE)).collect();
             gpu.wire.set(&rs.device, &wire, "wireframe");
             // Over shaded faces: faint lines, dark on light colours and light
             // on dark ones. The part around a subfile gets none.
             let face_wire: Vec<LineInst> = mesh
                 .outlines
                 .iter()
-                .filter(|l| l.source != CONTEXT)
+                .filter(|l| l.source != CONTEXT || !fade)
                 .map(|l| {
                     let [r, g, b, _] = l.colour;
                     let lum = 0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32;
@@ -712,6 +798,7 @@ impl Viewport {
                     // Inside a part, frame the subfile being edited.
                     let own = mesh.active_instance.and_then(|_| mesh.bounds_of(|s| s != CONTEXT));
                     let (lo, hi) = own.map_or((lo, hi), |(a, b)| (DVec3::from(a), DVec3::from(b)));
+                    let (lo, hi) = to_scene(&self.model, lo, hi);
                     self.camera.frame(lo, hi);
                     self.framed = true;
                 }
@@ -723,15 +810,20 @@ impl Viewport {
         if self.selection_key.0 != mesh_version || self.selection_key.1 != selection {
             self.selection_key = (mesh_version, selection.to_vec());
             let selected: HashSet<u32> = selection.iter().map(|&l| l as u32).collect();
+            // Selected here, or the same line in another copy of the subfile.
+            let copies: HashSet<u32> = copies.iter().copied().collect();
+            let hit = |source: u32, o: OwnerRef| {
+                (source != CONTEXT && selected.contains(&source)) || (copies.contains(&o.owner) && selected.contains(&o.line))
+            };
             let flat = corner_normals(mesh, false);
-            let tris = tri_vertices(mesh, &flat, |i| selected.contains(&mesh.tris[i].source));
+            let tris = tri_vertices(mesh, &flat, false, |i| hit(mesh.tris[i].source, mesh.tris[i].owner));
             let hl = [255, 200, 40, 255];
             let lines: Vec<LineInst> = mesh
                 .lines
                 .iter()
-                .filter(|l| selected.contains(&l.source))
+                .filter(|l| hit(l.source, l.owner))
                 .map(|l| l.p)
-                .chain(mesh.conds.iter().filter(|c| selected.contains(&c.source)).map(|c| [c.p[0], c.p[1]]))
+                .chain(mesh.conds.iter().filter(|c| hit(c.source, c.owner)).map(|c| [c.p[0], c.p[1]]))
                 .map(|p| LineInst::new(p, hl, HIGHLIGHT))
                 .collect();
             gpu.sel_tris.set(&rs.device, &tris, "highlight faces");
@@ -741,7 +833,7 @@ impl Viewport {
         // Camera controls.
         // Left button is for selecting. Orbit: right-drag or Alt+left-drag.
         // Pan: middle-drag, Shift+right-drag or Alt+Shift+left-drag.
-        let d = if allow_orbit { response.drag_delta() } else { egui::Vec2::ZERO };
+        let d = response.drag_delta();
         let (alt, shift) = ui.input(|i| (i.modifiers.alt, i.modifiers.shift));
         let (orbit_button, pan_button) = if self.options.middle_orbit {
             (egui::PointerButton::Middle, egui::PointerButton::Secondary)
@@ -779,7 +871,7 @@ impl Viewport {
                 // along with it, on the plane through the target.
                 if let Some(pos) = response.hover_pos().filter(|_| self.options.zoom_to_mouse) {
                     let aspect = rect.width() as f64 / rect.height().max(1.0) as f64;
-                    let vp = self.camera.view_proj(aspect, self.radius);
+                    let vp = self.camera.view_proj(aspect, scene_radius(&self.model, self.radius));
                     let (o, dir) = ray(&vp, rect, pos);
                     let fwd = (self.camera.target - self.camera.eye()).normalize();
                     let den = dir.dot(fwd);
@@ -793,23 +885,38 @@ impl Viewport {
         }
 
         let aspect = rect.width() as f64 / rect.height().max(1.0) as f64;
-        let vp = self.camera.view_proj(aspect, self.radius);
-
-        let eye = self.camera.eye();
+        // Everything below works in mesh coordinates: picking, the shader.
+        let vp = self.camera.view_proj(aspect, scene_radius(&self.model, self.radius)) * self.model;
+        let to_mesh = self.model.inverse();
+        let eye = to_mesh.transform_point3(self.camera.eye());
+        let forward = to_mesh.transform_vector3(self.camera.target - self.camera.eye()).normalize();
         let light = (Vec3::new(-0.4, -1.0, -0.6)).normalize();
         let dark = ui.visuals().dark_mode;
         let u = Uniforms {
             view_proj: vp.as_mat4().to_cols_array_2d(),
             eye: [eye.x as f32, eye.y as f32, eye.z as f32, 1.0],
             light: [light.x, light.y, light.z, 0.0],
-            params: [self.options.bfc as u32 as f32, 0.0, self.options.lighting as u32 as f32, 0.0],
+            params: [self.options.bfc as u32 as f32, self.options.edge_scale, self.options.lighting as u32 as f32, self.options.cond_scale],
             highlight: [1.0, 0.75, 0.1, 0.45],
-            view: [size[0] as f32, size[1] as f32, (self.options.line_width * ppp).max(1.0), self.options.all_conds as u32 as f32],
+            view: [
+                size[0] as f32,
+                size[1] as f32,
+                (self.options.line_width * ppp).max(1.0),
+                (self.options.all_conds || self.options.force_all_conds) as u32 as f32,
+            ],
             cond: {
                 let [r, g, b] = self.options.cond_colour.map(|c| c as f32 / 255.0);
                 [r, g, b, self.options.cond_own_colour as u32 as f32]
             },
+            edge: {
+                let [r, g, b] = self.options.edge_colour.map(|c| c as f32 / 255.0);
+                [r, g, b, self.options.edge_own_colour as u32 as f32]
+            },
         };
+        if gpu.floor_key != (mesh_version, dark) {
+            gpu.floor_key = (mesh_version, dark);
+            gpu.floor.set(&rs.device, &floor_lines(mesh, dark), "floor");
+        }
         rs.queue.write_buffer(&gpu.uniforms, 0, bytemuck::bytes_of(&u));
 
         let targets = gpu.targets.as_ref().unwrap();
@@ -837,6 +944,9 @@ impl Viewport {
                 ..Default::default()
             });
             pass.set_bind_group(0, &gpu.bind_group, &[]);
+            if self.options.floor {
+                gpu.floor.draw_lines(&mut pass, &gpu.lines);
+            }
             if self.options.faces {
                 gpu.opaque.draw(&mut pass, &gpu.tri_opaque);
                 if self.options.face_wires {
@@ -863,7 +973,7 @@ impl Viewport {
         if let Some(id) = gpu.texture_id {
             ui.painter().image(id, rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
         }
-        ViewResult { response, rect, view_proj: vp, eye, forward: (self.camera.target - eye).normalize() }
+        ViewResult { response, rect, view_proj: vp, eye, forward }
     }
 }
 

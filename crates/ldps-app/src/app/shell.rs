@@ -150,7 +150,7 @@ impl App {
         use Action::*;
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button("File", |ui| {
-                for a in [New, Open] {
+                for a in [New, Open, ImportLego] {
                     self.menu_item(ui, a);
                 }
                 ui.menu_button("Open recent", |ui| {
@@ -200,6 +200,7 @@ impl App {
                     self.menu_item(ui, a);
                 }
                 self.menu_item(ui, ToggleMoveAdjacent);
+                self.menu_item(ui, ToggleInline);
                 ui.separator();
                 self.menu_item(ui, CommandPalette);
                 self.menu_item(ui, Settings);

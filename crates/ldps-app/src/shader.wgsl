@@ -9,6 +9,8 @@ struct Uniforms {
     view: vec4<f32>,
     // Conditional lines: rgb, and a = 1 to draw them all in this colour.
     cond: vec4<f32>,
+    // Edge lines: the same.
+    edge: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> u: Uniforms;
 
@@ -124,7 +126,10 @@ fn vs_line(v: LineIn, @builtin(vertex_index) vi: u32) -> LineOut {
     let end = ends[vi];
     let side = sides[vi];
     // Highlights are wider; face wires (kind 3) are hairlines.
-    let width = select(u.view.z * select(1.0, 1.8, v.kind == 2u), max(u.view.z * 0.5, 1.0), v.kind == 3u);
+    // params.y and params.w widen edge and conditional lines in the select
+    // modes that pick them.
+    let kind_scale = select(select(1.0, u.params.w, v.kind == 1u), u.params.y, v.kind == 0u);
+    let width = select(u.view.z * select(kind_scale, 1.8, v.kind == 2u), max(u.view.z * 0.5, 1.0), v.kind == 3u);
     var p = select(ca, cb, end > 0.5);
     // Widen sideways and extend the ends by half the width, so joints close.
     let off = (nrm * side + dir * (end * 2.0 - 1.0)) * width * 0.5;
@@ -133,7 +138,8 @@ fn vs_line(v: LineIn, @builtin(vertex_index) vi: u32) -> LineOut {
     o.clip = p;
     // Conditional lines may have a colour of their own (keeping any fading).
     let own = v.kind == 1u && u.cond.a > 0.5;
-    o.color = select(v.color, vec4<f32>(u.cond.rgb, v.color.a), own);
+    let own_edge = v.kind == 0u && u.edge.a > 0.5;
+    o.color = select(select(v.color, vec4<f32>(u.cond.rgb, v.color.a), own), vec4<f32>(u.edge.rgb, v.color.a), own_edge);
     return o;
 }
 

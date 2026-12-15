@@ -23,7 +23,7 @@ pub enum MouseScheme {
 }
 
 /// The current settings version, for `Settings::migrate`.
-const SETTINGS_VERSION: u32 = 1;
+const SETTINGS_VERSION: u32 = 2;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -74,10 +74,23 @@ pub struct Settings {
     pub show_vertex_dots: bool,
     /// Statistics (view, file, counts) in the 3D view's corner.
     pub show_stats: bool,
+    /// Clicks and boxes also pick what is hidden behind faces.
+    pub xray: bool,
+    /// Edit in place: a click on a subfile of your own (not a library file)
+    /// switches to editing it, inside the part.
+    pub inline_edit: bool,
+    /// The 3D view's sidebar (as in Blender), and its tab: 0 Item, 1 Tool, 2 View.
+    pub sidebar: bool,
+    pub sidebar_tab: u8,
     pub line_width: f32,
     pub ortho_views: bool,
     pub cond_own_colour: bool,
     pub cond_colour: [u8; 3],
+    /// Draw edge lines (type 2) in `edge_colour` rather than their LDraw edge colour.
+    pub edge_own_colour: bool,
+    pub edge_colour: [u8; 3],
+    /// A floor with a stud grid under the part.
+    pub show_floor: bool,
     pub vertex_marker_size: f32,
     pub pick_radius: f32,
 
@@ -95,6 +108,13 @@ pub struct Settings {
     pub edger_flat_deg: f64,
     pub unify_tolerance: f64,
     pub rectifier_flat_deg: f64,
+
+    // Import from LEGO instructions (tex2ldraw)
+    /// How to run tex2ldraw's command line: empty finds it (tex2ldraw-cli,
+    /// tex2ldraw.exe cli, or a tex2ldraw checkout next to this one).
+    pub tex2ldraw_command: String,
+    /// Where imported parts are saved: parts/ and parts/s/ inside it.
+    pub import_folder: String,
 }
 
 impl Default for Settings {
@@ -120,7 +140,7 @@ impl Default for Settings {
             invert_zoom: false,
             zoom_to_mouse: true,
             move_adjacent: true,
-            background_dark: [30, 32, 38],
+            background_dark: [58, 61, 68],
             background_light: [232, 234, 238],
             show_edges: true,
             show_conds: true,
@@ -129,10 +149,17 @@ impl Default for Settings {
             show_face_wires: true,
             show_vertex_dots: false,
             show_stats: true,
+            xray: false,
+            inline_edit: true,
+            sidebar: true,
+            sidebar_tab: 0,
             line_width: 1.5,
             ortho_views: true,
             cond_own_colour: true,
             cond_colour: [70, 140, 255],
+            edge_own_colour: true,
+            edge_colour: [12, 12, 14],
+            show_floor: true,
             vertex_marker_size: 4.0,
             pick_radius: 8.0,
             coord_decimals: 4,
@@ -146,6 +173,8 @@ impl Default for Settings {
             edger_flat_deg: 0.5,
             unify_tolerance: 0.001,
             rectifier_flat_deg: 0.5,
+            tex2ldraw_command: String::new(),
+            import_folder: String::new(),
         }
     }
 }
@@ -187,6 +216,10 @@ impl Settings {
         if self.version < 1 && self.main_colour == 71 {
             // 71 was the old default; colour 16 now shows LDraw's own yellow.
             self.main_colour = 16;
+        }
+        if self.version < 2 && self.background_dark == [30, 32, 38] {
+            // The old near-black default hid the (dark) edge lines.
+            self.background_dark = [58, 61, 68];
         }
         self.version = SETTINGS_VERSION;
     }

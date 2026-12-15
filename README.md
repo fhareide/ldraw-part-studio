@@ -75,13 +75,56 @@ cargo run --release -p ldps-app -- path/to/part.dat
   conditional lines say so), lighting.
 - **3D view header** (as in Blender): what a click picks (vertices 1, edge
   lines 2, conditional lines 3, faces and subfiles 4, everything 5;
-  Shift-click combines types), the View, Select and Geometry menus, grid step,
+  Shift-click combines types), grid step, X-ray (Alt+Z: pick through faces),
   Persp/Ortho (O), an **Overlays** popover (edge and conditional lines, wires
   on faces, BFC colours, dots on all vertices (V), axis gizmo, the part around
   a subfile, statistics) and shading buttons: wireframe, solid, solid smooth
   (Unlit is in View > Shading). The normal view is solid with thin wires on
   every face.
+- **Edit in place** (E, the header button after the select icons): a click
+  on a subfile of your own (open in a tab or next to the part; never a library
+  file or primitive) switches the editor to that file and selects there; the
+  text editor, selection and undo follow, and the camera stays where it is.
+  The subfile is drawn where its copy sits, with the rest of the part solid
+  around it. A click on the part goes back; a click on another copy of the
+  same subfile edits that copy. Library files and primitives belong to the
+  file that references them.
+  Every copy of the subfile changes as you edit, and shows the selection
+  and the selected vertices too.
+- **Select modes:** Vertex, Edge and Face (keys 1–3), as in any 3D program,
+  then the LDraw line types 2 (edge lines) and 5 (conditional lines) (keys 4
+  and 5), and Everything (6). An edge is any side of a triangle or quad, or any
+  line. Picking it selects its two vertices, so Move carries both, and the
+  faces and lines that share them follow. Selected edges are drawn bold.
+- **Move, rotate and scale** as in Blender:
+  - **Keys:** G, R and S start a move, turn or scale with the mouse. G, R and S switch between them while it runs. A click or Enter keeps the change; Esc or a right-click cancels it.
+  - **Axis locks:** X, Y or Z locks to that axis in the file's own axes. Pressing it again locks to the same axis in the chosen orientation (Normal while that is Global), and a third press removes the lock. Shift+X/Y/Z locks to the plane of the other two axes.
+  - **Guide line:** a locked axis shows a line through the selection, with ticks where a move can land and longer ticks every stud (20 LDU).
+  - **Snapping:** moves follow the grid, turns go in 15° steps and scales in steps of 0.1. Shift gives finer steps (a tenth of the grid, 1°, 0.01); Ctrl gives no steps.
+- **Draw** (D, or the pen button), like Blender's Poly Build:
+  - **Faces from edges:** a click near an open edge (a face's border, or an edge line with no face) adds a triangle from it, with a preview. The next click on the triangle's new side makes the pair a quad when the four points are flat.
+  - **Lines:** away from open edges, clicks draw a chain of edge lines. Enter, a right-click or Esc ends the chain.
+  - **Extrude:** dragging an open edge pulls out a quad.
+  - **Fill and bridge:** F fills the next face along a hole. B on one edge and then B on another bridges the two.
+  - **Delete:** Shift+click deletes the line or face under the pointer.
+  - **Snapping:** points snap to vertices, then to edges and their middles, then to the grid on the working plane. Ctrl turns snapping off, X/Y/Z lock the direction from the last point, and a typed number sets the length.
+  - **Working plane:** by default, the face under the pointer, otherwise the world plane facing the view. It can also be a fixed world plane, the selection's plane, or a picked face. A patch of grid shows it around the pointer.
+  - **Edge lines:** new faces get edge lines on open edges and folds, and conditional lines on gentle folds. Lines that end up inside a flat surface are removed.
+- **Gizmo** on the selection: arrows to move, rings to rotate, or handles to scale. Drag one to work along that axis; the middle handle moves freely, scales evenly, or (the outer ring) turns about the view.
+  - **Switching:** the header buttons or Shift+G/R/S pick the gizmo, and picking the one shown hides it.
+  - **Orientation:** Global (the file's axes), Local (a selected subfile's own axes) or Normal (along the selected faces' normal, with X along a selected edge). Pick it in the header, press comma, or click its name under the gizmo.
+- **Select modes change the view** (as in Blender): vertex mode puts a clear
+  dot on every vertex (faint where hidden behind faces); edge line and
+  conditional line modes draw those lines wider (conditional line mode shows
+  every one, so hidden ones can be picked); face mode puts a dot in the middle
+  of every triangle and quad.
 - **Axis gizmo** in the top-right corner: click an axis to look along it.
+- **Vertex window:** selecting vertices shows a floating box below the gizmo
+  with X, Y and Z (the middle point for several). Enter or a drag moves them.
+  With one vertex it says how many lines use it; with two, their distance.
+- **Subfile vertices:** in vertex mode the corners drawn by subfiles, library
+  files and primitives included, show as hollow rings. They can be picked to
+  measure, build faces from or fit primitives to, but they are read-only.
 - **Adjust last tool:** after Edger, Unificator, Rectifier, Slice or
   Intersector runs from a menu, its options float over the bottom left of the
   3D view; changing one runs the tool again in place of its last step.
@@ -225,6 +268,24 @@ only new points.
 
 The building tools can add edge and conditional lines to the faces they make,
 with the edger's angle, in the same undo step.
+
+### Import from LEGO instructions
+
+**File > Import from LEGO instructions** (Ctrl+Shift+I) finds parts in LEGO's Building Instructions that are not yet in LDraw and turns their base mesh into a new part. It works with [tex2ldraw](https://github.com/fhareide/tex2ldraw-releases), which does the search and the download.
+
+- **Search** by part (number, name, print or set) or by set, as you type. Results show element photos. Moulds that LDraw lacks are listed first and marked, and a check box can hide the ones LDraw already has.
+  - The search runs in Part Studio, over an index tex2ldraw writes: `tex2ldraw-cli index`, about 13 MB, kept in the settings folder. Each search takes about 10 ms.
+  - tex2ldraw writes the index again in the background when it is a day old, or when you press **Update index**.
+- **Pick an element** and choose **Import base mesh**. The part opens in unsaved tabs, in `parts/` and `parts/s/` of the work folder:
+  - LEGO's mesh is welded;
+  - each moulded colour becomes a subpart, referenced in its colour, with edge lines on the borders between colours;
+  - generated studs become `stud.dat`;
+  - flat triangle pairs become quads;
+  - edge and conditional lines are added by fold angle.
+- **Prints stay in tex2ldraw.** Only the plain mould is imported.
+- **Settings > General > Import from LEGO instructions** sets the tex2ldraw command and the work folder.
+  - When the command is empty, Part Studio looks for `tex2ldraw-cli` on the PATH, then a `tex2ldraw` checkout with its `.venv` next to Part Studio, then `tex2ldraw cli`.
+  - It asks for the work folder on the first import if none is set.
 
 ### Subfile tools
 

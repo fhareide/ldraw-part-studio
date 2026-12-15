@@ -41,6 +41,8 @@ pub(super) struct Tab {
     /// `Mesh::instances`, or else the first copy from `root_line` of the part.
     pub instance: Option<usize>,
     pub root_line: Option<u32>,
+    /// Or the copy placed exactly here (set when editing in place).
+    pub instance_xf: Option<ldps_core::mesh::Affine>,
     /// A library file: the user has to unlock it before editing.
     pub locked: bool,
     /// Set for every tab except the one being edited.
@@ -61,7 +63,7 @@ impl Default for Tabs {
 
 impl Tab {
     fn new(id: u64) -> Tab {
-        Tab { id, root: None, ref_name: None, instance: None, root_line: None, locked: false, stash: None }
+        Tab { id, root: None, ref_name: None, instance: None, root_line: None, instance_xf: None, locked: false, stash: None }
     }
 }
 
@@ -152,6 +154,7 @@ impl App {
             return;
         }
         self.finish_grab(false);
+        self.tools.draw.reset();
         let s = self.stash();
         self.tabs.current_mut().stash = Some(s);
         self.tabs.active = i;
@@ -262,6 +265,23 @@ impl App {
         self.saved_text = String::new();
     }
 
+    /// Open a new part and its subparts, none saved yet: the first file is
+    /// the part, the rest are subfiles drawn inside it. Each is (reference
+    /// name, path it will be saved at, text).
+    pub(super) fn open_built_files(&mut self, files: Vec<(String, PathBuf, String)>) {
+        let mut it = files.into_iter();
+        let Some((_, path, text)) = it.next() else { return };
+        let id = self.new_tab_id();
+        let main = self.push_tab(Tab::new(id), Some(path), text, Eol::CrLf);
+        self.saved_text = String::new();
+        for (name, path, text) in it {
+            self.new_subfile_tab(&name, path, text, None);
+        }
+        let main = self.tabs.index_of(id).unwrap_or(main);
+        self.activate(main);
+        self.rebuild();
+    }
+
     /// An unused subpart name next to the root part: `s\<part>s01.dat`, and
     /// the path it will be saved at.
     pub(super) fn free_subpart_name(&self) -> Option<(String, PathBuf)> {
@@ -324,6 +344,7 @@ impl App {
         self.cache.clear();
         if orphaned {
             self.tabs.current_mut().instance = None;
+            self.tabs.current_mut().instance_xf = None;
         }
         self.rebuild();
     }
@@ -372,6 +393,7 @@ impl App {
                 t.root = Some(tree);
                 t.ref_name = Some(name);
                 t.instance = None;
+                t.instance_xf = None;
                 t.root_line = root_line;
             }
             if i == self.tabs.active {
@@ -396,6 +418,66 @@ impl App {
         }
     }
 
+    /// Edit in place: switch to the file a piece of the 3D view belongs to
+    /// (an owner of the mesh), keeping the camera where it is.
+    pub(super) fn edit_owner(&mut self, k: u32) {
+        let Some(o) = self.mesh.owners.get(k as usize).cloned() else { return };
+        let camera = self.viewport.camera;
+        match o.file {
+            // The part at the top of this tree.
+            None => {
+                if let Some(i) = self.tabs.current().root.and_then(|r| self.tabs.index_of(r)) {
+                    self.activate(i);
+                }
+            }
+            Some(name) => self.open_in_place(&name, o.root_line, o.xf),
+        }
+        self.viewport.keep_camera(camera);
+        self.set_status(format!("Editing {}", self.tab_title(self.tabs.active)));
+    }
+
+    /// Open a subfile of this tree's part, drawn around the copy placed at `xf`.
+    fn open_in_place(&mut self, name: &str, root_line: Option<u32>, xf: ldps_core::mesh::Affine) {
+        let tree = self.tabs.tree_id();
+        let root_idx = self.tabs.index_of(tree).unwrap_or(self.tabs.active);
+        let local = base_dir(self.tab_path(root_idx), None)
+            .map(|d| d.join(name.replace('/', std::path::MAIN_SEPARATOR_STR)))
+            .filter(|p| p.is_file());
+        let found = (0..self.tabs.list.len()).find(|&i| {
+            let t = &self.tabs.list[i];
+            (t.root == Some(tree) && t.ref_name.as_deref() == Some(name))
+                || local.as_ref().is_some_and(|l| self.tab_path(i).is_some_and(|p| same_file(p, l)))
+        });
+        let place = |t: &mut Tab| {
+            t.root = Some(tree);
+            t.ref_name = Some(name.to_string());
+            t.instance = None;
+            t.instance_xf = Some(xf);
+            t.root_line = root_line;
+        };
+        if let Some(i) = found {
+            place(&mut self.tabs.list[i]);
+            if i == self.tabs.active {
+                self.rebuild();
+            } else {
+                self.activate(i);
+            }
+            return;
+        }
+        let Some(path) = local else {
+            self.set_status(format!("{name} is not open and not next to the part"));
+            return;
+        };
+        match read_ldraw(&path) {
+            Ok((text, eol)) => {
+                let mut tab = Tab::new(self.new_tab_id());
+                place(&mut tab);
+                self.push_tab(tab, Some(path), text, eol);
+            }
+            Err(e) => self.set_status(format!("Could not open {}: {e}", path.display())),
+        }
+    }
+
     /// Draw around the next or previous copy of the subfile.
     pub(super) fn cycle_instance(&mut self, step: isize) {
         let n = self.mesh.instances.len() as isize;
@@ -404,6 +486,7 @@ impl App {
             return;
         }
         self.tabs.current_mut().instance = Some((cur as isize + step).rem_euclid(n) as usize);
+        self.tabs.current_mut().instance_xf = None;
         self.rebuild();
         self.viewport.reframe();
     }
@@ -431,7 +514,8 @@ impl App {
             .filter(|_| self.viewport.options.context)
             .and_then(|id| self.tabs.list.iter().find(|t| t.id == id))
             .and_then(|t| t.stash.as_deref());
-        let focus = root.and(cur.ref_name.clone()).map(|name| Focus { name, index: cur.instance, root_line: cur.root_line });
+        let focus =
+            root.and(cur.ref_name.clone()).map(|name| Focus { name, index: cur.instance, root_line: cur.root_line, xf: cur.instance_xf });
         let root_base = root.and_then(|s| base_dir(s.path.as_deref(), None));
         let mut builder = MeshBuilder {
             library: self.library.as_deref(),

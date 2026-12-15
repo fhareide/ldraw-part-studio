@@ -16,3 +16,4 @@ serde.workspace = true
 serde_json.workspace = true
 rayon.workspace = true
 clap.workspace = true
+png = "0.18"

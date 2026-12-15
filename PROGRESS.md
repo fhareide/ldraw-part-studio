@@ -49,6 +49,9 @@ These pass their tests but have not been clicked through in the running app:
 - [ ] Axis gizmo clicks; statistics corner
 - [ ] Adjust last tool box: changing an option re-runs the tool as one step
 - [ ] Enter applies the Selection panel fields
+- [ ] Picking only what can be seen; X-ray (Alt+Z) picks through
+- [ ] Edit in place: click into a subfile, back to the part, another copy;
+      nested subfiles; camera stays put
 
 ## To do
 
