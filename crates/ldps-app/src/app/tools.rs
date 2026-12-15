@@ -1569,8 +1569,8 @@ impl App {
             let enter = ui
                 .horizontal(|ui| {
                     let mut enter = false;
-                    for k in 0..3 {
-                        enter |= drag(ui, &mut self.tools.move_by[k]);
+                    for v in &mut self.tools.move_by {
+                        enter |= drag(ui, v);
                     }
                     enter
                 })
