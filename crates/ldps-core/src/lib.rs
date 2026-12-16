@@ -5,10 +5,12 @@
 //! - [`round`]: rounding coordinates and matrices.
 //! - [`check`]: part checks with fixes expressed as text edits.
 //! - [`header`]: the official header.
+//! - [`clipboard`]: lines to and from the system clipboard.
 //! - [`tracker`]: the Parts Tracker's submission rules.
 //! - [`library`], [`colours`]: the parts library on disk and LDConfig colours.
 
 pub mod check;
+pub mod clipboard;
 pub mod colours;
 pub mod construct;
 pub mod decimal;

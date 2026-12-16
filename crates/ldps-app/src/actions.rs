@@ -60,6 +60,9 @@ actions! {
 
     Undo: "Undo", "Edit", k(CMD, Key::Z);
     Redo: "Redo", "Edit", k(CMD, Key::Y);
+    Cut: "Cut", "Edit", k(CMD, Key::X);
+    Copy: "Copy", "Edit", k(CMD, Key::C);
+    Paste: "Paste", "Edit", k(CMD, Key::V);
     Delete: "Delete", "Edit", k(NONE, Key::Delete);
     Duplicate: "Duplicate lines", "Edit", k(CMD, Key::D);
     Hide: "Hide selected", "Edit", k(NONE, Key::H);

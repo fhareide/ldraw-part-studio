@@ -356,6 +356,15 @@ Every 3D edit is written back to the text as line edits and is one undo step
 - **Tools:** Add (Shift+A, below) for new lines and faces;
   Merge (M) onto the first vertex; Snap to grid; Flip (W) winding, or
   INVERTNEXT for subfiles; Delete.
+- **Copy, cut and paste** ([decisions](docs/clipboard-decisions.md)):
+  Ctrl+C, Ctrl+X and Ctrl+V in the 3D view (also in the Edit menu and the
+  right-click menu) go through the system clipboard as plain LDraw lines, so
+  lines copied in the text editor or another program paste into the view,
+  and the other way round. A copy in vertex mode takes the lines that use
+  the selected vertices. A paste goes in after the selection (at the end
+  with nothing selected) as one undo step, and the pasted lines are
+  selected. A whole file pasted loses its header lines; text with no LDraw
+  line in it is not pasted. The keys can be changed in Settings.
 - **Selection panel:** numeric move, rotate, scale and mirror about the
   selection centre, and exact vertex coordinates. Mirroring flips polygon
   winding to keep BFC; subfile references need no change.

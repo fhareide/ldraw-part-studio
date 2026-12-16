@@ -24,6 +24,8 @@ struct Harness {
     rect: Rect,
     pointer: Pos2,
     mods: Modifiers,
+    /// The last text the app put on the clipboard.
+    copied: Option<String>,
 }
 
 fn part(body: &str) -> String {
@@ -55,6 +57,7 @@ impl Harness {
             rect,
             pointer: pos2(5.0, 5.0),
             mods: Modifiers::NONE,
+            copied: None,
         };
         h.frame(vec![Event::PointerMoved(h.pointer)]);
         h
@@ -80,6 +83,11 @@ impl Harness {
             let v = ViewResult { response, rect, view_proj: vp, eye, forward };
             app.view_interaction(ui, &v);
         });
+        for c in &out.platform_output.commands {
+            if let egui::OutputCommand::CopyText(t) = c {
+                self.copied = Some(t.clone());
+            }
+        }
         out.drop_without_applying_deltas();
     }
 
@@ -1716,4 +1724,92 @@ fn shift_click_picks_two_of_three_joined_edge_lines() {
     h.time += 1.0; // not a double-click (that is a loop select)
     h.click_with(h.at([6.0, 40.0, 0.0]), Modifiers::SHIFT);
     assert_eq!(h.app.sel.lines, [first].into(), "Shift+click again takes one off: {}", h.app.status);
+}
+
+/// The square face and an edge line under it.
+const FACE_AND_EDGE: &str = "4 16 0 0 0 40 0 0 40 40 0 0 40 0\n2 24 0 0 0 40 0 0\n";
+
+#[test]
+fn ctrl_c_copies_and_ctrl_v_pastes_after_the_selection_as_one_step() {
+    let mut h = Harness::new(FACE_AND_EDGE);
+    let (face, edge) = (h.app.doc.lines.len() - 2, h.app.doc.lines.len() - 1);
+    h.app.sel.lines = [face].into();
+    h.frame(vec![Event::Copy]);
+    assert_eq!(h.copied.as_deref(), Some("4 16 0 0 0 40 0 0 40 40 0 0 40 0\n"), "{}", h.app.status);
+    // Paste after the edge line: the copy goes in under it and is selected.
+    h.app.sel.lines = [edge].into();
+    let before = h.app.text.clone();
+    h.frame(vec![Event::Paste(h.copied.clone().unwrap())]);
+    assert_eq!(h.count("4"), 2, "{}", h.app.status);
+    assert_eq!(h.app.doc.lines[edge + 1].raw, "4 16 0 0 0 40 0 0 40 40 0 0 40 0");
+    assert_eq!(h.app.sel.lines, [edge + 1].into(), "the pasted line is selected");
+    h.app.run(&h.ctx.clone(), Action::Undo);
+    assert_eq!(h.app.text, before, "one undo takes the whole paste away");
+}
+
+#[test]
+fn ctrl_x_cuts_and_a_paste_with_nothing_selected_goes_at_the_end() {
+    let mut h = Harness::new(FACE_AND_EDGE);
+    let face = h.app.doc.lines.len() - 2;
+    h.app.sel.lines = [face].into();
+    h.frame(vec![Event::Cut]);
+    assert_eq!(h.count("4"), 0, "the face is cut");
+    assert!(h.app.sel.lines.is_empty());
+    h.frame(vec![Event::Paste(h.copied.clone().unwrap())]);
+    assert_eq!(h.body(), vec!["2 24 0 0 0 40 0 0", "4 16 0 0 0 40 0 0 40 40 0 0 40 0"]);
+    assert_eq!(h.app.sel.lines, [h.app.doc.lines.len() - 1].into());
+}
+
+#[test]
+fn vertex_mode_copies_the_lines_that_use_the_vertex() {
+    let mut h = Harness::new(FACE_AND_EDGE);
+    h.app.sel.verts = vec![v(40.0, 40.0, 0.0)];
+    h.frame(vec![Event::Copy]);
+    assert_eq!(h.copied.as_deref(), Some("4 16 0 0 0 40 0 0 40 40 0 0 40 0\n"), "only the face uses that corner");
+}
+
+#[test]
+fn pasting_a_whole_file_leaves_its_header_out() {
+    let mut h = Harness::new(SQUARE);
+    let file = "0 Other part\r\n0 Name: other.dat\r\n0 Author: Someone\r\n0 !LDRAW_ORG Unofficial_Part\r\n\r\n\
+                0 BFC CERTIFY CCW\r\n\r\n0 // the body\r\n3 4 0 0 0 10 0 0 0 10 0\r\n";
+    let n = h.app.doc.lines.len();
+    h.frame(vec![Event::Paste(file.into())]);
+    assert_eq!(h.app.doc.lines.len(), n + 2, "{}", h.app.text);
+    assert_eq!(h.app.doc.lines[n].raw, "0 // the body");
+    assert_eq!(h.app.sel.lines, [n, n + 1].into());
+    assert_eq!(h.app.text.matches("0 Name:").count(), 1, "no second header");
+}
+
+#[test]
+fn text_that_is_not_ldraw_is_not_pasted() {
+    let mut h = Harness::new(SQUARE);
+    let before = h.app.text.clone();
+    h.frame(vec![Event::Paste("hello world".into())]);
+    assert_eq!(h.app.text, before);
+    assert!(h.app.status.contains("no LDraw lines"), "{}", h.app.status);
+}
+
+#[test]
+fn paste_from_the_menu_asks_for_the_clipboard_and_pastes_when_it_comes() {
+    let mut h = Harness::new(SQUARE);
+    let ctx = h.ctx.clone();
+    h.app.run(&ctx, Action::Paste);
+    h.frame(vec![]);
+    let n = h.app.doc.lines.len();
+    assert_eq!(h.count("4"), 1, "nothing yet");
+    h.frame(vec![Event::Paste("2 24 0 0 0 40 0 0\n".into())]);
+    assert_eq!(h.count("2"), 1, "{}", h.app.status);
+    assert_eq!(h.app.sel.lines, [n].into());
+}
+
+#[test]
+fn a_rebound_copy_key_works_and_ctrl_c_then_does_nothing() {
+    let mut h = Harness::new(FACE_AND_EDGE);
+    h.app.keymap.set(Action::Copy, Some(egui::KeyboardShortcut::new(Modifiers::ALT, Key::C)));
+    h.app.sel.lines = [h.app.doc.lines.len() - 1].into();
+    h.frame(vec![Event::Copy]);
+    assert_eq!(h.copied, None);
+    h.key_with(Key::C, Modifiers::ALT);
+    assert_eq!(h.copied.as_deref(), Some("2 24 0 0 0 40 0 0\n"));
 }
