@@ -398,9 +398,11 @@ impl App {
             self.review_load(picked, &ctx);
         }
         egui::Frame::NONE.inner_margin(egui::Margin::symmetric(8, 6)).show(ui, |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 let title = self.review.summaries.iter().find(|s| s.id == picked).map_or("Focus Parts".to_string(), |s| s.title.clone());
-                egui::ComboBox::from_id_salt("review-summary").selected_text(title).width(220.0).show_ui(ui, |ui| {
+                // Narrower in a narrow panel, leaving room for the buttons.
+                let w = (ui.available_width() - 110.0).clamp(120.0, 220.0);
+                egui::ComboBox::from_id_salt("review-summary").selected_text(title).width(w).show_ui(ui, |ui| {
                     for s in self.review.summaries.clone() {
                         if ui.selectable_label(s.id == picked, &s.title).clicked() {
                             self.review.picked = Some(s.id);
@@ -453,7 +455,11 @@ impl App {
                 words.iter().all(|w| hay.contains(w.as_str()))
             })
             .collect();
+        // A vertical scroll area grows to its content's width of the frame
+        // before: held to the panel's width, rows wrap instead of overflowing.
+        let w = ui.available_width();
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            ui.set_max_width(w);
             let mut section = None;
             for e in shown {
                 if section != Some(&e.section) {

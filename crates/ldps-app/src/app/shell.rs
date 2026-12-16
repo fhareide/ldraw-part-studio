@@ -22,6 +22,12 @@ pub struct ShellState {
     /// bar over the text of the file they belong to (or its part), and under
     /// File > Recover unsaved work.
     pub recovery: Vec<Autosave>,
+    /// The widths of the 3D view bar's two halves, last frame.
+    pub view_bar: [f32; 2],
+    /// The Build | Review switch: its width last frame, and where its
+    /// middle goes this frame.
+    switch_w: f32,
+    switch_x: f32,
 }
 
 #[derive(Default)]
@@ -272,20 +278,30 @@ impl App {
                 ui.separator();
                 self.menu_item(ui, ResetLayout);
             });
-            ui.menu_button("Help", |ui| {
+            let help = ui.menu_button("Help", |ui| {
                 for a in [Shortcuts, LdrawSpec] {
                     self.menu_item(ui, a);
                 }
                 ui.separator();
                 self.menu_item(ui, About);
             });
+            // The switch goes in the middle when it fits there; else just
+            // after the menus. The search field shrinks to its icon when
+            // the bar is short of room.
+            let menus = help.response.rect.right() + 8.0;
+            let bar = ui.max_rect();
+            let sw = if self.shell.switch_w > 0.0 { self.shell.switch_w } else { 180.0 };
+            let compact = bar.right() - menus < sw + 230.0 + 16.0;
+            let search = if compact { 36.0 } else { 230.0 };
+            let mid = bar.center().x;
+            self.shell.switch_x = if mid - sw / 2.0 >= menus && mid + sw / 2.0 + 8.0 <= bar.right() - search { mid } else { menus + sw / 2.0 };
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 // Looks like a search field; opens the command palette.
                 let key = self.keymap.text(CommandPalette);
-                let text = RichText::new(format!("🔍  Search commands      {key}")).weak();
+                let text = if compact { RichText::new("🔍").weak() } else { RichText::new(format!("🔍  Search commands      {key}")).weak() };
                 let r = ui
-                    .add(egui::Button::new(text).min_size(egui::vec2(230.0, 0.0)).fill(ui.visuals().extreme_bg_color))
-                    .on_hover_text("Find and run any command");
+                    .add(egui::Button::new(text).min_size(egui::vec2(search, 0.0)).fill(ui.visuals().extreme_bg_color))
+                    .on_hover_text(format!("Find and run any command ({key})"));
                 if r.clicked() {
                     self.queue(CommandPalette);
                 }
@@ -300,7 +316,8 @@ impl App {
         let bar = ui.min_rect();
         let ws = self.dock.ws;
         let mut pick = None;
-        egui::Area::new(egui::Id::unique("workspace switch")).pivot(egui::Align2::CENTER_CENTER).fixed_pos(bar.center()).show(ui.ctx(), |ui| {
+        let at = egui::pos2(self.shell.switch_x, bar.center().y);
+        let shown = egui::Area::new(egui::Id::unique("workspace switch")).pivot(egui::Align2::CENTER_CENTER).fixed_pos(at).show(ui.ctx(), |ui| {
             let v = ui.visuals().clone();
             egui::Frame::new()
                 .fill(v.extreme_bg_color)
@@ -330,6 +347,7 @@ impl App {
                     });
                 });
         });
+        self.shell.switch_w = shown.response.rect.width();
         if let Some(w) = pick {
             self.set_workspace(w);
         }
@@ -337,14 +355,8 @@ impl App {
 
     pub(super) fn status_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            let fresh = self.status_time.elapsed().as_secs() < 8;
-            // In Draw, once the last message is old, what a click would do.
-            if self.tools.draw.on && !fresh && !self.tools.draw.hint.is_empty() {
-                ui.label(RichText::new(&self.tools.draw.hint).weak());
-            } else {
-                let msg = RichText::new(&self.status);
-                ui.label(if fresh { msg } else { msg.weak() });
-            }
+            // The counts on the right first; the message gets the room left
+            // and is cut short (whole on hover) when a narrow window has too little.
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let errors = self.issues.iter().filter(|i| i.severity == ldps_core::Severity::Error).count();
                 let warnings = self.issues.iter().filter(|i| i.severity == ldps_core::Severity::Warning).count();
@@ -378,6 +390,19 @@ impl App {
                 let p = self.config.precision;
                 ui.label(RichText::new(format!("{}/{} decimals", p.coords, p.matrix)).weak())
                     .on_hover_text("Coordinate / matrix decimals (Settings > Precision)");
+                ui.separator();
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    let fresh = self.status_time.elapsed().as_secs() < 8;
+                    // In Draw, once the last message is old, what a click would do.
+                    let msg = if self.tools.draw.on && !fresh && !self.tools.draw.hint.is_empty() {
+                        RichText::new(&self.tools.draw.hint).weak()
+                    } else if fresh {
+                        RichText::new(&self.status)
+                    } else {
+                        RichText::new(&self.status).weak()
+                    };
+                    ui.add(egui::Label::new(msg).truncate());
+                });
             });
         });
     }

@@ -166,9 +166,56 @@ fn paint_type(p: &Painter, r: Rect, fg: Color32, faint: Color32, t: u8, verts: b
 
 impl App {
     /// The row above the 3D view.
+    /// The bar over the 3D view: the editing tools on the left, the view's
+    /// on the right. One row when both fit (by their widths last frame);
+    /// else the view's tools go on a row of their own, and a row that is
+    /// still too wide wraps.
     pub(super) fn view_header(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
+        let avail = ui.available_width();
+        let [left, right] = self.shell.view_bar;
+        if left + right + 12.0 <= avail {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                let l = ui.horizontal(|ui| self.view_header_left(ui)).response.rect.width();
+                let r = ui
+                    .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        self.view_header_right(ui);
+                        ui.min_rect().width()
+                    })
+                    .inner;
+                self.shell.view_bar = [l, r];
+            });
+            return;
+        }
+        let l = if left > avail {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                self.view_header_left(ui);
+            });
+            left
+        } else {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                self.view_header_left(ui);
+            })
+            .response
+            .rect
+            .width()
+        };
+        let wrap = right > avail;
+        let r = ui
+            .with_layout(egui::Layout::right_to_left(egui::Align::Min).with_main_wrap(wrap), |ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                self.view_header_right(ui);
+                ui.min_rect().width()
+            })
+            .inner;
+        self.shell.view_bar = [l, if wrap { right } else { r }];
+    }
+
+    /// Selection modes, Draw and Add, select everything, subfiles in place, the gizmos.
+    fn view_header_left(&mut self, ui: &mut egui::Ui) {
             let shift = ui.input(|i| i.modifiers.shift);
             let lines_mode = self.tools.mode == EditMode::Primitives;
             let key = |app: &App, a: Action| {
@@ -223,7 +270,9 @@ impl App {
                 key(self, Action::ToggleDraw)
             );
             let drawing = self.tools.draw.on && self.tools.draw.add.is_none();
-            if icon_button(ui, drawing, &tip, paint_pen).clicked() {
+            // Draw, Add and the gizmos are off in Review mode.
+            let edit = !self.reviewing();
+            if ui.add_enabled_ui(edit, |ui| icon_button(ui, drawing, &tip, paint_pen)).inner.clicked() {
                 self.queue(Action::ToggleDraw);
             }
             // Add (Shift+A): one button per kind; the running one is lit.
@@ -238,7 +287,7 @@ impl App {
                 ] {
                     let on = self.tools.draw.add == Some(kind);
                     let tip = format!("Add {}{}\nThe selected vertices first, then click the rest; stays on until Esc", kind.label().to_lowercase(), key(self, a));
-                    if icon_button(ui, on, &tip, |p, r, fg, faint| paint_add(p, r, fg, faint, kind)).clicked() {
+                    if ui.add_enabled_ui(edit, |ui| icon_button(ui, on, &tip, |p, r, fg, faint| paint_add(p, r, fg, faint, kind))).inner.clicked() {
                         self.queue(a);
                     }
                 }
@@ -305,7 +354,8 @@ impl App {
                 (Xform::Scale, Action::GizmoScale, "Scale gizmo: drag a handle to scale along it, the middle to scale evenly"),
             ] {
                 let tip = format!("{help}{}\nClick again to hide it", key(self, a));
-                if icon_button(ui, self.tools.gizmo == Some(kind), &tip, |p, r, fg, faint| paint_gizmo(p, r, fg, faint, kind)).clicked() {
+                let on = self.tools.gizmo == Some(kind);
+                if ui.add_enabled_ui(edit, |ui| icon_button(ui, on, &tip, |p, r, fg, faint| paint_gizmo(p, r, fg, faint, kind))).inner.clicked() {
                     self.queue(a);
                 }
             }
@@ -334,8 +384,14 @@ impl App {
                 .response
                 .on_hover_text("Pivot: what R, S, the gizmo and the Selection panel turn, scale and mirror about\nMiddle: the selection's middle. 3D cursor: the cursor (Shift+right-click, Shift+S)");
 
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
+    }
+
+    /// Right to left: shading, X-ray, overlays, projection, grid and snapping.
+    fn view_header_right(&mut self, ui: &mut egui::Ui) {
+            let key = |app: &App, a: Action| {
+                let k = app.keymap.text(a);
+                if k.is_empty() { String::new() } else { format!("  ({k})") }
+            };
                 self.shading_buttons(ui);
                 ui.add_space(4.0);
                 let tip = format!("X-ray: clicks and boxes also pick what is behind faces{}", key(self, Action::ToggleXray));
@@ -375,8 +431,6 @@ impl App {
                     .on_hover_text("Grid step for moving and snapping");
                 ui.add_space(2.0);
                 self.snap_buttons(ui);
-            });
-        });
     }
 
     /// Blender's magnet and its "Snap to" menu (right to left: menu, then magnet).
@@ -764,7 +818,9 @@ impl App {
 
     /// The sidebar's content.
     pub(super) fn sidebar(&mut self, ui: &mut egui::Ui) {
+        let w = ui.available_width();
         egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
+            ui.set_max_width(w);
             ui.add_space(4.0);
             match self.settings.sidebar_tab {
                 1 => self.tool_tab(ui),

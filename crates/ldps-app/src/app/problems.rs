@@ -47,6 +47,9 @@ impl App {
     /// Fix every problem of this type in the file, as one undo step. Fixes
     /// that touch the same line run in later rounds, as Fix all does.
     pub(super) fn fix_similar(&mut self, code: &str) {
+        if self.refuse_in_review() {
+            return;
+        }
         if self.tabs.current().locked {
             self.set_status("This is a library file: choose Edit anyway above the text to change it");
             return;
@@ -110,6 +113,8 @@ impl App {
 
     pub(super) fn problems_pane(&mut self, ui: &mut egui::Ui) {
         let p = Palette::new(ui.visuals().dark_mode);
+        // Review mode shows the problems but offers no fixes.
+        let review = self.reviewing();
         let (_, has_sel, only_sel, of_sel) = self.problem_rows();
         let (groups, rows) = self.problem_groups();
         let errors = self.issues.iter().filter(|i| i.severity == Severity::Error).count();
@@ -142,8 +147,8 @@ impl App {
             }
             let (mut fix_all, mut round, mut fold, mut unfold, mut copy) = (false, false, false, false, false);
             super::viewheader::more_menu(ui, |ui| {
-                fix_all = ui.button("Fix all").on_hover_text("Apply every automatic fix").clicked();
-                round = ui.button("Round all numbers").clicked();
+                fix_all = ui.add_enabled(!review, egui::Button::new("Fix all")).on_hover_text("Apply every automatic fix").clicked();
+                round = ui.add_enabled(!review, egui::Button::new("Round all numbers")).clicked();
                 ui.separator();
                 fold = ui.button("Fold all groups").clicked();
                 unfold = ui.button("Unfold all groups").clicked();
@@ -173,7 +178,9 @@ impl App {
             ui.label(RichText::new(if only_sel { "No problems in the selection." } else { "No problems found." }).weak());
         }
         let mut set = |a: Ask| ask = Some(a);
+        let w = ui.available_width();
         egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, 18.0, rows.len(), |ui, range| {
+            ui.set_max_width(w);
             for k in range {
                 match rows[k] {
                     Row::Group(g) => {
@@ -193,8 +200,9 @@ impl App {
                             if head.clicked() {
                                 set(Ask::Fold(g.code));
                             }
-                            head.context_menu(|ui| group_menu(ui, g.code, g.fixable > 0, all_of_type, &g.issues, &mut set));
+                            head.context_menu(|ui| group_menu(ui, g.code, g.fixable > 0 && !review, all_of_type, &g.issues, &mut set));
                             if g.fixable > 0
+                                && !review
                                 && ui
                                     .small_button(format!("Fix {}", g.fixable))
                                     .on_hover_text("Fix similar: fix every problem of this type")
@@ -226,7 +234,8 @@ impl App {
                                 set(Ask::Jump(l));
                             }
                             link.context_menu(|ui| {
-                                if let Some(f) = &is.fix
+                                if !review
+                                    && let Some(f) = &is.fix
                                     && ui.button(&f.label).clicked()
                                 {
                                     set(Ask::Fix(idx));
@@ -240,13 +249,14 @@ impl App {
                                 group_menu(
                                     ui,
                                     is.code,
-                                    self.issues.iter().any(|i| i.code == is.code && i.fix.is_some()),
+                                    !review && self.issues.iter().any(|i| i.code == is.code && i.fix.is_some()),
                                     all_of_type,
                                     &[],
                                     &mut set,
                                 );
                             });
-                            if let Some(f) = &is.fix
+                            if !review
+                                && let Some(f) = &is.fix
                                 && ui.small_button(&f.label).clicked()
                             {
                                 set(Ask::Fix(idx));

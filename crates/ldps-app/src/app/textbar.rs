@@ -85,6 +85,7 @@ impl App {
         let mut only = false;
         let mut go = None;
         let mut panel = false;
+        let review = self.reviewing();
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
             let keymap = &self.keymap;
@@ -94,7 +95,8 @@ impl App {
             };
             let b = |ui: &mut egui::Ui, text: &str, a: Action, paint: Icon| -> Option<Action> {
                 let t = tip(ui, text, a);
-                icon_button(ui, false, &t, paint).clicked().then_some(a)
+                // Editing buttons are off in Review mode.
+                ui.add_enabled_ui(!(review && a.edits()), |ui| icon_button(ui, false, &t, paint)).inner.clicked().then_some(a)
             };
             let undo_tip = self.history.undo_label().map_or("Nothing to undo".to_string(), |l| format!("Undo {l}"));
             let redo_tip = self.history.redo_label().map_or("Nothing to redo".to_string(), |l| format!("Redo {l}"));
@@ -124,7 +126,7 @@ impl App {
             ui.separator();
             act = act.or(b(ui, "Find and replace in the text", Action::FindText, icon::find));
             ui.separator();
-            let r = icon_button(ui, false, "Round the selected lines (shared corners move together)", icon::round);
+            let r = ui.add_enabled_ui(!review, |ui| icon_button(ui, false, "Round the selected lines (shared corners move together)", icon::round)).inner;
             egui::Popup::menu(&r).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
                 let key = tip(ui, "Round the selection", Action::RoundSelection);
                 if ui.button(key).clicked() {
@@ -145,7 +147,7 @@ impl App {
                     ui.close();
                 }
             });
-            let r = icon_button(ui, false, "Sort the selected lines (all, with none selected)", icon::sort);
+            let r = ui.add_enabled_ui(!review, |ui| icon_button(ui, false, "Sort the selected lines (all, with none selected)", icon::sort)).inner;
             egui::Popup::menu(&r).show(|ui| {
                 if ui.button("By line type, then colour").clicked() {
                     sort = Some(SortBy::Type);
@@ -164,7 +166,7 @@ impl App {
             act = act.or(b(ui, "Split the selected quads into triangles", Action::SplitQuads, icon::split));
             act = act.or(b(ui, "Join triangle pairs into quads (Rectifier)", Action::Rectifier, icon::to_quads));
             ui.separator();
-            let r = icon_button(ui, false, "Insert a new line after the cursor", icon::insert);
+            let r = ui.add_enabled_ui(!review, |ui| icon_button(ui, false, "Insert a new line after the cursor", icon::insert)).inner;
             egui::Popup::menu(&r).show(|ui| {
                 for (what, label) in [
                     (Insert::History, "History line (today, your name)"),

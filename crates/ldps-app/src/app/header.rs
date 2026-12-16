@@ -115,6 +115,11 @@ impl App {
     }
 
     pub(super) fn header_pane(&mut self, ui: &mut egui::Ui) {
+        // Shown, not changed, in Review mode.
+        ui.add_enabled_ui(!self.reviewing(), |ui| self.header_pane_inner(ui));
+    }
+
+    fn header_pane_inner(&mut self, ui: &mut egui::Ui) {
         self.header_sync();
         let has_header = !HeaderFields::read(&self.doc).1.all().is_empty();
         if !has_header {
@@ -126,8 +131,10 @@ impl App {
         }
         let mut tidy = false;
         let mut add_history = false;
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(self.header_file_name().unwrap_or_else(|| "Unsaved file".into())).weak());
+        let shown = self.header_file_name().unwrap_or_else(|| "Unsaved file".into());
+        // The menu on the right; the path takes the rest, cut short (whole
+        // on hover) so a long one never makes the panel wider than it is.
+        ui.horizontal(|ui| ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             super::viewheader::more_menu(ui, |ui| {
                 if ui.button("Tidy header").on_hover_text("Standard order, with a blank line between groups").clicked() {
                     tidy = true;
@@ -138,7 +145,10 @@ impl App {
                     ui.close();
                 }
             });
-        });
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.add(egui::Label::new(egui::RichText::new(&shown).weak()).truncate()).on_hover_text(&shown);
+            });
+        }));
         ui.separator();
 
         let file = self.header_file_name();
@@ -159,7 +169,11 @@ impl App {
             st.history.push(HistoryEntry { date: today(), who, text: String::new() });
         }
 
+        // A vertical scroll area grows to its content's width of the frame
+        // before: held to the panel's width, rows wrap instead of overflowing.
+        let w = ui.available_width();
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            ui.set_max_width(w);
             egui::Grid::new("header-grid").num_columns(2).spacing([8.0, 6.0]).striped(false).show(ui, |ui| {
                 label(ui, "Description", "The first line. '~' for subparts, '=' for aliases, '|' for third-party parts");
                 wide(ui, &mut st.fields.title, "Brick  2 x  4");
@@ -192,7 +206,8 @@ impl App {
                     Some(mut o) => {
                         let was = o.clone();
                         ui.vertical(|ui| {
-                            ui.horizontal(|ui| {
+                            // Both rows wrap in a narrow panel.
+                            ui.horizontal_wrapped(|ui| {
                                 ui.checkbox(&mut o.unofficial, "Unofficial");
                                 egui::ComboBox::from_id_salt("hdr-type").selected_text(o.kind.replace('_', " ")).show_ui(ui, |ui| {
                                     for t in TYPES {
@@ -226,7 +241,7 @@ impl App {
                                     }
                                 }
                             });
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 for q in QUALIFIERS {
                                     let mut on = o.qualifiers.iter().any(|x| x == q);
                                     // The deprecated one only shows when it is set.

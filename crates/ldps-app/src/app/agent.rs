@@ -561,6 +561,9 @@ impl App {
         if self.tabs.current().locked {
             return Err("this is a library file, locked".into());
         }
+        if self.reviewing() {
+            return Err("Part Studio is in Review mode, which is for looking: ask the user to switch to Build".into());
+        }
         self.commit(lines.join("\n"), &format!("Agent: {label}"));
         Ok(self.agent_status())
     }

@@ -49,6 +49,7 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_title("LDraw Part Studio")
             .with_inner_size([1400.0, 860.0])
+            .with_min_inner_size([720.0, 440.0])
             .with_icon(logo_icon()),
         ..Default::default()
     };

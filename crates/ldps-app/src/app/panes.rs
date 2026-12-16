@@ -413,7 +413,7 @@ impl App {
                 .unwrap_or_default(),
             _ => vec![],
         };
-        let locked = self.tabs.current().locked;
+        let locked = self.tabs.current().locked || self.settings.workspace == crate::dock::Workspace::Review;
         let is_ref =
             |doc: &ldps_core::Document, i: usize| matches!(doc.lines.get(i).map(|l| &l.kind), Some(ldps_core::model::Kind::Ref(_)));
         // Scroll bars that always keep their room, so the text never shifts.
@@ -935,7 +935,9 @@ impl App {
     }
 
     fn history_pane(&mut self, ui: &mut egui::Ui) {
+        let w = ui.available_width();
         egui::ScrollArea::vertical().auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
+            ui.set_max_width(w);
             if let Some(n) = self.history_list(ui) {
                 self.history_go(n);
             }
@@ -1086,7 +1088,9 @@ impl App {
         ui.separator();
         let mut insert: Option<String> = None;
         let row_h = ui.text_style_height(&egui::TextStyle::Body) + 4.0;
+        let w = ui.available_width();
         egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, row_h, n, |ui, rows| {
+            ui.set_max_width(w);
             for k in rows {
                 let e = &entries[self.panes.lib_filtered[k]];
                 let selected = self.panes.lib_selected.as_deref() == Some(e.name.as_str());
@@ -1284,6 +1288,9 @@ impl App {
 
     /// Give a row of the text another colour number.
     pub(super) fn set_row_colour(&mut self, view: Option<&super::inline::View>, shown: Option<&str>, row: usize, code: u32) {
+        if self.refuse_in_review() {
+            return;
+        }
         let shown = shown.unwrap_or(&self.text).to_string();
         let mut lines: Vec<String> = shown.split('\n').map(String::from).collect();
         let Some(line) = lines.get_mut(row) else { return };

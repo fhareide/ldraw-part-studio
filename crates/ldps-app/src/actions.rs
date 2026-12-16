@@ -20,6 +20,20 @@ macro_rules! actions {
                 match self { $(Action::$name => $label),* }
             }
 
+            /// Whether the command changes the file or starts a new one to
+            /// edit: these are off in Review mode, which is for looking.
+            pub fn edits(self) -> bool {
+                match self {
+                    Action::CursorToSelected | Action::CursorToOrigin | Action::NextOrientation => false,
+                    Action::Measure | Action::FindTJunctions => false,
+                    Action::New | Action::ImportLego | Action::PrintInTex2ldraw => true,
+                    Action::Undo | Action::Redo | Action::Cut | Action::Paste | Action::Delete | Action::Duplicate => true,
+                    Action::ToggleComment | Action::ReplaceText | Action::MoveLinesUp | Action::MoveLinesDown => true,
+                    Action::ToggleMoveAdjacent | Action::ToggleSnap => true,
+                    _ => matches!(self.group(), "Geometry" | "Add" | "Merge" | "Snap" | "Tools"),
+                }
+            }
+
             /// The menu or area the command belongs to, for grouping.
             pub fn group(self) -> &'static str {
                 match self { $(Action::$name => $group),* }
@@ -330,5 +344,21 @@ mod tests {
         assert_eq!(km.shortcut(Action::Save), None);
         km.set(Action::Save, Action::Save.default_shortcut());
         assert!(km.overrides.is_empty());
+    }
+
+    #[test]
+    fn review_mode_keeps_looking_and_drops_editing() {
+        for a in [Action::Move, Action::ToggleDraw, Action::Extrude, Action::AddQuad, Action::Merge, Action::Edger, Action::FixAll]
+            .into_iter()
+            .chain([Action::Delete, Action::Paste, Action::Undo, Action::SelectionToCursor, Action::New, Action::GizmoMove])
+        {
+            assert!(a.edits(), "{a:?} should be off in Review");
+        }
+        for a in [Action::Copy, Action::FindText, Action::SelectAll, Action::FrameAll, Action::ToggleEdges, Action::Measure]
+            .into_iter()
+            .chain([Action::FindTJunctions, Action::Open, Action::Save, Action::ModeBuild, Action::ModePrimitives, Action::Hide])
+        {
+            assert!(!a.edits(), "{a:?} should stay on in Review");
+        }
     }
 }

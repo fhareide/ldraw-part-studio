@@ -438,13 +438,16 @@ impl App {
         }
         let mut doc = self.doc.clone();
         doc.apply(edits);
+        let before = self.version;
         // Edits of whole lines need no parsing again; anything else does.
         if edits.iter().all(|e| e.insert.iter().all(|l| !l.contains(['\n', '\r']))) {
             self.commit_doc(doc, label);
         } else {
             self.commit(doc.to_text(), label);
         }
-        self.status = format!("{label}: {} line(s) changed", edits.len());
+        if self.version != before {
+            self.status = format!("{label}: {} line(s) changed", edits.len());
+        }
     }
 
     pub(super) fn delete_selection(&mut self) {
@@ -1635,61 +1638,71 @@ impl App {
         ui.label(format!("{} line(s), {} vertex(es) selected", self.sel.lines.len(), self.sel.verts.len()));
         if !self.sel.verts.is_empty() {
             ui.add_space(4.0);
-            self.vertex_section(ui);
+            // Read, not changed, in Review mode.
+            ui.add_enabled_ui(!self.reviewing(), |ui| self.vertex_section(ui));
         }
+        // No transforms in Review mode.
+        if !self.reviewing() {
         ui.separator();
         ui.strong("Transform");
         ui.label(
             egui::RichText::new("Acts on selected vertices, or else on selected lines. Pivot: centre of the selection. Enter applies.")
                 .weak(),
         );
-        egui::Grid::new("transform").num_columns(3).spacing([6.0, 6.0]).show(ui, |ui| {
-            ui.label("Move");
+        // One row each, its label a fixed width; the fields and Apply wrap
+        // in a narrow panel (a grid would size its rows a frame late).
+        let label = |ui: &mut egui::Ui, text: &str| {
+            ui.add_sized([52.0, ui.spacing().interact_size.y], egui::Label::new(text));
+        };
+        ui.spacing_mut().item_spacing.y = 6.0;
+        {
             let enter = ui
-                .horizontal(|ui| {
+                .horizontal_wrapped(|ui| {
+                    label(ui, "Move");
                     let mut enter = false;
                     for v in &mut self.tools.move_by {
                         enter |= drag(ui, v);
                     }
-                    enter
+                    ui.button("Apply").clicked() || enter
                 })
                 .inner;
-            if ui.button("Apply").clicked() || enter {
+            if enter {
                 let d = self.tools.move_by;
                 self.apply_transform("Move", |_| Affine::translation(d));
             }
-            ui.end_row();
-            ui.label("Rotate");
-            let enter = ui.horizontal(|ui| {
+            let enter = ui.horizontal_wrapped(|ui| {
+                label(ui, "Rotate");
                 for (a, n) in [(Axis::X, "X"), (Axis::Y, "Y"), (Axis::Z, "Z")] {
                     ui.selectable_value(&mut self.tools.rotate_axis, a, n);
                 }
                 let enter = drag(ui, &mut self.tools.rotate_deg);
                 ui.label("°");
-                enter
+                ui.button("Apply").clicked() || enter
             });
-            if ui.button("Apply").clicked() || enter.inner {
+            if enter.inner {
                 let (a, deg) = (self.tools.rotate_axis, self.tools.rotate_deg);
                 self.apply_transform("Rotate", |c| Affine::rotation(a, deg, c));
             }
-            ui.end_row();
-            ui.label("Scale");
-            let enter = drag(ui, &mut self.tools.scale_by);
-            if ui.button("Apply").clicked() || enter {
+            let enter = ui
+                .horizontal_wrapped(|ui| {
+                    label(ui, "Scale");
+                    drag(ui, &mut self.tools.scale_by) | ui.button("Apply").clicked()
+                })
+                .inner;
+            if enter {
                 let s = self.tools.scale_by;
                 self.apply_transform("Scale", |c| Affine::scale([s; 3], c));
             }
-            ui.end_row();
-            ui.label("Mirror");
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
+                label(ui, "Mirror");
                 for (a, n) in [(Action::MirrorX, "X"), (Action::MirrorY, "Y"), (Action::MirrorZ, "Z")] {
                     if ui.button(n).clicked() {
                         self.queue(a);
                     }
                 }
             });
-            ui.end_row();
-        });
+        }
+        }
         let counts = self.selection_counts();
         if !counts.is_empty() {
             ui.separator();

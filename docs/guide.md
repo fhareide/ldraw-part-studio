@@ -78,6 +78,7 @@ cargo run --release -p ldps-app -- path/to/part.dat
   Colours and Parts library are tabs that can be dragged, split, stacked and
   closed. The Window menu reopens them and resets the layout, which is saved
   between sessions.
+- **Small windows:** the window can be as small as 720 x 440. The 3D view's bar is one row when it fits. When it doesn't, the view's own tools (shading, overlays, grid, snapping) move to a second row, and a row that is still too wide wraps. In the menu bar, Build | Review moves next to the menus when the middle is taken, and the search field shrinks to its icon. Panels keep their content to their own width: rows wrap, and long paths and status messages are cut short, whole on hover.
 - **Menus:** File (with Open recent), Edit, Select, View, Geometry, Tools,
   Window and Help. There is no tool bar: the search box at the right of the
   menu bar opens the command palette (Ctrl+Shift+P). Every command has one
@@ -577,6 +578,7 @@ with the edger's angle, in the same undo step.
 Two modes, switched in the middle of the menu bar (Ctrl+Alt+1 and Ctrl+Alt+2), each with a panel layout of its own. **Build** is for making and editing parts. **Review** is for reviewing parts on the LDraw.org Parts Tracker.
 
 - **The Review panel** lists the tracker's Review Summaries, opening on **Focus Parts**, the parts the admins ask reviewers to look at. Each part shows its picture, number, description and status: needs votes, awaiting admin review, certified, errors found, or official, with its vote code and whether a subfile holds it back ("not releasable"). The box filters by number, name, status or section.
+- **Review mode is for looking.** Nothing changes the file there: the text is read-only, the Header panel and vertex coordinates are greyed, and every editing command is off (Draw, Add, the gizmos, move, the Geometry, Merge and Tools menus, cut, paste, delete, undo, the Problems panel's fixes). Agents can't edit either. Selecting, measuring, hiding, finding, copying and every view setting still work. Switch to Build to edit.
 - **Click a part** to fetch its current file from the tracker, with the unofficial subfiles and primitives it uses, into the settings folder's `review` folder. It opens in a tab with the checks shown. Official subfiles come from your library.
 - **Open on tracker** opens the part's tracker page to vote, with your tracker login in the browser. **Fetch again** reads it again.
 - The tracker has no endpoint for its summaries yet, so Part Studio reads the summary page. When the tracker answers at `/api/summaries`, Part Studio uses that instead.

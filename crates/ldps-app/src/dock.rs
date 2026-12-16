@@ -325,13 +325,18 @@ impl egui_tiles::Behavior<Pane> for Behavior<'_> {
         let margin = if pane == Pane::View3D { egui::Margin::ZERO } else { egui::Margin::symmetric(8, 6) };
         egui::Frame::NONE.inner_margin(margin).show(ui, |ui| {
             ui.set_min_size(ui.available_size());
+            // Nothing in a panel is wider than the panel: a vertical scroll
+            // area otherwise grows to its content's width of the frame
+            // before, and rows that should wrap overflow instead.
+            let w = ui.available_width();
+            ui.set_max_width(w);
             if pane.scrolls_itself() {
                 (self.show)(ui, pane);
             } else {
-                egui::ScrollArea::vertical()
-                    .id_salt(("pane", pane.title()))
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| (self.show)(ui, pane));
+                egui::ScrollArea::vertical().id_salt(("pane", pane.title())).auto_shrink([false, false]).show(ui, |ui| {
+                    ui.set_max_width(w);
+                    (self.show)(ui, pane)
+                });
             }
         });
         UiResponse::None

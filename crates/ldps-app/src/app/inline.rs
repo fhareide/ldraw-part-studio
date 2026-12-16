@@ -306,6 +306,9 @@ impl App {
     /// file it was made in. `cursor_seg`: the segment the cursor was in
     /// before, for an insertion right where two segments meet.
     pub(super) fn apply_inline_edit(&mut self, view: &View, new: &str, cursor_seg: Option<usize>) -> Applied {
+        if self.reviewing() {
+            return Applied::Refused("Review mode is for looking: switch to Build (Ctrl+Alt+1) to edit");
+        }
         let (range, ins) = changed(&view.text, new);
         if range.is_empty() && ins.is_empty() {
             return Applied::Refused("nothing changed");

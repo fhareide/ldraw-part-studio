@@ -527,10 +527,27 @@ impl App {
             self.set_status("This is a library file: choose Edit anyway above the text to change it");
             return;
         }
+        if self.refuse_in_review() {
+            return;
+        }
         self.history.record(&self.text, label);
         self.text = text;
         self.rebuild();
         self.last_text = self.text.clone();
+    }
+
+    /// Review mode is for looking: nothing changes the file there.
+    /// (From the settings: the dock is taken out while its panes draw.)
+    pub(super) fn reviewing(&self) -> bool {
+        self.settings.workspace == Workspace::Review
+    }
+
+    /// In Review mode, say so and return true: the caller changes nothing.
+    pub(super) fn refuse_in_review(&mut self) -> bool {
+        if self.reviewing() {
+            self.set_status("Review mode is for looking: switch to Build (Ctrl+Alt+1) to edit");
+        }
+        self.reviewing()
     }
 
     pub(super) fn undo(&mut self) {
@@ -557,6 +574,9 @@ impl App {
 
     /// Go back to a step's text and, for a hide step, its hidden lines.
     fn restore_step(&mut self, text: String, hidden: Option<std::collections::HashSet<String>>) {
+        if self.refuse_in_review() {
+            return;
+        }
         if let Some(h) = hidden {
             self.tabs.current_mut().hidden = h;
         }
@@ -591,6 +611,9 @@ impl App {
         }
         if self.tabs.current().locked {
             self.set_status("This is a library file: choose Edit anyway above the text to change it");
+            return;
+        }
+        if self.refuse_in_review() {
             return;
         }
         self.history.record(&self.text, label);
@@ -690,6 +713,9 @@ impl App {
     }
 
     fn apply_doc_change(&mut self, f: impl FnOnce(&mut Document) -> usize, what: &str) {
+        if self.refuse_in_review() {
+            return;
+        }
         let mut doc = self.doc.clone();
         let n = f(&mut doc);
         if n > 0 {
@@ -724,6 +750,9 @@ impl App {
     // ------------------------------------------------------------ commands
 
     fn enabled(&self, a: Action) -> bool {
+        if self.reviewing() && a.edits() {
+            return false;
+        }
         let has_sel = !self.sel.lines.is_empty() || !self.sel.verts.is_empty();
         match a {
             Action::Undo => self.history.can_undo(),
@@ -1359,6 +1388,7 @@ thread_local! {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.handed_over(ui.ctx());
+        self.put_down_tools();
         self.frame_ui(ui);
         self.agent_frame(&ui.ctx().clone());
     }
@@ -1380,6 +1410,24 @@ impl App {
         self.other_dock = Some(std::mem::replace(&mut self.dock, next));
         self.settings.workspace = ws;
         let _ = self.settings.save();
+        self.put_down_tools();
+    }
+
+    /// In Review mode, put down whatever editing tool is in hand: a move,
+    /// a gizmo, Draw or Add. (Each frame, so a start in Review does too.)
+    fn put_down_tools(&mut self) {
+        if !self.reviewing() {
+            return;
+        }
+        if self.tools.grab.is_some() {
+            self.finish_grab(false);
+        }
+        if self.tools.gizmo.is_some() || self.tools.draw.on || self.tools.draw.add.is_some() {
+            self.tools.gizmo = None;
+            self.tools.draw.on = false;
+            self.tools.draw.add = None;
+            self.tools.draw.reset();
+        }
     }
 
     /// Open the files another start or tex2ldraw handed to this window, and come to the front.

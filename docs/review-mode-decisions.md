@@ -53,6 +53,15 @@ The tracker is open source: [ldraw-org/ldraworg-library](https://github.com/ldra
   and the page until then. Its PHP passes `php -l`; the tests were not run (the tracker
   needs PHP 8.5 and its test database).
 
+- **Review is read-only** (the user asked that no editing tool be active there).
+  `App::reviewing()` reads the mode from settings, because the dock is taken out while
+  its panes draw. Commands that edit (`Action::edits()`) are off; `commit`, `commit_doc`,
+  `apply_doc_change`, `fix_similar`, history steps, row colours, inline edits and agent
+  edits refuse. The text editor is read-only, the Header panel and vertex fields are
+  greyed, the Transform box is hidden, the 3D toolbar's Draw, Add and gizmo buttons and
+  the text toolbar's editing buttons are greyed, and the Problems panel offers no fixes.
+  A move, a gizmo, Draw or Add in hand is put down on entering Review.
+
 **Tested**: the summary page parsed (unit tests and live), Focus Parts shown in the app
 with pictures, 6801 fetched with its four subfiles and two unofficial primitives and
 opened with no problems, switching back to Build and its layout.
