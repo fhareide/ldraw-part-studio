@@ -2,11 +2,12 @@
 
 What is planned, so the app can replace the usual mix of LDPE, DATHeader and
 the separate helper programs. Everything is written from the published LDraw
-specifications and from how the tools behave, never from their source.
+specifications and from how the tools behave; LDPE's source (MIT) was read to
+see what it can do.
 
 ## Primitives
 
-Done: the Primitives panel (see the README). Next:
+Done: the Primitives panel (see the [user guide](docs/guide.md)). Next:
 
 - **Find primitives in existing geometry.** Spot rings of faces, cylinders and
   edge circles drawn by hand and offer to replace them with the primitive
@@ -27,7 +28,7 @@ Done: the Primitives panel (see the README). Next:
 ## Header editor (everything DATHeader does)
 
 Done: the Header panel, the header checks and `ldps fix --header` (see the
-README). Next:
+[user guide](docs/guide.md)). Next:
 
 - Check categories and keywords against a list downloaded from ldraw.org, so
   new categories need no new release; also `LDConfig.ldr` for `!PREVIEW`

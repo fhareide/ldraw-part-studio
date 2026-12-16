@@ -388,7 +388,18 @@ impl App {
                     "An editor for LDraw parts: text and 3D kept in sync, with the LDraw checks, rounding and geometry tools built in.",
                 );
                 ui.add_space(6.0);
-                ui.label("MIT licence. Inspired by LDPartEditor by Nils Schmidt. LDraw is a trademark of the Estate of James Jessiman.");
+                ui.label("Free and open source, MIT licence.");
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    ui.label("Inspired by ");
+                    ui.hyperlink_to("LDPartEditor (LDPE)", "https://github.com/nilsschmidt1337/ldparteditor");
+                    ui.label(" by Nils Schmidt.");
+                });
+                ui.add_space(6.0);
+                ui.label(
+                    "LDraw is a trademark of the Estate of James Jessiman. LEGO\u{ae} is a trademark of the LEGO Group, which does not sponsor, authorize or endorse this software.",
+                );
                 ui.add_space(18.0);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if dialog_button(ui, "Close", true).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {

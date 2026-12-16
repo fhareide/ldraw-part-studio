@@ -1,7 +1,7 @@
 # Progress
 
 Where LDraw Part Studio stands and what is left. The detailed plans are in
-[ROADMAP.md](ROADMAP.md); how to use what is done is in the [README](README.md).
+[ROADMAP.md](ROADMAP.md); how to use what is done is in the [user guide](docs/guide.md).
 
 Last updated: 2026-12-15 (after commit `9b99c55`).
 
