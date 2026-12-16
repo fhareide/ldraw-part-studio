@@ -144,7 +144,7 @@ These pass their tests but have not been clicked through in the running app:
 
 - [x] One field per header line, kept in sync with the text
 - [x] `!HISTORY` as a table
-- [x] Author, username and licence defaults from Settings
+- [x] Author, username and license defaults from Settings
 - [x] Header checks with fixes (order, `Name:` against the file and folder,
   description rules, type against the folder, categories, keywords, `!HELP`,
   `!PREVIEW`, `!HISTORY` order, old forms of the type line)

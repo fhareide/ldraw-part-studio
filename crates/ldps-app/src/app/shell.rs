@@ -14,6 +14,8 @@ use std::time::SystemTime;
 pub struct ShellState {
     pub palette: Option<PaletteState>,
     pub show_about: bool,
+    /// The logo for the About box, loaded the first time it opens.
+    logo: Option<egui::TextureHandle>,
     pub show_shortcuts: bool,
     pub close_now: bool,
     /// Autosaves found at start that differ from their files: offered in a
@@ -381,14 +383,27 @@ impl App {
         if self.shell.show_about {
             egui::Modal::new(egui::Id::unique("about")).frame(dialog_frame(ctx)).show(ctx, |ui| {
                 ui.set_width(400.0);
-                ui.heading("LDraw Part Studio");
-                ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
+                let logo = self.shell.logo.get_or_insert_with(|| {
+                    let icon = eframe::icon_data::from_png_bytes(crate::LOGO_PNG).unwrap_or_default();
+                    let size = [icon.width as usize, icon.height as usize];
+                    let image = egui::ColorImage::from_rgba_unmultiplied(size, &icon.rgba);
+                    ctx.load_texture("logo", image, egui::TextureOptions::LINEAR)
+                });
+                ui.horizontal(|ui| {
+                    ui.add(egui::Image::new((logo.id(), egui::vec2(64.0, 64.0))));
+                    ui.add_space(8.0);
+                    ui.vertical(|ui| {
+                        ui.add_space(8.0);
+                        ui.heading("LDraw Part Studio");
+                        ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
+                    });
+                });
                 ui.add_space(8.0);
                 ui.label(
                     "An editor for LDraw parts: text and 3D kept in sync, with the LDraw checks, rounding and geometry tools built in.",
                 );
                 ui.add_space(6.0);
-                ui.label("Free and open source, MIT licence.");
+                ui.label("Free and open source, MIT license.");
                 ui.add_space(6.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;

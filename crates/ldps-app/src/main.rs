@@ -38,8 +38,20 @@ fn main() -> eframe::Result {
     let allow_agents = args.iter().any(|a| a == "--allow-agents");
     let file = std::env::args_os().skip(1).find(|a| !a.to_string_lossy().starts_with("--")).map(std::path::PathBuf::from);
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_title("LDraw Part Studio").with_inner_size([1400.0, 860.0]),
+        viewport: egui::ViewportBuilder::default()
+            .with_title("LDraw Part Studio")
+            .with_inner_size([1400.0, 860.0])
+            .with_icon(logo_icon()),
         ..Default::default()
     };
     eframe::run_native("LDraw Part Studio", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, file, allow_agents)))))
+}
+
+/// The logo (`assets/logo/icon-256.png`, made by `tools/icons`), for the title bar, the taskbar
+/// and the About box. macOS takes the app bundle's icon instead.
+pub const LOGO_PNG: &[u8] = include_bytes!("../assets/logo/icon-256.png");
+
+/// The logo as the window icon, or none if it can't be read.
+fn logo_icon() -> std::sync::Arc<egui::IconData> {
+    std::sync::Arc::new(eframe::icon_data::from_png_bytes(LOGO_PNG).unwrap_or_default())
 }

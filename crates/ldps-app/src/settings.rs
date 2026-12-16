@@ -66,7 +66,9 @@ pub struct Settings {
     pub library_path: String,
     pub author_name: String,
     pub author_user: String,
-    pub default_licence: String,
+    /// Read under its old name too, so saved settings keep it.
+    #[serde(alias = "default_licence")]
+    pub default_license: String,
     /// Colour used for colour 16 in the 3D view. 16 itself means LDraw's own
     /// Main_Colour from LDConfig.ldr (yellow).
     pub main_colour: u32,
@@ -170,7 +172,7 @@ impl Default for Settings {
             library_path: String::new(),
             author_name: String::new(),
             author_user: String::new(),
-            default_licence: "Licensed under CC BY 4.0 : see CAreadme.txt".into(),
+            default_license: "Licensed under CC BY 4.0 : see CAreadme.txt".into(),
             main_colour: 16,
             version: SETTINGS_VERSION,
             reopen_last_file: true,
@@ -317,6 +319,13 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_license_saved_under_its_old_name_still_loads() {
+        let s: Settings = ron::from_str("(default_licence: \"Licensed under CC BY 4.0 : see CAreadme.txt\")").unwrap();
+        assert_eq!(s.default_license, "Licensed under CC BY 4.0 : see CAreadme.txt");
+        assert!(ron::ser::to_string(&s).unwrap().contains("default_license:"));
+    }
 
     #[test]
     fn old_files_still_load() {

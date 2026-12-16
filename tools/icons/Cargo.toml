@@ -1,0 +1,12 @@
+[package]
+name = "icons"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+# Not part of the main workspace: run it by hand after changing the logo.
+[workspace]
+
+[dependencies]
+resvg = "0.49"

@@ -437,7 +437,7 @@ pub const GENERATED: [Family; 7] =
 /// cone number `k`. Returns the library name (`48\3-16cyli.dat`) and the
 /// text, laid out like the official primitives: 4 decimals, conditional lines
 /// on cylinders and cones with tangent controls at open ends, and a header.
-pub fn generate(family: Family, n: u32, res: Resolution, k: u32, author: &str, licence: &str) -> Result<(String, String), String> {
+pub fn generate(family: Family, n: u32, res: Resolution, k: u32, author: &str, license: &str) -> Result<(String, String), String> {
     let seg = res.segments();
     if n == 0 || n > seg {
         return Err(format!("The arc must be 1 to {seg} segments"));
@@ -562,7 +562,7 @@ pub fn generate(family: Family, n: u32, res: Resolution, k: u32, author: &str, l
         format!("0 Name: {name}"),
         format!("0 Author: {author}"),
         format!("0 !LDRAW_ORG {kind}"),
-        format!("0 !LICENSE {licence}"),
+        format!("0 !LICENSE {license}"),
         String::new(),
         "0 BFC CERTIFY CCW".to_string(),
         String::new(),

@@ -189,7 +189,7 @@ impl App {
     }
 
     fn author(&self) -> (String, String) {
-        (self.settings.author_line(), self.settings.default_licence.clone())
+        (self.settings.author_line(), self.settings.default_license.clone())
     }
 
     /// Move the selected geometry into a new subpart and open it in a tab,
@@ -202,9 +202,9 @@ impl App {
         };
         let (lines, edits) = construct::extract_subfile(&self.doc, &sel, &name);
         let first = *sel.iter().next().unwrap() as u32;
-        let (author, licence) = self.author();
+        let (author, license) = self.author();
         let title = self.doc_title();
-        let text = construct::subfile_text(&name, &title, &author, &licence, &lines);
+        let text = construct::subfile_text(&name, &title, &author, &license, &lines);
         self.commit_edits(&edits, "Move to subfile");
         let n = lines.len();
         self.new_subfile_tab_behind(&name, path, text, Some(first));
@@ -251,8 +251,8 @@ impl App {
             return;
         }
         let first = s.edits.last().map(|e| e.line as u32);
-        let (author, licence) = self.author();
-        let text = construct::subfile_text(&name, &self.doc_title(), &author, &licence, &s.half);
+        let (author, license) = self.author();
+        let text = construct::subfile_text(&name, &self.doc_title(), &author, &license, &s.half);
         doc.apply(&s.edits);
         self.commit(doc.to_text(), "Symmetry split");
         self.new_subfile_tab_behind(&name, path, text, first);

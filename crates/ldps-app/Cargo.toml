@@ -5,6 +5,10 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[build-dependencies]
+# The Windows icon (build.rs; MIT).
+winresource = "0.1"
+
 [target.'cfg(windows)'.dependencies]
 # Telling numpad keys from the top row (see numpad.rs).
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }

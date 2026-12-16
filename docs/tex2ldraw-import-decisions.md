@@ -14,7 +14,7 @@ This file records the decisions for searching parts in LEGO's Building Instructi
 | Question | Answer |
 | --- | --- |
 | Integration | A hybrid. tex2ldraw fetches the part and hands over the mesh and its colour regions. Part Studio does the segmenting, subparts, primitives and edges in Rust. |
-| Licence | tex2ldraw code may be ported into Part Studio under MIT (you own both). |
+| License | tex2ldraw code may be ported into Part Studio under MIT (you own both). |
 | Index | Use tex2ldraw's index and cache, so both programs share them. |
 | Spike parts | I propose a spread of parts for you to approve. |
 

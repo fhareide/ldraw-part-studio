@@ -76,7 +76,7 @@ cargo run --release -p ldps-app -- path/to/part.dat
   menu bar opens the command palette (Ctrl+Shift+P). Every command has one
   entry point, so menus, the palette and shortcuts all do the same thing.
   Panels keep their own commands in a ⋯ menu.
-- **Settings (Ctrl+,):** library folder, author and licence for new parts,
+- **Settings (Ctrl+,):** library folder, author and license for new parts,
   autosave, theme, interface scale (Ctrl+Plus / Ctrl+Minus / Ctrl+0), accent
   colour, editor font, mouse scheme, display options, background colours,
   precision and check angles, tool defaults, and every keyboard shortcut.
@@ -438,7 +438,7 @@ text and the fields follow. A burst of typing in a field is one undo step.
   from Settings > General.
 - **Type:** Unofficial, the type, the Alias and Flexible Section qualifiers, and
   the release (`ORIGINAL` or `UPDATE YYYY-RR`).
-- **Licence, BFC, Category:** chosen from the official lists. Category shows
+- **License, BFC, Category:** chosen from the official lists. Category shows
   what the description already implies.
 - **Help, Keywords:** one header line per row.
 - **Command line, Preview, History:** history as a table; *Add history line*
@@ -446,7 +446,7 @@ text and the fields follow. A burst of typing in a field is one undo step.
 - **Tidy** puts the header in the standard order with a blank line between
   groups. Other comments among the header lines keep their order below it.
 - A file with no header gets an **Add a header** button: name and type from
-  the file's folder, author and licence from Settings, `BFC CERTIFY CCW`.
+  the file's folder, author and license from Settings, `BFC CERTIFY CCW`.
 
 The header's problems are listed under the fields, with their fixes.
 
@@ -535,7 +535,7 @@ them; you stay in the file you were editing.
   edge, disc, negative disc, chord, cylinder, ring or cone, at 8, 16 or 48
   segments, with the official layout: the unit circle rounded to 4 decimals and
   then scaled, conditional lines with tangent controls at open ends, chords as
-  quad strips, and a header with your name and licence. Compared with the
+  quad strips, and a header with your name and license. Compared with the
   library's own files, 238 of 356 come out the same shape for shape; the rest
   differ only in where conditional lines put their control points, which the
   library itself does two ways.

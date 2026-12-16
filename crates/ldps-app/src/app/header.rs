@@ -106,7 +106,7 @@ impl App {
 
     fn header_add(&mut self) {
         let file = self.header_file_name();
-        let f = new_header(file.as_deref(), &self.settings.author_line(), &self.settings.default_licence);
+        let f = new_header(file.as_deref(), &self.settings.author_line(), &self.settings.default_license);
         let mut lines = tidy_lines(&f);
         lines.push(String::new());
         let at = self.doc.lines.iter().position(|l| l.kind != ldps_core::model::Kind::Empty).unwrap_or(0);
@@ -119,7 +119,7 @@ impl App {
         let has_header = !HeaderFields::read(&self.doc).1.all().is_empty();
         if !has_header {
             ui.label("This file has no header.");
-            if ui.button("Add a header").on_hover_text("Name from the file, author and licence from Settings").clicked() {
+            if ui.button("Add a header").on_hover_text("Name from the file, author and license from Settings").clicked() {
                 self.header_add();
             }
             return;
@@ -143,7 +143,7 @@ impl App {
 
         let file = self.header_file_name();
         let me = self.settings.author_line();
-        let licence = self.settings.default_licence.clone();
+        let license = self.settings.default_license.clone();
         let user = self.settings.author_user.trim().to_string();
         let real = self.settings.author_name.trim().to_string();
         let before = self.panes.header.current();
@@ -252,13 +252,13 @@ impl App {
                 }
                 ui.end_row();
 
-                label(ui, "Licence", "!LICENSE");
+                label(ui, "License", "!LICENSE");
                 ui.horizontal(|ui| {
-                    if ui.small_button("Default").on_hover_text(format!("Use '{licence}' (set it in Settings > General)")).clicked() {
-                        st.fields.license = licence.clone();
+                    if ui.small_button("Default").on_hover_text(format!("Use '{license}' (set it in Settings > General)")).clicked() {
+                        st.fields.license = license.clone();
                     }
                     let shown = if st.fields.license.is_empty() { "(none)".to_string() } else { st.fields.license.clone() };
-                    egui::ComboBox::from_id_salt("hdr-licence").width(ui.available_width()).selected_text(shown).show_ui(ui, |ui| {
+                    egui::ComboBox::from_id_salt("hdr-license").width(ui.available_width()).selected_text(shown).show_ui(ui, |ui| {
                         for l in KNOWN_LICENSES {
                             ui.selectable_value(&mut st.fields.license, l.to_string(), *l);
                         }

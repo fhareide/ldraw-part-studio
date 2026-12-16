@@ -367,7 +367,7 @@ impl App {
             }
         });
         let (family, n, res, k) = (p.gen_family, p.gen_n, p.gen_res, p.gen_k);
-        let made = generate(family, n, res, k, &self.settings.author_line(), &self.settings.default_licence);
+        let made = generate(family, n, res, k, &self.settings.author_line(), &self.settings.default_license);
         match made {
             Ok((name, text)) => {
                 let exists = self.library.as_ref().is_some_and(|l| l.resolve(&name).is_some());

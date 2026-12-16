@@ -579,7 +579,7 @@ pub fn kind_from_path(path: &str) -> Option<&'static str> {
 
 /// A starting header for a file that has none, from the settings and the
 /// file's name and folder.
-pub fn new_header(file_path: Option<&str>, author: &str, licence: &str) -> HeaderFields {
+pub fn new_header(file_path: Option<&str>, author: &str, license: &str) -> HeaderFields {
     let kind = file_path.and_then(kind_from_path).unwrap_or("Part");
     let base = file_path.map(|p| p.rsplit(['/', '\\']).next().unwrap_or(p).to_string()).unwrap_or_default();
     HeaderFields {
@@ -587,7 +587,7 @@ pub fn new_header(file_path: Option<&str>, author: &str, licence: &str) -> Heade
         name: if base.is_empty() { String::new() } else { format!("{}{base}", name_folder(kind)) },
         author: author.into(),
         ldraw_org: format!("Unofficial_{kind}"),
-        license: licence.into(),
+        license: license.into(),
         bfc: "CERTIFY CCW".into(),
         ..Default::default()
     }

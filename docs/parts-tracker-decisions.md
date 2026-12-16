@@ -32,7 +32,7 @@ patterned parts). Fetch a document with its `api_url`; `content` is Markdown.
   by a pattern suffix (`t1094k01p01.dat`).
 - **Condline control points** use the triangle check's 0.025° angle, measured
   at the end point, so a control point far away is not flagged by distance.
-- **Licences**: CC BY 4.0, CC BY 2.0 and CC BY 4.0, and CC0 1.0 are accepted;
+- **Licenses**: CC BY 4.0, CC BY 2.0 and CC BY 4.0, and CC0 1.0 are accepted;
   CC BY 2.0 gets a warning; CCAL and "Not redistributable" are errors.
 - **No fix for `body-meta`**: turning a misplaced meta line into a comment
   could hide what it was meant to do, so the author decides.

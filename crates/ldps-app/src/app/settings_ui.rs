@@ -32,7 +32,7 @@ const ITEMS: &[(Page, &str, &str)] = &[
     (Page::General, "LDraw library folder", "ldrawdir parts path location"),
     (Page::General, "Author name", "header real name"),
     (Page::General, "Author user name", "header username ldraw.org"),
-    (Page::General, "Licence", "license header ca cc by"),
+    (Page::General, "License", "license header ca cc by"),
     (Page::General, "Reopen the last file", "startup start restore"),
     (Page::General, "Autosave every", "recovery backup minutes crash"),
     (Page::Appearance, "Theme", "dark light mode colour scheme"),
@@ -189,8 +189,8 @@ fn page_general(ui: &mut Ui, d: &mut Settings, f: &str) {
         row(ui, f, "Author user name", "Your LDraw.org user name, in [brackets].", |ui| {
             ui.add(egui::TextEdit::singleline(&mut d.author_user).hint_text("username").desired_width(200.0));
         });
-        row(ui, f, "Licence", "The !LICENSE line of new parts.", |ui| {
-            ui.add(egui::TextEdit::singleline(&mut d.default_licence).desired_width(260.0));
+        row(ui, f, "License", "The !LICENSE line of new parts.", |ui| {
+            ui.add(egui::TextEdit::singleline(&mut d.default_license).desired_width(260.0));
         });
     });
     section(ui, "Agents", |ui| {
@@ -429,7 +429,7 @@ fn reset_page(page: Page, d: &mut Settings, km: &mut Keymap) {
             d.library_path = def.library_path;
             d.author_name = def.author_name;
             d.author_user = def.author_user;
-            d.default_licence = def.default_licence;
+            d.default_license = def.default_license;
             d.reopen_last_file = def.reopen_last_file;
             d.allow_agents = def.allow_agents;
             d.autosave_minutes = def.autosave_minutes;
@@ -510,7 +510,7 @@ fn copy_page(page: Page, src: &Settings, dst: &mut Settings) {
             dst.library_path = s.library_path;
             dst.author_name = s.author_name;
             dst.author_user = s.author_user;
-            dst.default_licence = s.default_licence;
+            dst.default_license = s.default_license;
             dst.reopen_last_file = s.reopen_last_file;
             dst.allow_agents = s.allow_agents;
             dst.autosave_minutes = s.autosave_minutes;

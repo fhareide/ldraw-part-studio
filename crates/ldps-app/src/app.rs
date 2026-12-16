@@ -156,7 +156,7 @@ fn new_part(s: &Settings) -> String {
     format!(
         "0 Untitled part\n0 Name: untitled.dat\n0 Author: {}\n0 !LDRAW_ORG Unofficial_Part\n0 !LICENSE {}\n\n0 BFC CERTIFY CCW\n\n",
         s.author_line(),
-        s.default_licence
+        s.default_license
     )
 }
 

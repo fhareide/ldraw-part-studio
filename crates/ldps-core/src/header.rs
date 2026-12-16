@@ -8,7 +8,7 @@
 use crate::check::{Fix, Issue, Severity};
 use crate::model::{Document, Kind, TextEdit, normalize_name};
 
-/// Licence lines the Parts Tracker accepts. The CCAL and "Not
+/// License lines the Parts Tracker accepts. The CCAL and "Not
 /// redistributable" lines are deprecated: no part in the library has them.
 pub const KNOWN_LICENSES: &[&str] = &[
     "Licensed under CC BY 4.0 : see CAreadme.txt",
@@ -164,7 +164,7 @@ pub fn check_header(doc: &Document, file_name: Option<&str>, out: &mut Vec<Issue
     match &h.license {
         None => push(None, Severity::Error, "header-license", "missing '0 !LICENSE' line".into()),
         Some((i, v)) if !KNOWN_LICENSES.contains(&v.as_str()) => {
-            push(Some(*i), Severity::Error, "header-license", format!("'{v}' is not a licence the Parts Tracker accepts"))
+            push(Some(*i), Severity::Error, "header-license", format!("'{v}' is not a license the Parts Tracker accepts"))
         }
         Some((i, v)) if v == CC_BY_2 => {
             push(Some(*i), Severity::Warning, "header-license", "the Parts Tracker warns about CC BY 2.0: new parts use CC BY 4.0".into())

@@ -1,10 +1,12 @@
-# LDraw Part Studio
+# <img src="crates/ldps-app/assets/logo/ldraw-part-studio.svg" width="56" alt=""> LDraw Part Studio
 
 A modern editor for [LDraw](https://www.ldraw.org) parts. It shows the text and
 the 3D model side by side and keeps them in sync, lets you model in 3D the way
 Blender does, and runs the Parts Tracker's checks as you type.
 
 Free and open source (MIT), for Windows, macOS and Linux.
+
+![LDraw Part Studio with a minifig head open: the text on the left, the 3D view in the middle with the face pattern selected, and the Selection panel on the right](docs/images/screenshot.png)
 
 ## The goal
 
@@ -79,7 +81,7 @@ Schmidt. LDPE showed what a complete part editor needs, and much of this
 project is measured against it. Thanks also to LDraw.org for the file format
 specification and the Parts Tracker documents.
 
-## Licence and trademarks
+## License and trademarks
 
 MIT; see [LICENSE](LICENSE).
 

@@ -723,13 +723,13 @@ pub fn inline_lines(r: &SubfileRef, colour: &str, invert: bool, sub: &Document, 
 // ---------------------------------------------------------------- subfiles
 
 /// The text of a new subpart holding `lines`, with a header.
-pub fn subfile_text(name: &str, description: &str, author: &str, licence: &str, lines: &[String]) -> String {
+pub fn subfile_text(name: &str, description: &str, author: &str, license: &str, lines: &[String]) -> String {
     let mut out = vec![
         format!("0 ~{description}"),
         format!("0 Name: {name}"),
         format!("0 Author: {author}"),
         "0 !LDRAW_ORG Unofficial_Subpart".to_string(),
-        format!("0 !LICENSE {licence}"),
+        format!("0 !LICENSE {license}"),
         String::new(),
         "0 BFC CERTIFY CCW".to_string(),
         String::new(),

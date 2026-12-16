@@ -16,7 +16,7 @@ toggle comment; the text bar (sort, move lines, round the selection per axis,
 Draw only the selection, insert history, keyword and reference lines);
 Blender-style snapping (grid, vertex, edge, edge middle, face; Ctrl flips);
 the Parts Tracker checks (edge lines colour 24, number format, body meta
-lines, name characters, patterns, licences).
+lines, name characters, patterns, licenses).
 
 ## Still missing, ranked
 
@@ -239,7 +239,7 @@ Updated 16 December 2026. Ranked by how often a part author would hit them.
 
 | LDPE | Ours |
 |---|---|
-| Author, folders, licence, theme | Yes |
+| Author, folders, license, theme | Yes |
 | Language | No |
 | Mouse layouts; keys standing in for mouse buttons | Partial: two schemes, Alt+drag orbits |
 | Download categories.txt and LDConfig.ldr | No |
@@ -335,7 +335,7 @@ all. **Partial.**
 
 | LDPE check | Ours |
 |---|---|
-| Missing title, name, author, type, licence, BFC (each with an insert fix) | Partial: reported, no insert fixes |
+| Missing title, name, author, type, license, BFC (each with an insert fix) | Partial: reported, no insert fixes |
 | Missing `Unofficial_` | No |
 | Bad UPDATE, type/folder and name/folder mismatches, subpart tilde | Yes |
 | Duplicated header lines | No |

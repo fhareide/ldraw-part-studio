@@ -67,7 +67,7 @@ jobs:
           fi
 
       # Every package holds the editor (`ldraw-part-studio`), the `ldps` checker, the README and
-      # the licence.
+      # the license.
       - name: Package (Windows)
         if: runner.os == 'Windows'
         run: |
@@ -96,6 +96,7 @@ jobs:
           lipo -create -output "$app/Contents/MacOS/ldps" \
             target/aarch64-apple-darwin/release/ldps target/x86_64-apple-darwin/release/ldps
           cp README.md LICENSE "$app/Contents/Resources/"
+          cp crates/ldps-app/assets/logo/ldraw-part-studio.icns "$app/Contents/Resources/"
           cat > "$app/Contents/Info.plist" <<EOF
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -105,6 +106,7 @@ jobs:
             <key>CFBundleDisplayName</key><string>LDraw Part Studio</string>
             <key>CFBundleIdentifier</key><string>io.github.ldraw-part-studio</string>
             <key>CFBundleExecutable</key><string>ldraw-part-studio</string>
+            <key>CFBundleIconFile</key><string>ldraw-part-studio</string>
             <key>CFBundlePackageType</key><string>APPL</string>
             <key>CFBundleShortVersionString</key><string>${VERSION}</string>
             <key>CFBundleVersion</key><string>${VERSION}</string>
