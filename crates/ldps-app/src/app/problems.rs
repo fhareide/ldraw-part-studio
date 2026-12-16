@@ -1,0 +1,299 @@
+//! The Problems panel: problems grouped by type, with Fix similar, Select
+//! similar, Copy problem info, and a quick fix for the line at the cursor.
+
+use super::App;
+use super::tools::EditMode;
+use crate::dock::Pane;
+use crate::editor::Palette;
+use eframe::egui;
+use egui::{Color32, RichText};
+use ldps_core::Severity;
+use ldps_core::check::apply_fixes;
+use ldps_core::problems::{self, Group};
+
+/// One row of the panel: a group's header, or one problem.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Row {
+    Group(usize),
+    Issue(usize),
+}
+
+/// What a click in the panel asks for, done after drawing.
+enum Ask {
+    Jump(usize),
+    Fix(usize),
+    FixSimilar(&'static str),
+    SelectSimilar(&'static str),
+    Copy(Vec<usize>),
+    Fold(&'static str),
+}
+
+impl App {
+    /// The problems to list, grouped by type, and the rows to draw: each
+    /// group's header, then its problems unless the group is folded.
+    pub(super) fn problem_groups(&mut self) -> (Vec<Group>, Vec<Row>) {
+        let shown = self.problem_rows().0;
+        let groups = problems::group_by_code(&self.issues, &shown);
+        let mut rows = vec![];
+        for (k, g) in groups.iter().enumerate() {
+            rows.push(Row::Group(k));
+            if !self.panes.problems_folded.contains(g.code) {
+                rows.extend(g.issues.iter().map(|&i| Row::Issue(i)));
+            }
+        }
+        (groups, rows)
+    }
+
+    /// Fix every problem of this type in the file, as one undo step. Fixes
+    /// that touch the same line run in later rounds, as Fix all does.
+    pub(super) fn fix_similar(&mut self, code: &str) {
+        if self.tabs.current().locked {
+            self.set_status("This is a library file: choose Edit anyway above the text to change it");
+            return;
+        }
+        let before = self.text.clone();
+        let mut total = 0;
+        for _ in 0..5 {
+            let mut doc = self.doc.clone();
+            let issues = self.issues.clone();
+            let n = apply_fixes(&mut doc, &issues, |i| i.code == code);
+            if n == 0 {
+                break;
+            }
+            total += n;
+            self.text = doc.to_text();
+            self.rebuild();
+        }
+        if self.text != before {
+            self.history.record(&before, &format!("Fix similar ({code})"));
+            self.last_text = self.text.clone();
+        }
+        self.set_status(format!("Fix similar ({code}): {total} fix(es) applied"));
+    }
+
+    /// Select the lines of every problem of this type, in the text and in
+    /// the 3D view.
+    pub(super) fn select_similar_problems(&mut self, code: &str) {
+        let lines = problems::lines_of(&self.issues, &problems::similar(&self.issues, code));
+        if lines.is_empty() {
+            self.set_status(format!("{code}: no lines to select (the problem is about the whole file)"));
+            return;
+        }
+        self.tools.mode = EditMode::Primitives;
+        self.sel.verts.clear();
+        self.sel.lines = lines.iter().copied().collect();
+        self.jump = Some((lines[0], lines[0], false));
+        self.set_status(format!("Selected {} line(s) with {code}", lines.len()));
+    }
+
+    /// These problems as text, for the clipboard.
+    pub(super) fn problem_info(&self, which: &[usize]) -> String {
+        problems::describe_all(&self.doc, &self.issues, which)
+    }
+
+    /// Apply the fix of the worst fixable problem on the line at the text
+    /// cursor (or the first selected line, from the 3D view).
+    pub(super) fn quick_fix(&mut self) {
+        let line = if self.sel.lines.contains(&self.cursor_line) || self.sel.lines.is_empty() {
+            self.cursor_line
+        } else {
+            *self.sel.lines.iter().next().unwrap()
+        };
+        let Some(i) = problems::quick_fix_at(&self.issues, line) else {
+            self.set_status(format!("Quick fix: nothing to fix on line {}", line + 1));
+            return;
+        };
+        let issue = self.issues[i].clone();
+        let label = issue.fix.as_ref().map_or("Fix".to_string(), |f| f.label.clone());
+        self.apply_doc_change(|d| apply_fixes(d, std::slice::from_ref(&issue), |_| true), &label);
+    }
+
+    pub(super) fn problems_pane(&mut self, ui: &mut egui::Ui) {
+        let p = Palette::new(ui.visuals().dark_mode);
+        let (_, has_sel, only_sel, of_sel) = self.problem_rows();
+        let (groups, rows) = self.problem_groups();
+        let errors = self.issues.iter().filter(|i| i.severity == Severity::Error).count();
+        let warnings = self.issues.iter().filter(|i| i.severity == Severity::Warning).count();
+        let infos = self.issues.len() - errors - warnings;
+        let colour = |s: Severity| match s {
+            Severity::Error => p.error,
+            Severity::Warning => p.warning,
+            Severity::Info => Color32::GRAY,
+        };
+        let mut ask: Option<Ask> = None;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("{errors} errors")).color(if errors > 0 { p.error } else { Color32::GRAY }));
+            ui.label(RichText::new(format!("{warnings} warnings")).color(if warnings > 0 { p.warning } else { Color32::GRAY }));
+            if ui.checkbox(&mut self.settings.show_info_issues, format!("{infos} info")).changed() {
+                let _ = self.settings.save();
+            }
+            ui.separator();
+            let mut only = only_sel;
+            let tip = if has_sel {
+                "Only the problems on the selected lines and vertices"
+            } else {
+                "Select lines or vertices to see only their problems"
+            };
+            if ui.add_enabled(has_sel, egui::Checkbox::new(&mut only, format!("Selected ({of_sel})"))).on_hover_text(tip).changed() {
+                self.panes.problems_all = !only;
+            }
+            if !self.mesh.missing.is_empty() {
+                ui.label(RichText::new(format!("Missing: {}", self.mesh.missing.join(", "))).color(p.error));
+            }
+            let (mut fix_all, mut round, mut fold, mut unfold, mut copy) = (false, false, false, false, false);
+            super::viewheader::more_menu(ui, |ui| {
+                fix_all = ui.button("Fix all").on_hover_text("Apply every automatic fix").clicked();
+                round = ui.button("Round all numbers").clicked();
+                ui.separator();
+                fold = ui.button("Fold all groups").clicked();
+                unfold = ui.button("Unfold all groups").clicked();
+                copy = ui.button("Copy all problem info").on_hover_text("Every problem listed, as text").clicked();
+                if fix_all || round || fold || unfold || copy {
+                    ui.close();
+                }
+            });
+            if fix_all {
+                self.queue(crate::actions::Action::FixAll);
+            }
+            if round {
+                self.queue(crate::actions::Action::RoundAll);
+            }
+            if fold {
+                self.panes.problems_folded.extend(groups.iter().map(|g| g.code));
+            }
+            if unfold {
+                self.panes.problems_folded.clear();
+            }
+            if copy {
+                ask = Some(Ask::Copy(groups.iter().flat_map(|g| g.issues.iter().copied()).collect()));
+            }
+        });
+        ui.separator();
+        if rows.is_empty() {
+            ui.label(RichText::new(if only_sel { "No problems in the selection." } else { "No problems found." }).weak());
+        }
+        let mut set = |a: Ask| ask = Some(a);
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, 18.0, rows.len(), |ui, range| {
+            for k in range {
+                match rows[k] {
+                    Row::Group(g) => {
+                        let g = &groups[g];
+                        let folded = self.panes.problems_folded.contains(g.code);
+                        let all_of_type = problems::similar(&self.issues, g.code).len();
+                        ui.horizontal(|ui| {
+                            let arrow = if folded { "⏵" } else { "⏷" };
+                            let head = ui
+                                .add(
+                                    egui::Label::new(
+                                        RichText::new(format!("{arrow} {}  {}", g.code, g.issues.len())).color(colour(g.severity)).strong(),
+                                    )
+                                    .sense(egui::Sense::click()),
+                                )
+                                .on_hover_text(if folded { "Unfold" } else { "Fold" });
+                            if head.clicked() {
+                                set(Ask::Fold(g.code));
+                            }
+                            head.context_menu(|ui| group_menu(ui, g.code, g.fixable > 0, all_of_type, &g.issues, &mut set));
+                            if g.fixable > 0
+                                && ui
+                                    .small_button(format!("Fix {}", g.fixable))
+                                    .on_hover_text("Fix similar: fix every problem of this type")
+                                    .clicked()
+                            {
+                                set(Ask::FixSimilar(g.code));
+                            }
+                            if ui
+                                .small_button("Select")
+                                .on_hover_text("Select similar: select the lines of every problem of this type")
+                                .clicked()
+                            {
+                                set(Ask::SelectSimilar(g.code));
+                            }
+                        });
+                    }
+                    Row::Issue(idx) => {
+                        let is = &self.issues[idx];
+                        let all_of_type = problems::similar(&self.issues, is.code).len();
+                        ui.horizontal(|ui| {
+                            ui.add_space(14.0);
+                            ui.label(RichText::new(problems::severity_word(is.severity)).color(colour(is.severity)).monospace());
+                            let loc = is.line.map_or("file".to_string(), |l| format!("line {}", l + 1));
+                            let link =
+                                ui.link(format!("{loc}: {}", is.message)).on_hover_text(format!("[{}] Right-click for more", is.code));
+                            if link.clicked()
+                                && let Some(l) = is.line
+                            {
+                                set(Ask::Jump(l));
+                            }
+                            link.context_menu(|ui| {
+                                if let Some(f) = &is.fix
+                                    && ui.button(&f.label).clicked()
+                                {
+                                    set(Ask::Fix(idx));
+                                    ui.close();
+                                }
+                                if ui.button("Copy problem info").clicked() {
+                                    set(Ask::Copy(vec![idx]));
+                                    ui.close();
+                                }
+                                ui.separator();
+                                group_menu(
+                                    ui,
+                                    is.code,
+                                    self.issues.iter().any(|i| i.code == is.code && i.fix.is_some()),
+                                    all_of_type,
+                                    &[],
+                                    &mut set,
+                                );
+                            });
+                            if let Some(f) = &is.fix
+                                && ui.small_button(&f.label).clicked()
+                            {
+                                set(Ask::Fix(idx));
+                            }
+                        });
+                    }
+                }
+            }
+        });
+        match ask {
+            None => {}
+            Some(Ask::Jump(l)) => {
+                self.jump = Some((l, l, true));
+                self.panes.show.push(Pane::Text);
+            }
+            Some(Ask::Fix(idx)) => {
+                let issue = self.issues[idx].clone();
+                self.apply_doc_change(|d| apply_fixes(d, std::slice::from_ref(&issue), |_| true), "Fix");
+            }
+            Some(Ask::FixSimilar(code)) => self.fix_similar(code),
+            Some(Ask::SelectSimilar(code)) => self.select_similar_problems(code),
+            Some(Ask::Copy(which)) => {
+                let n = which.len();
+                ui.ctx().copy_text(self.problem_info(&which));
+                self.set_status(format!("Copied {n} problem(s)"));
+            }
+            Some(Ask::Fold(code)) if !self.panes.problems_folded.remove(code) => {
+                self.panes.problems_folded.insert(code);
+            }
+            Some(Ask::Fold(_)) => {}
+        }
+    }
+}
+
+/// The type-wide part of a right-click menu: Fix similar, Select similar,
+/// and (on a group) Copy problem info for the group.
+fn group_menu(ui: &mut egui::Ui, code: &'static str, fixable: bool, n: usize, group: &[usize], set: &mut impl FnMut(Ask)) {
+    if ui.add_enabled(fixable, egui::Button::new(format!("Fix similar ({n} {code})"))).clicked() {
+        set(Ask::FixSimilar(code));
+        ui.close();
+    }
+    if ui.button(format!("Select similar ({n} {code})")).clicked() {
+        set(Ask::SelectSimilar(code));
+        ui.close();
+    }
+    if !group.is_empty() && ui.button("Copy problem info").clicked() {
+        set(Ask::Copy(group.to_vec()));
+        ui.close();
+    }
+}

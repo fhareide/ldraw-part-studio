@@ -196,6 +196,7 @@ actions! {
     FindPrimitives: "Find primitives in the geometry", "Tools", None;
     Measure: "Measure selection", "Tools", k(NONE, Key::I);
     FixAll: "Fix all problems", "Tools", None;
+    QuickFix: "Quick fix the problem at the cursor", "Tools", k(CMD, Key::Period);
     RoundAll: "Round all numbers", "Tools", None;
     RoundSelection: "Round the selection", "Tools", k(ALT, Key::C);
 

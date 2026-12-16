@@ -1813,3 +1813,86 @@ fn a_rebound_copy_key_works_and_ctrl_c_then_does_nothing() {
     h.key_with(Key::C, Modifiers::ALT);
     assert_eq!(h.copied.as_deref(), Some("2 24 0 0 0 40 0 0\n"));
 }
+
+/// Three lines with too many decimals and a bent quad: two problem types.
+const PROBLEMS: &str = "2 24 0.123456 0 0 10 0 0\n2 24 0 0.123456 0 0 10 0\n4 16 0 0 0 10 0 0 10 10 0 0 10 5\n2 24 0 0 0.123456 0 0 10\n";
+
+#[test]
+fn problems_group_by_type_with_counts_and_fold() {
+    let mut h = Harness::new(PROBLEMS);
+    let (groups, rows) = h.app.problem_groups();
+    let prec = groups.iter().find(|g| g.code == "precision").expect("precision group");
+    assert_eq!(prec.issues.len(), 3);
+    assert_eq!(prec.fixable, 3);
+    // Worst first.
+    assert!(groups.windows(2).all(|w| w[0].severity >= w[1].severity), "{groups:?}");
+    // Open: a header per group and every problem.
+    assert_eq!(rows.len(), groups.len() + groups.iter().map(|g| g.issues.len()).sum::<usize>());
+    // Folded: only the header of that group.
+    h.app.panes.problems_folded.insert("precision");
+    let (_, folded) = h.app.problem_groups();
+    assert_eq!(folded.len(), rows.len() - 3);
+    // The panel draws, folded or not.
+    for _ in 0..2 {
+        let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(600.0, 400.0))), ..Default::default() };
+        h.ctx.run_ui(raw, |ui| h.app.problems_pane(ui)).drop_without_applying_deltas();
+        h.app.panes.problems_folded.clear();
+    }
+}
+
+#[test]
+fn fix_similar_fixes_every_problem_of_the_type_in_one_undo_step() {
+    let mut h = Harness::new(PROBLEMS);
+    let before = h.app.text.clone();
+    let bent: Vec<String> = h.app.issues.iter().filter(|i| i.code != "precision").map(|i| i.code.to_string()).collect();
+    h.app.fix_similar("precision");
+    assert!(h.app.issues.iter().all(|i| i.code != "precision"), "{:?}", h.app.issues);
+    assert!(h.body().iter().all(|l| !l.contains("0.123456")), "{:?}", h.body());
+    // Other types are left alone.
+    let after: Vec<String> = h.app.issues.iter().map(|i| i.code.to_string()).collect();
+    assert_eq!(after, bent);
+    h.app.undo();
+    assert_eq!(h.app.text, before, "one undo step brings them all back");
+}
+
+#[test]
+fn select_similar_problems_selects_the_lines_in_text_and_3d() {
+    let mut h = Harness::new(PROBLEMS);
+    h.app.tools.mode = EditMode::Vertices;
+    h.app.sel.verts = h.app.vertices().iter().take(2).copied().collect();
+    h.app.select_similar_problems("precision");
+    let lines: Vec<usize> = h.app.issues.iter().filter(|i| i.code == "precision").filter_map(|i| i.line).collect();
+    assert_eq!(h.app.sel.lines.iter().copied().collect::<Vec<_>>(), lines);
+    assert!(h.app.sel.verts.is_empty());
+    // Line mode, so the 3D view shows the lines selected; the text jumps to the first.
+    assert_eq!(h.app.tools.mode, EditMode::Primitives);
+    assert_eq!(h.app.jump, Some((lines[0], lines[0], false)));
+}
+
+#[test]
+fn copy_problem_info_names_the_line_and_its_text() {
+    let h = Harness::new(PROBLEMS);
+    let i = h.app.issues.iter().position(|i| i.code == "precision").unwrap();
+    let l = h.app.issues[i].line.unwrap();
+    let text = h.app.problem_info(&[i]);
+    let word = ldps_core::problems::severity_word(h.app.issues[i].severity);
+    assert!(text.starts_with(&format!("line {}: {word}: ", l + 1)), "{text}");
+    assert!(text.contains("[precision]") && text.contains(h.app.doc.lines[l].raw.trim()) && text.contains("fix: Round"), "{text}");
+}
+
+#[test]
+fn quick_fix_key_fixes_the_problem_at_the_text_cursor() {
+    let mut h = Harness::new(PROBLEMS);
+    assert_eq!(Action::QuickFix.default_shortcut(), Some(egui::KeyboardShortcut::new(Modifiers::COMMAND, Key::Period)));
+    let lines: Vec<usize> = h.app.issues.iter().filter(|i| i.code == "precision").filter_map(|i| i.line).collect();
+    h.app.cursor_line = lines[1];
+    h.key_with(Key::Period, Modifiers::COMMAND);
+    let left: Vec<usize> = h.app.issues.iter().filter(|i| i.code == "precision").filter_map(|i| i.line).collect();
+    assert_eq!(left, vec![lines[0], lines[2]], "only the cursor's line");
+    // A line with nothing to fix changes nothing.
+    let text = h.app.text.clone();
+    h.app.cursor_line = 0;
+    h.key_with(Key::Period, Modifiers::COMMAND);
+    assert_eq!(h.app.text, text);
+    assert!(h.app.status.contains("nothing to fix"), "{}", h.app.status);
+}
