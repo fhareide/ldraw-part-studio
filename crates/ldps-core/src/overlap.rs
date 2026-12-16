@@ -1,7 +1,7 @@
 //! Overlapping coplanar faces, as the LDraw.org Parts Tracker finds them.
 //!
 //! The method and the tolerances follow the tracker's own checker
-//! (`PolygonOverlapFinder` in `ldraw-org/ldraworg-library`, MIT licence): two
+//! (`PolygonOverlapFinder` in `ldraw-org/ldraworg-library`, MIT license): two
 //! valid faces overlap when they lie in one plane (normals within the
 //! coplanar warning angle, either way round, and corners within
 //! [`PLANE_DISTANCE`] of the other's plane) and no edge of either separates

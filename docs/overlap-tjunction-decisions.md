@@ -8,7 +8,7 @@ Task 3 of `ldpe-tasks.md`. Answers to the open questions, 16 December 2026.
   (library.ldraw.org) lists "Planar Type 3 or 4 geometry that overlaps" as an
   error, without numbers.
 - The tracker's own code, `ldraw-org/ldraworg-library` on GitHub (MIT
-  licence), gives the numbers and the method: `config/ldraw.php`
+  license), gives the numbers and the method: `config/ldraw.php`
   (`overlap_plane_distance` 0.001, `overlap_depth` 0.01),
   `app/Services/LDraw/PolygonOverlapFinder.php` and
   `app/Services/Check/PartChecks/NoOverlappingPolygons.php`. The overlap check
