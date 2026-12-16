@@ -170,8 +170,14 @@ actions! {
     AddTriangle: "Triangle", "Add", None;
     AddQuad: "Quad", "Add", None;
     RemoveHelpers: "Remove helper vertices", "Add", None;
-    Merge: "Merge onto first vertex", "Geometry", k(NONE, Key::M);
-    MergeAverage: "Merge to average", "Geometry", k(SHIFT, Key::M);
+    MergeMenu: "Merge...", "Merge", k(NONE, Key::M);
+    Merge: "Merge at first selected", "Merge", None;
+    MergeLast: "Merge at last selected", "Merge", None;
+    MergeAverage: "Merge at average", "Merge", k(SHIFT, Key::M);
+    MergeNearestVertex: "Merge to nearest vertex", "Merge", None;
+    MergeNearestEdge: "Merge to nearest edge", "Merge", None;
+    MergeNearestEdgeSplit: "Merge to nearest edge and split it", "Merge", None;
+    MergeNearestFace: "Merge to nearest face", "Merge", None;
     SnapToGrid: "Snap to grid", "Geometry", None;
     Flip: "Flip winding", "Geometry", k(NONE, Key::W);
     MirrorX: "Mirror X", "Geometry", None;

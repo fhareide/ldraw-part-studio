@@ -25,6 +25,7 @@ mod panes;
 mod add;
 mod agent;
 mod cursor;
+mod merge;
 mod modeling;
 mod prims;
 mod problems;
@@ -719,7 +720,10 @@ impl App {
             | Action::MirrorY
             | Action::MirrorZ
             | Action::Intersector => has_sel,
-            Action::Merge | Action::MergeAverage => self.sel.verts.len() >= 2,
+            Action::Merge | Action::MergeLast | Action::MergeAverage => self.sel.verts.len() >= 2,
+            Action::MergeNearestVertex | Action::MergeNearestEdge | Action::MergeNearestEdgeSplit | Action::MergeNearestFace => {
+                !self.sel.verts.is_empty()
+            }
             _ => true,
         }
     }
@@ -1056,12 +1060,14 @@ impl App {
             Action::AddTriangle => self.begin_add(add::AddKind::Triangle),
             Action::AddQuad => self.begin_add(add::AddKind::Quad),
             Action::RemoveHelpers => self.remove_helpers(),
-            Action::Merge => self.merge_selection(),
-            Action::MergeAverage => {
-                let (edits, to) = ldps_core::edit::merge_vertices(&self.doc, &self.sel.verts, true, self.config.precision);
-                self.commit_edits(&edits, "Merge to average");
-                self.sel.verts = vec![to];
-            }
+            Action::MergeMenu => self.tools.merge_menu = Some(self.tools.last_pointer.unwrap_or_default()),
+            Action::Merge => self.merge_at(ldps_core::merge::MergeAt::First),
+            Action::MergeLast => self.merge_at(ldps_core::merge::MergeAt::Last),
+            Action::MergeAverage => self.merge_at(ldps_core::merge::MergeAt::Average),
+            Action::MergeNearestVertex => self.merge_nearest(ldps_core::merge::MergeTo::Vertex),
+            Action::MergeNearestEdge => self.merge_nearest(ldps_core::merge::MergeTo::Edge { split: false }),
+            Action::MergeNearestEdgeSplit => self.merge_nearest(ldps_core::merge::MergeTo::Edge { split: true }),
+            Action::MergeNearestFace => self.merge_nearest(ldps_core::merge::MergeTo::Face),
             Action::SnapToGrid => self.snap_selection(),
             Action::Flip => self.flip_selection(),
             Action::MirrorX => self.mirror_selection(ldps_core::edit::Axis::X),

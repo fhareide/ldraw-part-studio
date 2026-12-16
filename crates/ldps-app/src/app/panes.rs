@@ -229,6 +229,7 @@ impl App {
         self.last_add_box(ui, view.rect);
         self.add_popup(ui, view.rect);
         self.snap_popup(ui, view.rect);
+        self.merge_popup(ui, view.rect);
         self.similar_popup(ui, view.rect);
         // Shift+right-click places the 3D cursor instead.
         if !(view.response.secondary_clicked() && ui.input(|i| i.modifiers.shift)) {
@@ -245,7 +246,10 @@ impl App {
         if self.enabled(OpenSubfile) {
             self.menu_item(ui, OpenSubfile);
         }
-        for a in [Move, AddMenu, Merge, Flip, Cut, Copy, Paste, Duplicate, Delete] {
+        self.menu_item(ui, Move);
+        self.menu_item(ui, AddMenu);
+        ui.menu_button("Merge", |ui| self.merge_menu_items(ui));
+        for a in [Flip, Cut, Copy, Paste, Duplicate, Delete] {
             self.menu_item(ui, a);
         }
         ui.separator();

@@ -575,9 +575,8 @@ impl App {
             self.menu_item(ui, a);
         }
         ui.separator();
-        for a in [Merge, MergeAverage, SnapToGrid] {
-            self.menu_item(ui, a);
-        }
+        ui.menu_button("Merge", |ui| self.merge_menu_items(ui));
+        self.menu_item(ui, SnapToGrid);
         ui.separator();
         for a in [Flip, MirrorX, MirrorY, MirrorZ] {
             self.menu_item(ui, a);
