@@ -12,6 +12,7 @@ pub mod check;
 pub mod colours;
 pub mod construct;
 pub mod decimal;
+pub mod disk;
 pub mod edit;
 pub mod geometry;
 pub mod header;

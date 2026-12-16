@@ -12,6 +12,7 @@
 mod bi_import;
 mod bi_index;
 mod construct;
+mod disk;
 mod draw;
 mod findprims;
 mod geo;
@@ -150,6 +151,8 @@ pub struct App {
     last_title: String,
     last_autosave: Instant,
     tabs: tabs::Tabs,
+    /// Files changed on disk by other programs (`disk.rs`).
+    disk: disk::DiskState,
 }
 
 fn new_part(s: &Settings) -> String {
@@ -256,6 +259,7 @@ impl App {
             last_title: String::new(),
             last_autosave: Instant::now(),
             tabs: tabs::Tabs::default(),
+            disk: Default::default(),
         }
     }
 
@@ -1343,6 +1347,7 @@ impl App {
         });
 
         self.dialogs(&ctx);
+        self.disk_frame(&ctx);
         self.import_dialog(&ctx);
         self.settings_window(&ctx);
 

@@ -1717,3 +1717,191 @@ fn shift_click_picks_two_of_three_joined_edge_lines() {
     h.click_with(h.at([6.0, 40.0, 0.0]), Modifiers::SHIFT);
     assert_eq!(h.app.sel.lines, [first].into(), "Shift+click again takes one off: {}", h.app.status);
 }
+
+// ------------------------------------------------------------ files on disk
+
+/// An app with `name` open from a fresh folder of its own.
+fn on_disk(tag: &str, name: &str, text: &str) -> (App, PathBuf) {
+    let dir = std::env::temp_dir().join(format!("ldps-disk-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(name);
+    std::fs::write(&path, text).unwrap();
+    let mut app = App::bare(Settings::default(), Keymap::default(), None, Dock::default(), None);
+    app.open(path.clone());
+    app.check_disk(false);
+    (app, path)
+}
+
+#[test]
+fn a_file_changed_on_disk_without_unsaved_changes_is_read_again_as_an_undo_step() {
+    let (mut app, path) = on_disk("clean", "a.dat", "0 A\n");
+    app.check_disk(false);
+    assert_eq!(app.text, "0 A\n", "nothing changed yet");
+    std::fs::write(&path, "0 A changed elsewhere\n").unwrap();
+    app.check_disk(false);
+    assert_eq!(app.text, "0 A changed elsewhere\n");
+    assert!(!app.dirty());
+    assert!(app.disk.ask.is_empty(), "nothing to ask");
+    app.undo();
+    assert_eq!(app.text, "0 A\n", "Undo goes back to the text before the reload");
+}
+
+#[test]
+fn saving_here_is_not_taken_for_a_change() {
+    let (mut app, _) = on_disk("save", "a.dat", "0 A\n");
+    app.commit("0 A edited here, longer\n".into(), "Edit");
+    assert!(app.save(false));
+    app.check_disk(true);
+    assert!(app.disk.ask.is_empty());
+    assert_eq!(app.text, "0 A edited here, longer\n");
+    assert!(app.history.can_undo(), "no reload step was added");
+    assert_eq!(app.history.undo_label(), Some("Edit"));
+}
+
+#[test]
+fn a_file_changed_on_disk_with_unsaved_changes_asks_and_reload_keeps_them_in_undo() {
+    let (mut app, path) = on_disk("dirty", "a.dat", "0 A\n");
+    app.commit("0 A mine\n".into(), "Edit");
+    std::fs::write(&path, "0 A theirs, longer\n").unwrap();
+    app.check_disk(false);
+    assert_eq!(app.text, "0 A mine\n", "nothing changes before the user answers");
+    assert_eq!(app.disk.ask.len(), 1);
+    // Asked once only, even if looked at again.
+    app.check_disk(false);
+    assert_eq!(app.disk.ask.len(), 1);
+    app.answer_disk(true);
+    assert_eq!(app.text, "0 A theirs, longer\n");
+    assert!(!app.dirty());
+    app.undo();
+    assert_eq!(app.text, "0 A mine\n", "the user's changes are one Undo away");
+}
+
+#[test]
+fn keep_mine_keeps_the_text_and_marks_it_unsaved_against_the_disk() {
+    let (mut app, path) = on_disk("keep", "a.dat", "0 A\n");
+    app.commit("0 A mine\n".into(), "Edit");
+    std::fs::write(&path, "0 A theirs, longer\n").unwrap();
+    app.check_disk(false);
+    app.answer_disk(false);
+    assert_eq!(app.text, "0 A mine\n");
+    assert!(app.disk.ask.is_empty());
+    // Undoing back to the old text is still unsaved: the disk has theirs.
+    app.undo();
+    assert!(app.dirty());
+    app.check_disk(false);
+    assert!(app.disk.ask.is_empty(), "not asked again until it changes again");
+}
+
+#[test]
+fn the_question_is_a_dialog_in_the_window() {
+    let (mut app, path) = on_disk("dialog", "a.dat", "0 A\n");
+    app.commit("0 A mine\n".into(), "Edit");
+    std::fs::write(&path, "0 A theirs, longer\n").unwrap();
+    app.check_disk(false);
+    let ctx = egui::Context::default();
+    let raw = |events: Vec<Event>| egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1600.0, 1000.0))),
+        events,
+        ..Default::default()
+    };
+    ctx.run_ui(raw(vec![]), |ui| app.frame_ui(ui)).drop_without_applying_deltas();
+    assert_eq!(app.disk.ask.len(), 1, "still waiting for an answer");
+    // Escape keeps the user's text.
+    let esc = Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+    ctx.run_ui(raw(vec![esc]), |ui| app.frame_ui(ui)).drop_without_applying_deltas();
+    assert!(app.disk.ask.is_empty());
+    assert_eq!(app.text, "0 A mine\n");
+}
+
+#[test]
+fn a_file_deleted_on_disk_stays_open_as_not_saved() {
+    let (mut app, path) = on_disk("deleted", "a.dat", "0 A\n");
+    std::fs::remove_file(&path).unwrap();
+    app.check_disk(false);
+    assert_eq!(app.text, "0 A\n");
+    assert!(app.dirty(), "saving writes it back");
+    assert!(app.status.contains("deleted"), "{}", app.status);
+    assert!(app.save(false));
+    assert!(path.is_file());
+}
+
+#[test]
+fn a_file_in_another_tab_is_read_again_there() {
+    let (mut app, a) = on_disk("tabs", "a.dat", "0 A\n");
+    let b = a.with_file_name("b.dat");
+    std::fs::write(&b, "0 B\n").unwrap();
+    app.open_in_tab(b.clone());
+    assert_eq!(app.text, "0 B\n");
+    app.check_disk(false);
+    std::fs::write(&a, "0 A changed elsewhere\n").unwrap();
+    app.check_disk(false);
+    assert_eq!(app.text, "0 B\n", "still in b");
+    app.activate(0);
+    assert_eq!(app.text, "0 A changed elsewhere\n");
+    assert!(!app.dirty());
+}
+
+#[test]
+fn a_subfile_changed_on_disk_is_drawn_again() {
+    let part = "0 P\n1 16 0 0 0 1 0 0 0 1 0 0 0 1 s\\ps01.dat\n";
+    let dir = std::env::temp_dir().join(format!("ldps-disk-sub-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("s")).unwrap();
+    let sub = dir.join("s").join("ps01.dat");
+    std::fs::write(&sub, "0 Half\n3 16 0 0 0 1 0 0 0 1 0\n").unwrap();
+    std::fs::write(dir.join("p.dat"), part).unwrap();
+    let mut app = App::bare(Settings::default(), Keymap::default(), None, Dock::default(), None);
+    app.open(dir.join("p.dat"));
+    assert_eq!(app.mesh.tris.len(), 1);
+    std::fs::write(&sub, "0 Half\n3 16 0 0 0 1 0 0 0 1 0\n3 16 0 0 0 2 0 0 0 2 0\n").unwrap();
+    app.check_disk(false);
+    assert_eq!(app.mesh.tris.len(), 2);
+    assert!(app.status.contains("subfile"), "{}", app.status);
+    assert_eq!(app.text, part, "the part itself is untouched");
+}
+
+/// A file dropped on the window, as eframe hands it over.
+#[derive(Debug)]
+struct Drop(PathBuf);
+
+impl egui::DroppedFile for Drop {
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        std::fs::read(&self.0).map_err(|e| e.to_string())
+    }
+}
+
+#[test]
+fn ldraw_files_dropped_on_the_window_open_in_tabs() {
+    let (mut app, a) = on_disk("drop", "a.dat", "0 A\n");
+    let b = a.with_file_name("b.ldr");
+    let c = a.with_file_name("c.png");
+    std::fs::write(&b, "0 B\n").unwrap();
+    std::fs::write(&c, "not a part").unwrap();
+    let ctx = egui::Context::default();
+    let raw = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1600.0, 1000.0))),
+        dropped_files: vec![std::sync::Arc::new(Drop(b.clone())), std::sync::Arc::new(Drop(c.clone()))],
+        ..Default::default()
+    };
+    ctx.run_ui(raw, |ui| app.frame_ui(ui)).drop_without_applying_deltas();
+    assert_eq!(app.tabs.list.len(), 2);
+    assert_eq!(app.text, "0 B\n", "b.ldr is open");
+    assert!(app.status.contains("c.png"), "the picture is not opened: {}", app.status);
+}
+
+#[test]
+fn an_obj_dropped_on_the_window_is_imported_as_a_new_part() {
+    let (mut app, a) = on_disk("drop-obj", "a.dat", "0 A\n");
+    let dir = a.parent().unwrap().to_path_buf();
+    app.settings.import_folder = dir.join("work").display().to_string();
+    let obj = dir.join("mesh.obj");
+    std::fs::write(&obj, "o Shell\nusemtl ldraw_4\nv 0 0 0\nv 10 0 0\nv 10 0 10\nv 0 0 10\nf 1 2 3\nf 1 3 4\n").unwrap();
+    app.open_dropped(&obj);
+    assert_eq!(app.path.as_deref(), Some(dir.join("work").join("parts").join("mesh.dat").as_path()));
+    assert!(app.text.contains("0 // Base mesh from mesh.obj"), "{}", app.text);
+    assert!(app.dirty(), "not saved yet");
+    assert!(app.status.starts_with("Opened mesh.dat"), "{}", app.status);
+}

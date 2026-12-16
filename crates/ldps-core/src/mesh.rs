@@ -7,6 +7,7 @@
 //! `INVERTNEXT` and mirrored matrices into account.
 
 use crate::colours::{Colours, Rgba};
+use crate::disk::{FileStamp, stamp};
 use crate::library::Library;
 use crate::model::{Colour, Document, Kind, SubfileRef, normalize_name};
 use std::collections::HashMap;
@@ -271,7 +272,14 @@ pub fn ray_triangle(o: P3, d: P3, t: &[P3; 3]) -> Option<f64> {
 #[derive(Default)]
 pub struct SubfileCache {
     docs: HashMap<(Option<PathBuf>, String), Option<Arc<Document>>>,
+    /// Each file read, how it was on disk then, whether it lies next to the
+    /// part (not in the library), and the entries made from it.
+    read: HashMap<PathBuf, (Option<FileStamp>, bool, Vec<CacheKey>)>,
+    /// Subfiles not found, and where one next to the part would be.
+    missing: Vec<(CacheKey, Option<PathBuf>)>,
 }
+
+type CacheKey = (Option<PathBuf>, String);
 
 /// A parsed subfile, and whether it lies next to the part (not in the library).
 type Found = (Arc<Document>, bool);
@@ -279,6 +287,8 @@ type Found = (Arc<Document>, bool);
 impl SubfileCache {
     pub fn clear(&mut self) {
         self.docs.clear();
+        self.read.clear();
+        self.missing.clear();
     }
 
     fn get(&mut self, lib: Option<&Library>, base_dir: Option<&Path>, name: &str) -> Option<Found> {
@@ -287,15 +297,51 @@ impl SubfileCache {
         let local = base_dir.map(|d| d.join(key.replace('/', std::path::MAIN_SEPARATOR_STR)));
         let cache_key = (local.clone().filter(|p| p.is_file()), key.clone());
         let is_local = cache_key.0.is_some();
-        self.docs
-            .entry(cache_key)
-            .or_insert_with(|| {
-                let path = local.filter(|p| p.is_file()).or_else(|| lib.and_then(|l| l.resolve(&key)).map(Path::to_path_buf))?;
-                let bytes = std::fs::read(path).ok()?;
-                Some(Arc::new(Document::from_bytes(&bytes)))
-            })
-            .clone()
-            .map(|d| (d, is_local))
+        if let Some(d) = self.docs.get(&cache_key) {
+            return d.clone().map(|d| (d, is_local));
+        }
+        let path = local.clone().filter(|p| p.is_file()).or_else(|| lib.and_then(|l| l.resolve(&key)).map(Path::to_path_buf));
+        let doc = path.as_ref().and_then(|p| {
+            let st = stamp(p);
+            let bytes = std::fs::read(p).ok()?;
+            self.read.entry(p.clone()).or_insert((st, is_local, vec![])).2.push(cache_key.clone());
+            Some(Arc::new(Document::from_bytes(&bytes)))
+        });
+        if doc.is_none() {
+            self.missing.push((cache_key.clone(), local));
+        }
+        self.docs.insert(cache_key, doc.clone());
+        doc.map(|d| (d, is_local))
+    }
+
+    /// Forget the subfiles changed or deleted on disk since they were read,
+    /// so the next build reads them again; returns how many there were.
+    /// `library` also looks at the library's files (there are many more).
+    pub fn forget_changed(&mut self, library: bool) -> usize {
+        let changed: Vec<PathBuf> = self
+            .read
+            .iter()
+            .filter(|(p, (st, local, _))| (library || *local) && stamp(p) != *st)
+            .map(|(p, _)| p.clone())
+            .collect();
+        // A missing subfile that is now next to the part.
+        let mut found = 0;
+        self.missing.retain(|(k, local)| {
+            let now = local.as_ref().is_some_and(|p| p.is_file());
+            if now {
+                self.docs.remove(k);
+                found += 1;
+            }
+            !now
+        });
+        for p in &changed {
+            if let Some((_, _, keys)) = self.read.remove(p) {
+                for k in keys {
+                    self.docs.remove(&k);
+                }
+            }
+        }
+        changed.len() + found
     }
 }
 
@@ -577,6 +623,43 @@ mod tests {
             focus: None,
         };
         b.build(&Document::parse(text))
+    }
+
+    #[test]
+    fn the_cache_forgets_subfiles_changed_on_disk_and_finds_new_ones() {
+        let dir = std::env::temp_dir().join(format!("ldps-cache-disk-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("s")).unwrap();
+        let sub = dir.join("s").join("a.dat");
+        let _ = std::fs::remove_file(dir.join("s").join("b.dat"));
+        std::fs::write(&sub, "3 16 0 0 0 1 0 0 0 1 0\n").unwrap();
+        let colours = Colours::default();
+        let mut cache = SubfileCache::default();
+        let part = Document::parse("1 16 0 0 0 1 0 0 0 1 0 0 0 1 s\\a.dat\n1 16 0 0 0 1 0 0 0 1 0 0 0 1 s\\b.dat\n");
+        let build = |cache: &mut SubfileCache| {
+            MeshBuilder {
+                library: None,
+                colours: &colours,
+                base_dir: Some(&dir),
+                main_colour: Colour::Code(16),
+                cache,
+                open: None,
+                focus: None,
+            }
+            .build(&part)
+        };
+        assert_eq!(build(&mut cache).tris.len(), 1);
+        assert_eq!(cache.forget_changed(true), 0, "nothing changed yet");
+        // Another program adds a second triangle (the length changes, so the stamp does).
+        std::fs::write(&sub, "3 16 0 0 0 1 0 0 0 1 0\n3 16 0 0 0 2 0 0 0 2 0\n").unwrap();
+        assert_eq!(cache.forget_changed(false), 1);
+        assert_eq!(build(&mut cache).tris.len(), 2);
+        // The missing subfile turns up next to the part.
+        std::fs::write(dir.join("s").join("b.dat"), "3 16 0 0 0 1 0 0 0 1 0\n").unwrap();
+        assert_eq!(cache.forget_changed(false), 1);
+        assert_eq!(build(&mut cache).tris.len(), 3);
+        std::fs::remove_file(&sub).unwrap();
+        assert_eq!(cache.forget_changed(false), 1, "deleted");
+        assert_eq!(build(&mut cache).tris.len(), 1);
     }
 
     fn normal_z(t: &MeshTri) -> f64 {

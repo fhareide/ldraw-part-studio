@@ -87,6 +87,15 @@ cargo run --release -p ldps-app -- path/to/part.dat
   at start, and autosaves that match their file are dropped. Others wait
   under File > Recover unsaved work. Closing, New and Open ask before
   throwing changes away.
+- **Files changed elsewhere:** when another program changes an open file,
+  Part Studio reads it again (one undo step, so Ctrl+Z goes back). If the
+  file has unsaved changes here, it asks: **Reload** (your changes stay in
+  Undo) or **Keep mine**. A deleted file stays open, marked as not saved.
+  Subfiles the part uses are read again too. It looks every two seconds
+  while the window has focus (the library's files when it gets focus back),
+  by modification time: no watcher runs.
+- **Drop files on the window:** `.dat`, `.ldr` and `.mpd` files open in
+  tabs; an `.obj` is imported as Import from LEGO instructions does.
 - **Parts library:** search parts, primitives and subparts by name or title;
   double-click to insert a reference after the selection.
 - **Colours:** click to recolour the selection; right-click sets the colour
@@ -505,6 +514,8 @@ with the edger's angle, in the same undo step.
 - **Settings > General > Import from LEGO instructions** sets the tex2ldraw command and the work folder.
   - When the command is empty, Part Studio looks for `tex2ldraw-cli` on the PATH, then a `tex2ldraw` checkout with its `.venv` next to Part Studio, then `tex2ldraw cli`.
   - It asks for the work folder on the first import if none is set.
+- **Drop an `.obj` file** on the window to import any mesh the same way:
+  the part is named after the file and opens unsaved in the work folder.
 
 ### Subfile tools
 
