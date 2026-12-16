@@ -611,7 +611,8 @@ The checks follow the rules the LDraw.org Parts Tracker applies to every
 submitted part ("Parts Tracker Submit Validation Checks", from
 `https://library.ldraw.org/api/documents`). A part that passes here should
 pass there. Files with an official header (`Name:` or `!LDRAW_ORG`) get all
-of them; other files get the geometry checks only. See
+of them; other files get the geometry checks only. The checks the tracker
+does not run (subfiles, references, old forms) follow LDPE's severities. See
 [docs/parts-tracker-decisions.md](docs/parts-tracker-decisions.md).
 
 | Code | Severity | Fix |
@@ -627,18 +628,29 @@ of them; other files get the geometry checks only. See
 | `singular-matrix`, `missing-file`, `self-reference` | error | |
 | `cond-controls-identical` | error | |
 | `bfc-syntax`, `bfc-invertnext`, `bfc-certify-late` | error | |
-| `bfc-uncertified`, `bfc-cw` | error with a header, else info | |
+| `bfc-uncertified` | error | insert `0 BFC CERTIFY CCW` |
+| `bfc-cw` | error with a header, else info | |
+| `bfc-mlcad` | warning: MLCad's `0 BFC CERTIFY CLIP`, `NOCLIP`, `INVERTNEXT` | drop `CERTIFY` |
+| `reference-slash` | error: `/` in a reference | `\` |
+| `reference-case`, `reference-space` | warning, library files only | lower case |
+| `moved-to` | error: the subfile is `~Moved to` another | use the new part |
+| `recursive-reference` | error: a subfile leads back to this file | |
+| `empty-subfile` | warning: the subfile draws nothing | |
+| `flat-scaled` | warning: a subfile flat away from 0, scaled there unlike its other axes | scale 1, kept in place |
+| `flat-invertnext` | error: `BFC INVERTNEXT` on a flat subfile | -1 scale on the flat axis |
+| `invisible-condline` | error: control points on opposite sides in one plane | delete |
 | `bfc-certify-repeated` | warning | |
 | `precision` | error past 5 decimals with a header, else info | round |
 | `mixed-line-endings` | info | |
-| `body-meta` | error: after the header only `0 //`, `BFC` and `!TEXMAP` | |
+| `body-meta` | error: after the header only `0 //`, `BFC` and `!TEXMAP` | `0 /` to `0 //` |
 | `line-colour` | error: type 2 and 5 lines in colour 24 | colour 24 |
 | `number-format` | error: leading or trailing zeros (`01`, `2.50`) | rewrite the numbers |
 | `sticker-colour` | warning: sticker shortcuts use colour 16 | |
-| `header-title`, `header-name`, `header-author` | error | |
-| `header-license` | error if not accepted, warning for CC BY 2.0 | |
+| `header-title`, `header-name`, `header-author` | error | insert the missing `Name:` or `Author:` (from Settings) |
+| `header-license` | error if not accepted, warning for CC BY 2.0 | insert a missing CC BY 4.0 line |
+| `header-duplicate` | info: a header line that may appear once appears again | delete an exact repeat |
 | `header-name-mismatch` | error | Name: from file name |
-| `header-type`, `header-history` | error (info for `Physical_Colour`) | |
+| `header-type`, `header-history` | error (info for `Physical_Colour`) | insert a missing `!LDRAW_ORG` |
 | `header-order` | warning (info for optional lines) | tidy the header |
 | `header-name-folder` | error | folder from the type |
 | `header-type-folder` | warning | type from the file's place |
@@ -662,7 +674,9 @@ Older official files break some of the Parts Tracker's newer rules: about
 pattern description or set keyword, 325 obsolete parts lack the Obsolete
 category, 83 are CW, and 37 have edge lines in other colours than 24. These
 are reported as errors, because the Parts Tracker would reject them if they
-were submitted again.
+were submitted again. The checks from LDPE find 6,237 invisible conditional
+lines, 1,616 references to `~Moved to` parts (mostly moved files pointing at
+a part that moved again) and 201 flat subfiles with `BFC INVERTNEXT`.
 
 ## Open calibration questions
 

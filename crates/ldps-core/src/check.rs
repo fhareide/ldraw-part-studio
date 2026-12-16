@@ -46,6 +46,9 @@ pub struct CheckConfig {
     pub check_precision: bool,
     /// Check the official header (only for files that have one).
     pub check_header: bool,
+    /// The `0 Author:` value a missing author line is filled in with
+    /// (empty: no fix).
+    pub author: String,
 }
 
 impl Default for CheckConfig {
@@ -57,6 +60,7 @@ impl Default for CheckConfig {
             precision: Precision::default(),
             check_precision: true,
             check_header: true,
+            author: String::new(),
         }
     }
 }
@@ -178,7 +182,10 @@ pub fn check(doc: &Document, ctx: &Context, cfg: &CheckConfig) -> Vec<Issue> {
     let is_mpd = !embedded.is_empty();
     let header = Header::read(doc);
     if cfg.check_header && !is_mpd && header.is_library_file() {
+        let from = out.len();
         check_header(doc, ctx.file_name, &mut out);
+        crate::header::add_insert_fixes(doc, ctx.file_name, &cfg.author, &mut out[from..]);
+        crate::header::check_duplicates(doc, &mut out);
     }
     let own_name = header.name.as_ref().map(|(_, n)| normalize_name(n));
     // Files with an official header get the Parts Tracker's rules too.
@@ -186,6 +193,17 @@ pub fn check(doc: &Document, ctx: &Context, cfg: &CheckConfig) -> Vec<Issue> {
     if tracker {
         crate::tracker::check_body(doc, &mut out);
     }
+
+    // The names this file is known by, for references that lead back to it.
+    let mut own_names: Vec<String> = own_name.iter().cloned().collect();
+    if let Some(f) = ctx.file_name.filter(|_| own_names.is_empty()) {
+        let n = normalize_name(f);
+        own_names.push(n.rsplit('/').next().unwrap_or(&n).to_string());
+    }
+    let mut subfiles = (ctx.library.is_some() || ctx.base_dir.is_some())
+        .then(|| crate::refcheck::Subfiles::new(ctx.library, ctx.base_dir, own_names));
+    // The line of a '0 BFC INVERTNEXT' waiting for its reference.
+    let mut invertnext: Option<usize> = None;
 
     let mut seen: rustc_hash::FxHashMap<DuplicateKey, usize> = Default::default();
     let mut certify: Option<usize> = None;
@@ -196,6 +214,10 @@ pub fn check(doc: &Document, ctx: &Context, cfg: &CheckConfig) -> Vec<Issue> {
         if let Kind::Invalid(why) = &l.kind {
             out.push(issue(i, Severity::Error, "syntax", why.clone()));
             continue;
+        }
+        let inverted = if l.kind == Kind::Empty { invertnext } else { invertnext.take() };
+        if matches!(l.kind.meta(), Some(("BFC", rest)) if rest.split_whitespace().last() == Some("INVERTNEXT")) {
+            invertnext = Some(i);
         }
         if l.kind.is_geometry() {
             has_geometry = true;
@@ -214,6 +236,10 @@ pub fn check(doc: &Document, ctx: &Context, cfg: &CheckConfig) -> Vec<Issue> {
                     out.push(issue(i, Severity::Error, "singular-matrix", "the matrix is singular (determinant 0)"));
                 }
                 let target = normalize_name(&r.file);
+                check_ref_name(i, l, r, tracker, &mut out);
+                if let Some(s) = subfiles.as_mut().filter(|_| !embedded.contains(&target)) {
+                    s.check_ref(i, &l.colour_raw, r, inverted, &mut out);
+                }
                 if own_name.as_deref() == Some(target.as_str()) {
                     out.push(issue(i, Severity::Error, "self-reference", "file references itself"));
                 } else if let Some(lib) = ctx.library {
@@ -256,6 +282,11 @@ pub fn check(doc: &Document, ctx: &Context, cfg: &CheckConfig) -> Vec<Issue> {
                     a.min(180.0 - a) < cfg.collinear_deg
                 }) {
                     out.push(issue(i, Severity::Error, "collinear", "a control point lies on the line through the end points"));
+                } else if cond_invisible(v) {
+                    out.push(
+                        issue(i, Severity::Error, "invisible-condline", "the control points are on opposite sides in one plane, so the line never shows")
+                            .with_fix("Delete the line", vec![TextEdit::delete(i)]),
+                    );
                 }
             }
             Kind::Tri(v) => check_tri(i, v, cfg, &mut out),
@@ -307,7 +338,7 @@ pub fn check(doc: &Document, ctx: &Context, cfg: &CheckConfig) -> Vec<Issue> {
             severity: Severity::Error,
             code: "bfc-uncertified",
             message: "no '0 BFC CERTIFY CCW' line: the Parts Tracker requires it".into(),
-            fix: None,
+            fix: Some(Fix { label: "Insert '0 BFC CERTIFY CCW' (then check the winding)".into(), edits: crate::header::certify_edits(doc) }),
         });
     }
     out
@@ -343,6 +374,20 @@ fn check_meta(
 ) {
     let Some(("BFC", rest)) = l.kind.meta() else { return };
     let words: Vec<&str> = rest.split_whitespace().collect();
+    // MLCad wrote these with a CERTIFY in front.
+    if let ["CERTIFY", relic @ ..] = words.as_slice()
+        && matches!(relic, ["CLIP"] | ["CLIP", "CCW" | "CW"] | ["NOCLIP"] | ["INVERTNEXT"])
+    {
+        let fixed = format!("0 BFC {}", relic.join(" "));
+        out.push(
+            issue(i, Severity::Warning, "bfc-mlcad", format!("'0 BFC {rest}' is left over from MLCad"))
+                .with_fix(format!("Use '{fixed}'"), vec![TextEdit::replace(i, fixed)]),
+        );
+        if relic == ["INVERTNEXT"] && !matches!(doc.lines[i + 1..].iter().find(|n| n.kind != Kind::Empty).map(|n| &n.kind), Some(Kind::Ref(_))) {
+            out.push(issue(i, Severity::Error, "bfc-invertnext", "BFC INVERTNEXT must be followed by a type 1 line"));
+        }
+        return;
+    }
     let valid = matches!(
         words.as_slice(),
         ["CERTIFY"]
@@ -384,6 +429,45 @@ fn check_meta(
         }
         _ => {}
     }
+}
+
+/// The reference's file name: `\\` between folders, and in a library file,
+/// lower case without spaces.
+fn check_ref_name(i: usize, l: &Line, r: &crate::model::SubfileRef, tracker: bool, out: &mut Vec<Issue>) {
+    let with_file = |file: String| format_kind(&l.colour_raw, &Kind::Ref(crate::model::SubfileRef { file, ..r.clone() }));
+    if r.file.contains('/') {
+        out.push(
+            issue(i, Severity::Error, "reference-slash", "folders in a reference are separated with '\\', not '/'")
+                .with_fix("Use '\\'", vec![TextEdit::replace(i, with_file(r.file.replace('/', "\\")))]),
+        );
+    }
+    if tracker && r.file.chars().any(char::is_uppercase) {
+        out.push(
+            issue(i, Severity::Warning, "reference-case", "file names in references are lower case")
+                .with_fix("Use lower case", vec![TextEdit::replace(i, with_file(r.file.to_lowercase()))]),
+        );
+    }
+    if tracker && r.file.contains(char::is_whitespace) {
+        out.push(issue(i, Severity::Warning, "reference-space", "a file name in a reference has a space"));
+    }
+}
+
+/// A conditional line whose control points lie on opposite sides of it in
+/// one plane: from every view they fall on both sides, so it never shows.
+/// LDPE's limit: the two directions to the control points more than 179.9°
+/// apart.
+fn cond_invisible(v: &[Vertex; 4]) -> bool {
+    let [a, b, c1, c2] = vf(v);
+    let d = sub(b, a);
+    let dd = crate::geometry::dot(d, d);
+    if dd == 0.0 {
+        return false;
+    }
+    let off = |c: V3| {
+        let t = crate::geometry::dot(sub(c, a), d) / dd;
+        sub(c, [a[0] + t * d[0], a[1] + t * d[1], a[2] + t * d[2]])
+    };
+    angle_deg(off(c1), off(c2)) > 179.9
 }
 
 fn check_tri(i: usize, v: &[Vertex; 3], cfg: &CheckConfig, out: &mut Vec<Issue>) {
@@ -507,7 +591,7 @@ mod tests {
         std::fs::create_dir_all(lib_dir.join("parts")).unwrap();
         std::fs::create_dir_all(lib_dir.join("p")).unwrap();
         std::fs::create_dir_all(part_dir.join("s")).unwrap();
-        std::fs::write(part_dir.join("s").join("xs01.dat"), "0 x\n").unwrap();
+        std::fs::write(part_dir.join("s").join("xs01.dat"), "0 x\n3 16 0 0 0 1 0 0 0 1 1\n").unwrap();
         let lib = Library::open(&lib_dir).unwrap();
         let doc = Document::parse("0 x\n1 16 0 0 0 1 0 0 0 1 0 0 0 1 s\\xs01.dat\n1 16 0 0 0 1 0 0 0 1 0 0 0 1 s\\xs02.dat\n");
         let codes = |open: &[String]| {
@@ -520,16 +604,65 @@ mod tests {
         assert_eq!(codes(&["s/xs02.dat".to_string()]), vec![(2, "unsaved-subfile", Severity::Info)]);
     }
 
+    /// What the checks added for the LDPE audit report on the official
+    /// library: `cargo test --release -p ldps-core library_sweep -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn library_sweep() {
+        use crate::library::{find_library, ldraw_files};
+        const CODES: &[&str] = &[
+            "reference-slash",
+            "reference-case",
+            "reference-space",
+            "moved-to",
+            "recursive-reference",
+            "empty-subfile",
+            "flat-scaled",
+            "flat-invertnext",
+            "invisible-condline",
+            "bfc-mlcad",
+            "header-duplicate",
+        ];
+        let Some(root) = find_library() else { return };
+        let lib = Library::open(&root).unwrap();
+        let mut found: std::collections::BTreeMap<&str, Vec<String>> = Default::default();
+        let files: Vec<_> = ldraw_files(&root.join("parts")).into_iter().chain(ldraw_files(&root.join("p"))).collect();
+        for path in &files {
+            let doc = Document::from_bytes(&std::fs::read(path).unwrap());
+            let name = path.to_string_lossy();
+            let ctx = Context { file_name: Some(&name), base_dir: path.parent(), library: Some(&lib), open: &[] };
+            for i in check(&doc, &ctx, &CheckConfig::default()).into_iter().filter(|i| CODES.contains(&i.code)) {
+                let line = i.line.map(|l| doc.lines[l].raw.trim().to_string()).unwrap_or_default();
+                found.entry(i.code).or_default().push(format!("{}: {line} ({})", path.strip_prefix(&root).unwrap().display(), i.message));
+            }
+        }
+        println!("{} files", files.len());
+        for (code, list) in &found {
+            println!("{code}: {}", list.len());
+            for e in list.iter().take(8) {
+                println!("    {e}");
+            }
+        }
+    }
+
     /// `LDPS_PERF=file.dat cargo test --release -p ldps-core check_perf -- --ignored --nocapture`
     #[test]
     #[ignore]
     fn check_perf() {
         use std::time::Instant;
         let Ok(path) = std::env::var("LDPS_PERF") else { return };
-        let doc = Document::parse(&std::fs::read_to_string(path).unwrap());
-        let ctx = Context { file_name: None, base_dir: None, library: None, open: &[] };
+        let doc = Document::parse(&std::fs::read_to_string(&path).unwrap());
+        let lib = crate::library::find_library().and_then(|r| Library::open(&r).ok());
+        let dir = Path::new(&path).parent();
+        let ctx = Context { file_name: Some(&path), base_dir: dir, library: lib.as_ref(), open: &[] };
         let cfg = CheckConfig::default();
         let ms = |t: Instant| t.elapsed().as_secs_f64() * 1000.0;
+        for pass in ["first", "again"] {
+            let t = Instant::now();
+            let n = check(&doc, &ctx, &cfg).len();
+            println!("check ({pass}, with the library): {:.2} ms ({n} issues)", ms(t));
+        }
+        let ctx = Context { file_name: None, base_dir: None, library: None, open: &[] };
         let t = Instant::now();
         let n = check(&doc, &ctx, &cfg).len();
         println!("check: {:.2} ms ({n} issues)", ms(t));
@@ -603,7 +736,7 @@ mod tests {
     fn duplicates_follow_the_parts_tracker() {
         // Types 2 to 5 ignore colour; conditional lines match on their end points.
         assert_eq!(codes("3 16 0 0 0 1 0 0 0 1 0\n3 4 1 0 0 0 1 0 0 0 0\n"), ["duplicate"]);
-        assert_eq!(codes("5 24 0 0 0 1 0 0 0 1 0 0 -1 0\n5 24 1 0 0 0 0 0 0 1 1 0 -1 1\n"), ["duplicate"]);
+        assert_eq!(codes("5 24 0 0 0 1 0 0 0 1 0 0 -1 1\n5 24 1 0 0 0 0 0 0 1 1 0 -1 0\n"), ["duplicate"]);
         // Subfiles in another colour are different parts.
         assert!(codes("1 16 0 0 0 1 0 0 0 1 0 0 0 1 a.dat\n1 4 0 0 0 1 0 0 0 1 0 0 0 1 a.dat\n").is_empty());
     }
@@ -613,7 +746,7 @@ mod tests {
         assert_eq!(codes("5 24 0 0 0 1 0 0 0 0 0 0 1 0"), ["identical-vertices"]);
         assert_eq!(codes("5 24 0 0 0 1 0 0 2 0 0 0 1 0"), ["collinear"]);
         // Far away but off the line: fine.
-        assert!(codes("5 24 0 0 0 0 1 0 500 0 0 -1 0 0").is_empty());
+        assert!(codes("5 24 0 0 0 0 1 0 500 0 0 -1 0 1").is_empty());
         assert_eq!(codes("1 24 0 0 0 1 0 0 0 1 0 0 0 1 a.dat"), ["edge-colour-on-face"]);
     }
 
@@ -633,6 +766,148 @@ mod tests {
         // Without a header, more decimals are only a note.
         assert_eq!(codes("3 16 0 0 0 1 0 0 0 1.000001 0"), ["precision"]);
         assert_eq!(run("0 BFC CERTIFY CCW\n2 16 0 0 0 1 0 0\n"), [("line-colour", Severity::Error)]);
+    }
+
+
+    #[test]
+    fn invisible_conditional_lines() {
+        // Control points on opposite sides, in one plane with the line.
+        let c = run("5 24 0 0 0 1 0 0 0 1 0 0 -1 0");
+        assert_eq!(c.iter().map(|i| (i.code, i.severity)).collect::<Vec<_>>(), [("invisible-condline", Severity::Error)]);
+        assert!(c[0].fix.is_some());
+        // Off that plane, or on the same side: it shows from some views.
+        assert!(codes("5 24 0 0 0 1 0 0 0 1 0 0 -1 1").is_empty());
+        assert!(codes("5 24 0 0 0 1 0 0 0 1 0 0 2 0").is_empty());
+    }
+
+    #[test]
+    fn mlcad_bfc_relics_get_a_fix() {
+        for (relic, fixed) in [
+            ("CERTIFY CLIP", "0 BFC CLIP"),
+            ("CERTIFY CLIP CCW", "0 BFC CLIP CCW"),
+            ("CERTIFY CLIP CW", "0 BFC CLIP CW"),
+            ("CERTIFY NOCLIP", "0 BFC NOCLIP"),
+        ] {
+            let issues = run(&format!("0 BFC {relic}"));
+            assert_eq!(issues.iter().map(|i| (i.code, i.severity)).collect::<Vec<_>>(), [("bfc-mlcad", Severity::Warning)], "{relic}");
+            assert_eq!(issues[0].fix.as_ref().unwrap().edits[0].insert, [fixed]);
+        }
+        assert_eq!(codes("0 BFC CERTIFY INVERTNEXT\n1 16 0 0 0 1 0 0 0 1 0 0 0 1 a.dat"), ["bfc-mlcad"]);
+        assert_eq!(codes("0 BFC CERTIFY INVERTNEXT\n2 24 0 0 0 1 0 0"), ["bfc-mlcad", "bfc-invertnext"]);
+    }
+
+    #[test]
+    fn reference_names() {
+        let issues = run("1 16 0 0 0 1 0 0 0 1 0 0 0 1 s/a.dat");
+        assert_eq!(issues.iter().map(|i| (i.code, i.severity)).collect::<Vec<_>>(), [("reference-slash", Severity::Error)]);
+        assert_eq!(issues[0].fix.as_ref().unwrap().edits[0].insert, ["1 16 0 0 0 1 0 0 0 1 0 0 0 1 s\\a.dat"]);
+        // Upper case and spaces only matter in library files.
+        assert!(codes("1 16 0 0 0 1 0 0 0 1 0 0 0 1 My Model.ldr").is_empty());
+        let header = "0 Brick  2 x  4\n0 Name: 3001.dat\n0 Author: A B [ab]\n0 !LDRAW_ORG Unofficial_Part\n0 !LICENSE Licensed under CC BY 4.0 : see CAreadme.txt\n0 BFC CERTIFY CCW\n";
+        let doc = Document::parse(&format!("{header}1 16 0 0 0 1 0 0 0 1 0 0 0 1 S\\A b.dat\n"));
+        let ctx = Context { file_name: Some("3001.dat"), ..Default::default() };
+        let got: Vec<_> = check(&doc, &ctx, &CheckConfig::default()).into_iter().map(|i| (i.code, i.severity, i.fix.map(|f| f.edits[0].insert.clone()))).collect();
+        assert_eq!(
+            got,
+            [
+                ("reference-case", Severity::Warning, Some(vec!["1 16 0 0 0 1 0 0 0 1 0 0 0 1 s\\a b.dat".to_string()])),
+                ("reference-space", Severity::Warning, None)
+            ]
+        );
+    }
+
+    /// A library in a temporary folder, with the files a test needs.
+    fn library(tag: &str, files: &[(&str, &str)]) -> (std::path::PathBuf, Library) {
+        let root = std::env::temp_dir().join(format!("ldps-refcheck-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for dir in ["parts/s", "p"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        for (name, text) in files {
+            std::fs::write(root.join(name), text).unwrap();
+        }
+        let lib = Library::open(&root).unwrap();
+        (root, lib)
+    }
+
+    fn with_library(lib: &Library, file: Option<&str>, text: &str) -> Vec<Issue> {
+        let ctx = Context { file_name: file, base_dir: None, library: Some(lib), open: &[] };
+        let cfg = CheckConfig { check_header: false, ..Default::default() };
+        check(&Document::parse(text), &ctx, &cfg)
+    }
+
+    fn fixed(text: &str, issue: &Issue) -> String {
+        let mut doc = Document::parse(text);
+        doc.apply(&issue.fix.as_ref().unwrap().edits);
+        doc.to_text()
+    }
+
+    #[test]
+    fn references_to_moved_parts() {
+        let (_root, lib) = library(
+            "moved",
+            &[
+                ("parts/old.dat", "0 ~Moved to new\n0 Name: old.dat\n1 16 0 0 0 1 0 0 0 1 0 0 0 1 new.dat\n"),
+                ("parts/new.dat", "3 16 0 0 0 1 0 0 0 1 1\n"),
+            ],
+        );
+        let text = "1 4 5 0 0 1 0 0 0 1 0 0 0 1 old.dat\n";
+        let issues = with_library(&lib, None, text);
+        assert_eq!(issues.iter().map(|i| (i.code, i.severity)).collect::<Vec<_>>(), [("moved-to", Severity::Error)]);
+        assert_eq!(fixed(text, &issues[0]).trim_end(), "1 4 5 0 0 1 0 0 0 1 0 0 0 1 new.dat");
+    }
+
+    #[test]
+    fn empty_and_flat_subfiles() {
+        let (_root, lib) = library(
+            "flat",
+            &[
+                ("p/disc.dat", "0 Disc\n3 16 0 0 0 1 0 0 0 0 1\n"),
+                ("p/raised.dat", "0 Raised\n3 16 0 1 0 1 1 0 0 1 1\n"),
+                ("p/ring.dat", "0 Ring\n1 16 0 0 0 2 0 0 0 1 0 0 0 2 disc.dat\n"),
+                ("parts/nothing.dat", "0 Nothing here\n"),
+                ("p/empty.dat", "0 Empty\n"),
+                ("p/chord.dat", "0 Chord\n1 16 0 0 0 1 0 0 0 1 0 0 0 1 empty.dat\n"),
+                ("parts/solid.dat", "3 16 0 0 0 1 0 0 0 1 1\n"),
+            ],
+        );
+        let run = |text: &str| with_library(&lib, None, text);
+        let codes = |text: &str| run(text).into_iter().map(|i| (i.code, i.severity)).collect::<Vec<_>>();
+        assert_eq!(codes("1 16 0 0 0 1 0 0 0 1 0 0 0 1 nothing.dat"), [("empty-subfile", Severity::Warning)]);
+        assert!(codes("1 16 0 0 0 2 0 0 0 3 0 0 0 4 solid.dat").is_empty());
+        // The library's placeholder draws nothing on purpose.
+        assert!(codes("1 16 0 0 0 1 0 0 0 1 0 0 0 1 chord.dat").is_empty());
+        // Flat at 0 on Y (through the subfile too): any scale there is harmless.
+        assert!(codes("1 16 0 0 0 2 0 0 0 1 0 0 0 2 ring.dat").is_empty());
+        assert!(codes("1 16 0 0 0 1 0 0 0 20 0 0 0 1 ring.dat").is_empty());
+        // Flat at Y = 1: an uneven scale there moves it. The fix keeps it in place.
+        let text = "1 16 0 0 0 1 0 0 0 2 0 0 0 1 raised.dat\n";
+        let issues = run(text);
+        assert_eq!(issues.iter().map(|i| (i.code, i.severity)).collect::<Vec<_>>(), [("flat-scaled", Severity::Warning)]);
+        assert_eq!(fixed(text, &issues[0]).trim_end(), "1 16 0 1 0 1 0 0 0 1 0 0 0 1 raised.dat");
+        // Scaled the same on every axis: scaled as a whole.
+        assert!(codes("1 16 0 0 0 2 0 0 0 2 0 0 0 -2 raised.dat").is_empty());
+        // INVERTNEXT on a flat subfile: a -1 scale on the flat axis instead.
+        let text = "0 BFC CERTIFY CCW\n0 BFC INVERTNEXT\n1 16 0 0 0 1 0 0 0 1 0 0 0 1 disc.dat\n";
+        let issues = run(text);
+        assert_eq!(issues.iter().map(|i| (i.code, i.severity)).collect::<Vec<_>>(), [("flat-invertnext", Severity::Error)]);
+        assert_eq!(fixed(text, &issues[0]).trim_end(), "0 BFC CERTIFY CCW\n1 16 0 0 0 1 0 0 0 -1 0 0 0 1 disc.dat");
+        assert!(codes("0 BFC CERTIFY CCW\n0 BFC INVERTNEXT\n1 16 0 0 0 1 0 0 0 1 0 0 0 1 solid.dat").is_empty());
+        // Flat away from 0: mirrored, then moved back.
+        let text = "0 BFC CERTIFY CCW\n0 BFC INVERTNEXT\n1 16 0 0 0 1 0 0 0 1 0 0 0 1 raised.dat\n";
+        let issues = run(text);
+        assert_eq!(fixed(text, &issues[0]).trim_end(), "0 BFC CERTIFY CCW\n1 16 0 2 0 1 0 0 0 -1 0 0 0 1 raised.dat");
+    }
+
+    #[test]
+    fn references_that_lead_back() {
+        let (_root, lib) = library(
+            "loop",
+            &[("parts/s/back.dat", "0 ~Back\n1 16 0 0 0 1 0 0 0 1 0 0 0 1 mine.dat\n"), ("parts/via.dat", "0 Via\n1 16 0 0 0 1 0 0 0 1 0 0 0 1 s\\back.dat\n")],
+        );
+        let codes = |text: &str| with_library(&lib, Some("mine.dat"), text).into_iter().map(|i| (i.line, i.code, i.severity)).collect::<Vec<_>>();
+        assert_eq!(codes("0 Mine\n1 16 0 0 0 1 0 0 0 1 0 0 0 1 via.dat"), [(Some(1), "recursive-reference", Severity::Error)]);
+        assert_eq!(codes("0 Mine\n1 16 0 0 0 1 0 0 0 1 0 0 0 1 s\\back.dat"), [(Some(1), "recursive-reference", Severity::Error)]);
     }
 
     #[test]

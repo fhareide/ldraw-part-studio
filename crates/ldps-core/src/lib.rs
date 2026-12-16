@@ -23,6 +23,7 @@ pub mod meshops;
 pub mod model;
 pub mod primfind;
 pub mod primitives;
+pub mod refcheck;
 pub mod round;
 pub mod tools;
 pub mod topo;

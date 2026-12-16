@@ -302,37 +302,37 @@ all. **Partial.**
 | Unknown line type, bad numbers, bad colour, wrong line type | Yes: `syntax`, `unknown-colour` |
 | Wrong argument count (fix pads) | Partial: no fix |
 | Bad TEXMAP | No |
-| `/` in a reference (fix to `\`) | No |
-| Recursive reference | Partial: direct only |
+| `/` in a reference (fix to `\`) | Yes: `reference-slash`, with a fix |
+| Recursive reference | Yes: `self-reference`, and `recursive-reference` through other files |
 | File not found | Yes: `missing-file`, `unsaved-subfile` |
-| `~Moved to` reference (fix to the new part) | No |
+| `~Moved to` reference (fix to the new part) | Yes: `moved-to`, with a fix |
 | Singular matrix (fix) | Partial: no fix |
-| Flat subfile with INVERTNEXT (fix to −1 scale) | No |
+| Flat subfile with INVERTNEXT (fix to −1 scale) | Yes: `flat-invertnext`, with a fix |
 | INVERTNEXT misuse | Yes |
-| Flat subfile scaled on an axis | No |
-| Empty subfile | No |
+| Flat subfile scaled on an axis | Yes: `flat-scaled`, skipping subfiles flat at 0 and even scales |
+| Empty subfile | Yes: `empty-subfile`; `empty.dat` placeholders pass |
 | Identical vertices, collinear, hourglass, concave, not coplanar | Yes, with fixes |
 | Identical control points | Yes |
 | Duplicate lines | Yes, with a fix |
-| Invisible conditional line | No |
+| Invisible conditional line | Yes: `invisible-condline`, with a fix |
 | Dithered colour | Partial: as unknown colour |
-| Upper case or spaces in subfile names | No |
+| Upper case or spaces in subfile names | Yes: `reference-case` (fix) and `reference-space`, library files only |
 | Inlining relic, unofficial meta, `!LPE TODO`, `!LPE CONST` | Partial: `!LPE VERTEX` only |
-| MLCad BFC relics (fix) | Partial: reported, no fix |
+| MLCad BFC relics (fix) | Yes: `bfc-mlcad`, with a fix |
 | CW winding, repeated CERTIFY | Yes |
 | Line colour should be 24 | No |
 | Faces should not be 24 | Yes |
 | Scientific notation | No |
-| `0 /` comment (fix to `0 //`) | No |
+| `0 /` comment (fix to `0 //`) | Yes: a fix on `body-meta` |
 
 ### Header
 
 | LDPE check | Ours |
 |---|---|
-| Missing title, name, author, type, licence, BFC (each with an insert fix) | Partial: reported, no insert fixes |
+| Missing title, name, author, type, licence, BFC (each with an insert fix) | Yes, apart from the title (nothing to fill it with); the author comes from Settings |
 | Missing `Unofficial_` | No |
 | Bad UPDATE, type/folder and name/folder mismatches, subpart tilde | Yes |
-| Duplicated header lines | No |
+| Duplicated header lines | Yes: `header-duplicate`, a fix for exact repeats |
 | Misplaced header lines, split blocks | Partial: one `header-order` problem with Tidy |
 | History order | Yes |
 

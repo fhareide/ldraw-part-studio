@@ -1717,3 +1717,16 @@ fn shift_click_picks_two_of_three_joined_edge_lines() {
     h.click_with(h.at([6.0, 40.0, 0.0]), Modifiers::SHIFT);
     assert_eq!(h.app.sel.lines, [first].into(), "Shift+click again takes one off: {}", h.app.status);
 }
+
+#[test]
+fn fix_all_inserts_missing_header_lines_and_fixes_old_forms() {
+    let mut h = Harness::new(&format!("{SQUARE}0 BFC CERTIFY NOCLIP\n0 / a note\n"));
+    let codes: Vec<_> = h.app.issues.iter().map(|i| i.code).collect();
+    for c in ["header-license", "bfc-mlcad", "body-meta"] {
+        assert!(codes.contains(&c), "{c}: {codes:?}");
+    }
+    h.app.fix_all();
+    let text = h.app.doc.to_text();
+    assert!(text.contains("0 !LDRAW_ORG Unofficial_Part\n0 !LICENSE Licensed under CC BY 4.0 : see CAreadme.txt\n"), "{text}");
+    assert!(text.contains("0 BFC NOCLIP\n") && text.contains("0 // a note\n"), "{text}");
+}

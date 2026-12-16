@@ -1245,9 +1245,12 @@ mod library_tests {
         let ctx = Context { file_name: None, base_dir: None, library: Some(lib), open: &[] };
         // Duplicates are expected after inlining: two subfiles that drew the
         // same edge now draw it twice in one file (the checker offers to delete).
+        // The subfile checks are about the inlined file's own lines, which
+        // inlining copies as they are: they were there before, one level down.
+        const OWN: &[&str] = &["duplicate", "invisible-condline", "moved-to", "flat-invertnext", "recursive-reference"];
         check(doc, &ctx, &CheckConfig::default())
             .iter()
-            .filter(|i| i.severity == crate::check::Severity::Error && i.code != "duplicate")
+            .filter(|i| i.severity == crate::check::Severity::Error && !OWN.contains(&i.code))
             .count()
     }
 

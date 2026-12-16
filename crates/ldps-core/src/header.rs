@@ -221,6 +221,74 @@ pub fn check_header(doc: &Document, file_name: Option<&str>, out: &mut Vec<Issue
     check_fields(doc, file_name, out);
 }
 
+/// Attach an insert fix to each missing-line problem in `issues` (from
+/// [`check_header`]): the line goes where the header order puts it. The
+/// title has no fix: there is nothing to fill it with.
+pub fn add_insert_fixes(doc: &Document, file_name: Option<&str>, author: &str, issues: &mut [Issue]) {
+    use crate::header_edit::{Field, HeaderFields, OrgLine, kind_from_path, name_folder};
+    let (f, at) = HeaderFields::read(doc);
+    let path_kind = file_name.and_then(kind_from_path);
+    let kind = OrgLine::parse(&f.ldraw_org).map(|o| o.kind).or(path_kind.map(str::to_string)).unwrap_or_else(|| "Part".into());
+    for is in issues.iter_mut().filter(|i| i.line.is_none() && i.fix.is_none()) {
+        let (field, value) = match is.code {
+            "header-name" => {
+                let Some(base) = file_name.map(|p| p.rsplit(['/', '\\']).next().unwrap_or(p)) else { continue };
+                (Field::Name, format!("{}{base}", name_folder(&kind)))
+            }
+            "header-author" if !author.trim().is_empty() => (Field::Author, author.trim().to_string()),
+            "header-type" => (Field::LdrawOrg, format!("Unofficial_{}", path_kind.unwrap_or("Part"))),
+            "header-license" => (Field::License, KNOWN_LICENSES[0].to_string()),
+            _ => continue,
+        };
+        let line = field.line(&value);
+        is.fix = Some(Fix { label: format!("Insert '{line}'"), edits: vec![TextEdit::insert(at.insert_at(field), line)] });
+    }
+}
+
+/// The edits that give a file `0 BFC CERTIFY CCW`: in place of a
+/// `0 BFC NOCERTIFY`, or inserted where the header order puts it.
+pub fn certify_edits(doc: &Document) -> Vec<TextEdit> {
+    use crate::header_edit::{Field, HeaderFields};
+    let (f, at) = HeaderFields::read(doc);
+    let line = Field::Bfc.line("CERTIFY CCW");
+    match at.of(Field::Bfc).next() {
+        Some(i) if f.bfc.trim() == "NOCERTIFY" => vec![TextEdit::replace(i, line)],
+        _ => vec![TextEdit::insert(at.insert_at(Field::Bfc), line)],
+    }
+}
+
+/// Header lines that may appear once but appear again. A repeat with the
+/// same value can go; one with another value needs the author to choose.
+pub fn check_duplicates(doc: &Document, out: &mut Vec<Issue>) {
+    use crate::header_edit::Field;
+    let end = doc.lines.iter().position(|l| l.kind.is_geometry()).unwrap_or(doc.lines.len());
+    let mut first: Vec<(Field, usize, String)> = vec![];
+    for (i, l) in doc.lines[..end].iter().enumerate() {
+        let Some((key, rest)) = l.kind.meta() else { continue };
+        let Some(f) = Field::ALL.iter().copied().find(|f| f.keyword() == Some(key)) else { continue };
+        // Repeated BFC CERTIFY lines have their own check.
+        if f.multi() || f == Field::Bfc {
+            continue;
+        }
+        let value = rest.split_whitespace().collect::<Vec<_>>().join(" ");
+        let Some((_, at, v)) = first.iter().find(|(g, _, _)| *g == f) else {
+            first.push((f, i, value));
+            continue;
+        };
+        let mut is = Issue {
+            line: Some(i),
+            severity: Severity::Info,
+            code: "header-duplicate",
+            message: format!("'0 {key}' is already on line {}", at + 1),
+            fix: None,
+        };
+        if *v == value {
+            is.fix = Some(Fix { label: "Delete the repeat".into(), edits: vec![TextEdit::delete(i)] });
+        }
+        out.push(is);
+    }
+}
+
 /// Pad single-digit sizes in a description: `Brick 2 x 4` becomes
 /// `Brick  2 x  4`. Returns the description unchanged when it has no sizes.
 pub fn pad_sizes(title: &str) -> String {
@@ -562,6 +630,58 @@ mod tests {
         assert_eq!(c, ["header-type-folder"]);
     }
 
+
+    #[test]
+    fn missing_lines_get_insert_fixes() {
+        let bare = "0 Brick  2 x  4\n0 BFC CERTIFY CCW\n1 16 0 0 0 1 0 0 0 1 0 0 0 1 s\\3001s01.dat\n";
+        let doc = Document::parse(bare);
+        // One fix at a time, checking again in between, as Fix all does.
+        let mut fixed = doc.clone();
+        for _ in 0..4 {
+            let mut out = vec![];
+            check_header(&fixed, Some("parts/s/3001s01.dat"), &mut out);
+            add_insert_fixes(&fixed, Some("parts/s/3001s01.dat"), "A. Person [ap]", &mut out);
+            let is = out.iter().find(|i| i.line.is_none()).unwrap();
+            assert!(is.fix.is_some(), "{}", is.code);
+            fixed.apply(&is.fix.as_ref().unwrap().edits);
+        }
+        let head: Vec<String> = fixed.to_text().lines().take(5).map(str::to_string).collect();
+        assert_eq!(
+            head,
+            [
+                "0 Brick  2 x  4",
+                "0 Name: s\\3001s01.dat",
+                "0 Author: A. Person [ap]",
+                "0 !LDRAW_ORG Unofficial_Subpart",
+                "0 !LICENSE Licensed under CC BY 4.0 : see CAreadme.txt"
+            ]
+        );
+        // No author in the settings: no fix for that line.
+        let mut out = vec![];
+        check_header(&doc, Some("3001.dat"), &mut out);
+        add_insert_fixes(&doc, Some("3001.dat"), "", &mut out);
+        assert!(out.iter().any(|i| i.code == "header-author" && i.fix.is_none()));
+    }
+
+    #[test]
+    fn certify_goes_in_place_of_nocertify_or_in_order() {
+        let doc = Document::parse("0 t\n0 Name: a.dat\n0 BFC NOCERTIFY\n3 16 0 0 0 1 0 0 0 1 0\n");
+        assert_eq!(certify_edits(&doc), [TextEdit::replace(2, "0 BFC CERTIFY CCW")]);
+        let doc = Document::parse("0 t\n0 Name: a.dat\n0 !HISTORY 2020-01-01 [a] x\n3 16 0 0 0 1 0 0 0 1 0\n");
+        assert_eq!(certify_edits(&doc), [TextEdit::insert(2, "0 BFC CERTIFY CCW")]);
+    }
+
+    #[test]
+    fn duplicated_header_lines() {
+        let mut out = vec![];
+        let text = GOOD.replace("0 BFC CERTIFY CCW\n", "0 BFC CERTIFY CCW\n0 Author: James Jessiman\n0 Name: 3002.dat\n");
+        check_duplicates(&Document::parse(&text), &mut out);
+        let got: Vec<_> = out.iter().map(|i| (i.code, i.severity, i.fix.is_some())).collect();
+        assert_eq!(got, [("header-duplicate", Severity::Info, true), ("header-duplicate", Severity::Info, false)]);
+        out.clear();
+        check_duplicates(&Document::parse(GOOD), &mut out);
+        assert!(out.is_empty());
+    }
     #[test]
     fn ldraw_org_values() {
         assert_eq!(ldraw_org_problem("Unofficial_Part"), None);
