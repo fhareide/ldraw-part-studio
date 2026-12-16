@@ -18,6 +18,7 @@ pub mod header;
 pub mod header_edit;
 pub mod import;
 pub mod library;
+pub mod merge;
 pub mod mesh;
 pub mod meshops;
 pub mod model;

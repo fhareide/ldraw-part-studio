@@ -22,8 +22,8 @@ Ranked by how often a part author would hit them.
    up/down, round the selection, Draw selection / Draw until selection,
    insert history/keyword/reference lines, SyncEdit (type a vertex once,
    every use changes).
-4. **Merge variants**: to nearest vertex, nearest edge (and split), nearest
-   face (and along a direction); to *last* selected (we have first).
+4. ~~**Merge variants**~~: done (the Merge menu, M); only "face along a
+   direction" is missing.
 5. **Split edges** (midpoint, N times) and **subdivide** (Catmull-Clark,
    Loop); **smooth vertices**.
 6. **3D clipboard**: copy, cut and paste geometry in the view; arrow keys
@@ -134,8 +134,8 @@ Ranked by how often a part author would hit them.
 | LDPE | Ours |
 |---|---|
 | Merge to average | Yes |
-| Merge to last selected | Partial: onto the first selected |
-| Merge to nearest vertex / edge / edge + split / face / face along a direction | No |
+| Merge to last selected | Yes: Merge menu (M), also at first selected |
+| Merge to nearest vertex / edge / edge + split / face / face along a direction | Yes, apart from along a direction: Merge menu (M), within a set distance, subfiles count as targets (`merge-decisions.md`) |
 | Split edges at the midpoint; split N times | Partial: a Draw click on an edge splits it |
 | Subdivide Catmull-Clark / Loop | No |
 | Smooth vertices | No |

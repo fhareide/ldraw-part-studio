@@ -13,7 +13,7 @@ use eframe::egui;
 use egui::{Color32, Pos2, Stroke};
 use glam::{DMat3, DVec3};
 use ldps_core::edit::{
-    Axis, centre, delete_lines, flip_winding, map_vertices, merge_vertices, snap_value, transform_lines,
+    Axis, centre, delete_lines, flip_winding, map_vertices, snap_value, transform_lines,
     transform_lines_adjacent, transform_vertex, transform_vertices, vertex_users,
 };
 use ldps_core::mesh::Affine;
@@ -186,6 +186,8 @@ pub struct ToolState {
     pub add_menu: Option<Pos2>,
     /// The Shift+S snap menu, open at this point.
     pub snap_menu: Option<Pos2>,
+    /// Where the Merge menu (M) is open.
+    pub merge_menu: Option<Pos2>,
     /// The last item added, for its box.
     pub add_last: Option<super::add::LastAdd>,
     /// Where the vertex dots go on screen (own, subfile, other copies), for
@@ -252,6 +254,7 @@ impl Default for ToolState {
             add_menu: None,
             dots_cache: None,
             snap_menu: None,
+            merge_menu: None,
             add_last: None,
             new_colour: 16,
         }
@@ -454,16 +457,6 @@ impl App {
         let lines = self.target_lines();
         let edits = flip_winding(&self.doc, &lines);
         self.commit_edits(&edits, "Flip winding");
-    }
-
-    pub(super) fn merge_selection(&mut self) {
-        if self.sel.verts.len() < 2 {
-            self.status = "Merge: select two or more vertices".into();
-            return;
-        }
-        let (edits, to) = merge_vertices(&self.doc, &self.sel.verts, false, self.config.precision);
-        self.commit_edits(&edits, "Merge vertices");
-        self.sel.verts = vec![to];
     }
 
     pub(super) fn snap_selection(&mut self) {

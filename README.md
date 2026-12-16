@@ -354,8 +354,18 @@ Every 3D edit is written back to the text as line edits and is one undo step
 - **Shared vertices:** moving a vertex moves it in every line that uses that
   exact point, so corners stay joined.
 - **Tools:** Add (Shift+A, below) for new lines and faces;
-  Merge (M) onto the first vertex; Snap to grid; Flip (W) winding, or
+  Merge (M, below); Snap to grid; Flip (W) winding, or
   INVERTNEXT for subfiles; Delete.
+- **Merge (M):** a menu at the pointer, as Blender's. At first selected, at
+  last selected, at average (Shift+M) move every selected vertex to one
+  point. To nearest vertex, edge or face moves each selected vertex on its
+  own to the nearest unselected vertex, the nearest point on an edge, or the
+  nearest point on a triangle or quad, no further than "Merge nearest
+  within" (Settings, Tools; 1 LDU, 0 for no limit). Subfiles' vertices,
+  edges and faces count as targets but never change. "To nearest edge and
+  split it" also splits the faces and lines along that edge at the new
+  point (a quad becomes a quad and a triangle), so no T-junction is left.
+  Faces that collapse are left for the checker. Each is one undo step.
 - **Selection panel:** numeric move, rotate, scale and mirror about the
   selection centre, and exact vertex coordinates. Mirroring flips polygon
   winding to keep BFC; subfile references need no change.

@@ -68,6 +68,7 @@ const ITEMS: &[(Page, &str, &str)] = &[
     (Page::Tools, "Edger hard angle", "edge lines sharp"),
     (Page::Tools, "Edger flat angle", "conditional lines smooth"),
     (Page::Tools, "Unificator distance", "merge close vertices tolerance"),
+    (Page::Tools, "Merge nearest within", "merge nearest vertex edge face distance limit"),
     (Page::Tools, "Rectifier flatness", "triangles quads coplanar"),
 ];
 
@@ -416,6 +417,15 @@ fn page_tools(ui: &mut Ui, d: &mut Settings, f: &str) {
         row(ui, f, "Unificator distance", "Vertices closer than this are merged.", |ui| {
             num(ui, &mut d.unify_tolerance, 0.0..=1.0, 0.0001, " LDU");
         });
+        row(
+            ui,
+            f,
+            "Merge nearest within",
+            "Merge to nearest vertex, edge or face moves no vertex further than this. 0: no limit.",
+            |ui| {
+                num(ui, &mut d.merge_limit, 0.0..=1000.0, 0.01, " LDU");
+            },
+        );
         row(ui, f, "Rectifier flatness", "Triangle pairs flatter than this become quads.", |ui| {
             num(ui, &mut d.rectifier_flat_deg, 0.0..=5.0, 0.01, "°");
         });
@@ -486,6 +496,7 @@ fn reset_page(page: Page, d: &mut Settings, km: &mut Keymap) {
             d.edger_hard_deg = def.edger_hard_deg;
             d.edger_flat_deg = def.edger_flat_deg;
             d.unify_tolerance = def.unify_tolerance;
+            d.merge_limit = def.merge_limit;
             d.rectifier_flat_deg = def.rectifier_flat_deg;
         }
         Page::Keyboard => *km = Keymap::default(),
@@ -567,6 +578,7 @@ fn copy_page(page: Page, src: &Settings, dst: &mut Settings) {
             dst.edger_hard_deg = s.edger_hard_deg;
             dst.edger_flat_deg = s.edger_flat_deg;
             dst.unify_tolerance = s.unify_tolerance;
+            dst.merge_limit = s.merge_limit;
             dst.rectifier_flat_deg = s.rectifier_flat_deg;
         }
         Page::Keyboard => {}

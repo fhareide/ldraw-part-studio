@@ -154,6 +154,8 @@ pub struct Settings {
     pub edger_hard_deg: f64,
     pub edger_flat_deg: f64,
     pub unify_tolerance: f64,
+    /// How far Merge to nearest vertex, edge or face reaches (LDU, 0 = no limit).
+    pub merge_limit: f64,
     pub rectifier_flat_deg: f64,
 
     // Import from LEGO instructions (tex2ldraw)
@@ -226,6 +228,7 @@ impl Default for Settings {
             edger_hard_deg: 50.0,
             edger_flat_deg: 0.5,
             unify_tolerance: 0.001,
+            merge_limit: 1.0,
             rectifier_flat_deg: 0.5,
             tex2ldraw_command: String::new(),
             import_folder: String::new(),

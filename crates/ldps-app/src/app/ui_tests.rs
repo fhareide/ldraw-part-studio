@@ -1717,3 +1717,78 @@ fn shift_click_picks_two_of_three_joined_edge_lines() {
     h.click_with(h.at([6.0, 40.0, 0.0]), Modifiers::SHIFT);
     assert_eq!(h.app.sel.lines, [first].into(), "Shift+click again takes one off: {}", h.app.status);
 }
+
+// ------------------------------------------------------------ Merge (M)
+
+#[test]
+fn m_opens_the_merge_menu_and_escape_closes_it() {
+    let mut h = Harness::new(SQUARE);
+    h.hover(h.at([20.0, 20.0, 0.0]));
+    h.key(Key::M);
+    assert!(h.app.tools.merge_menu.is_some(), "M opens the Merge menu");
+    // The menu is drawn beside the view, so draw it here, with Escape.
+    let (ctx, rect) = (h.ctx.clone(), h.rect);
+    let esc = Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+    let raw = egui::RawInput { screen_rect: Some(rect), events: vec![esc], ..Default::default() };
+    ctx.run_ui(raw, |ui| h.app.merge_popup(ui, rect)).drop_without_applying_deltas();
+    assert!(h.app.tools.merge_menu.is_none());
+}
+
+#[test]
+fn merge_at_last_selected_follows_the_picking_order() {
+    let mut h = Harness::new(SQUARE);
+    h.key(Key::Num1);
+    h.click(h.at([0.0, 0.0, 0.0]));
+    h.click_with(h.at([40.0, 0.0, 0.0]), Modifiers::SHIFT);
+    assert_eq!(h.app.sel.verts, vec![v(0.0, 0.0, 0.0), v(40.0, 0.0, 0.0)], "{}", h.app.status);
+    add(&mut h, Action::MergeLast);
+    assert_eq!(h.body(), vec!["4 16 40 0 0 40 0 0 40 40 0 0 40 0"]);
+    assert_eq!(h.app.sel.verts, vec![v(40.0, 0.0, 0.0)]);
+    h.app.undo();
+    assert_eq!(h.body(), vec!["4 16 0 0 0 40 0 0 40 40 0 0 40 0"], "one undo step");
+}
+
+#[test]
+fn merge_to_nearest_vertex_within_the_limit() {
+    let mut h = Harness::new(&format!("{SQUARE}2 24 40.5 -0.5 0 40.5 -20 0\n2 24 20 -5 0 20 -20 0\n"));
+    h.key(Key::Num1);
+    h.app.sel.verts = vec![v(40.5, -0.5, 0.0), v(20.0, -5.0, 0.0)];
+    add(&mut h, Action::MergeNearestVertex);
+    let body = h.body();
+    assert_eq!(body[1], "2 24 40 0 0 40.5 -20 0", "{body:?}");
+    assert_eq!(body[2], "2 24 20 -5 0 20 -20 0", "5 LDU is beyond the default 1 LDU limit");
+    assert!(h.app.status.contains("1 had nothing within 1 LDU"), "{}", h.app.status);
+    assert_eq!(h.app.sel.verts, vec![v(40.0, 0.0, 0.0), v(20.0, -5.0, 0.0)], "the selection follows");
+}
+
+#[test]
+fn merge_to_nearest_edge_and_split_the_face() {
+    let mut h = Harness::new(&format!("{SQUARE}2 24 20 -0.5 0 20 -20 0\n"));
+    h.key(Key::Num1);
+    h.click(h.at([20.0, -0.5, 0.0]));
+    assert_eq!(h.app.sel.verts, vec![v(20.0, -0.5, 0.0)], "{}", h.app.status);
+    add(&mut h, Action::MergeNearestEdgeSplit);
+    assert_eq!(h.body(), vec!["4 16 0 0 0 20 0 0 40 40 0 0 40 0", "3 16 20 0 0 40 0 0 40 40 0", "2 24 20 0 0 20 -20 0"]);
+    h.app.undo();
+    assert_eq!(h.body().len(), 2, "one undo step");
+    // Without split the face is left whole.
+    h.app.sel.verts = vec![v(20.0, -0.5, 0.0)];
+    add(&mut h, Action::MergeNearestEdge);
+    assert_eq!(h.body(), vec!["4 16 0 0 0 40 0 0 40 40 0 0 40 0", "2 24 20 0 0 20 -20 0"]);
+}
+
+#[test]
+fn merge_to_nearest_face() {
+    let mut h = Harness::new(&format!("{SQUARE}2 24 10 10 -0.75 10 10 -20\n"));
+    h.app.sel.verts = vec![v(10.0, 10.0, -0.75)];
+    add(&mut h, Action::MergeNearestFace);
+    assert_eq!(h.body()[1], "2 24 10 10 0 10 10 -20");
+}
+
+#[test]
+fn merge_menu_is_in_the_geometry_menu_with_its_keys() {
+    assert_eq!(Action::MergeMenu.default_shortcut().unwrap().logical_key, Key::M);
+    assert_eq!(Action::Merge.default_shortcut(), None, "M opens the menu now");
+    let s = Action::MergeAverage.default_shortcut().unwrap();
+    assert_eq!((s.logical_key, s.modifiers), (Key::M, Modifiers::SHIFT));
+}
