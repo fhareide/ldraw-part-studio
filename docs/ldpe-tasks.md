@@ -1,7 +1,8 @@
 # Tasks from the LDPE audit
 
 The seven most important gaps from `ldpe-audit.md` ("Still missing, ranked"),
-each written so one session can take it on its own. Written 16 December 2026.
+each written so one session can take it on its own. Written 16 December 2026. All seven were
+done and merged the same day; what they left is in the audit.
 
 These apply to every task:
 

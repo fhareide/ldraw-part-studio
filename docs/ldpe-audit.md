@@ -18,30 +18,27 @@ Blender-style snapping (grid, vertex, edge, edge middle, face; Ctrl flips);
 the Parts Tracker checks (edge lines colour 24, number format, body meta
 lines, name characters, patterns, licenses).
 
+Then, from the seven tasks in `ldpe-tasks.md` (16 December): copy, cut and
+paste in the 3D view; the Merge menu (M) with at last, to nearest vertex,
+edge (and split it) and face; the overlapping faces check and the T-junction
+finder and fixer; the remaining LDPE checks with their fixes; the Problems
+panel grouped by type, with Fix similar, Select similar, Copy problem info
+and a quick-fix key (Ctrl+.); split edges, subdivide (Catmull-Clark, Loop,
+Simple) and smooth vertices; noticing files changed on disk, and opening
+files dropped on the window.
+
 ## Still missing, ranked
 
 Updated 16 December 2026. Ranked by how often a part author would hit them.
 **Task** marks the gaps with a task of their own.
 
-1. **3D clipboard and nudging** (task): copy, cut and paste geometry in the
-   view; arrow keys nudge the selection by the snap step, Ctrl+arrows nudge
-   a copy.
-2. **Merge variants** (task): to the last selected (we have first), to the
-   nearest vertex, to the nearest edge (and split it), to the nearest face.
-3. **Overlapping faces and T-junctions** (task): the Parts Tracker rejects
-   overlapping coplanar faces; a T-junction finder and fixer.
-4. **The remaining checks** (task): references with `/`, upper case or
-   spaces; `~Moved to` references (fix to the new part); a flat subfile
-   scaled on its flat axis or with INVERTNEXT (fix to -1 scale); empty
-   subfiles; invisible conditional lines; recursion deeper than one level;
-   duplicated header lines; insert fixes for each missing header line; a fix
-   for MLCad BFC relics and for `0 /` comments.
-5. **Problems workflow** (task): group by type, Fix similar, Select similar
-   problems, Copy problem info, a quick-fix key.
-6. **Split edges, subdivide and smooth** (task): split at the midpoint or N
-   times, Catmull-Clark and Loop subdivision, smooth vertices.
-7. **Files on disk** (task): notice when another program changes an open
-   file, and open files dropped onto the window.
+Tasks 1 to 7 are done (see above). What they left:
+
+- **Arrow-key nudging**: on hold until it proves needed
+  ([decisions](clipboard-decisions.md)).
+- **Merge to a face along a direction** ([decisions](merge-decisions.md)).
+- **Fixes for a wrong argument count and a singular matrix.**
+
 8. **LDraw.org downloads**: categories.txt and LDConfig.ldr; Part review
    (fetch a part and its references from the Parts Tracker).
 9. **More primitives**: tori, tndis, tang, cylo, cylc, cyls, any division
@@ -116,7 +113,7 @@ Updated 16 December 2026. Ranked by how often a part author would hit them.
 | Camera to manipulator | Partial: Frame selection |
 | Subfile to manipulator (Ctrl resets scale) | Partial: Selection to cursor; no scale reset |
 | Move adjacent data | Yes |
-| Arrow keys nudge; Ctrl+arrows nudge a copy | No |
+| Arrow keys nudge; Ctrl+arrows nudge a copy | No: on hold |
 | Translate / Rotate / Scale / Set X/Y/Z dialogs | Yes: Selection panel |
 | Swap X/Y/Z coordinates | No |
 | Align and distribute | No |
@@ -140,11 +137,11 @@ Updated 16 December 2026. Ranked by how often a part author would hit them.
 | LDPE | Ours |
 |---|---|
 | Merge to average | Yes |
-| Merge to last selected | Partial: onto the first selected |
-| Merge to nearest vertex / edge / edge + split / face / face along a direction | No |
-| Split edges at the midpoint; split N times | Partial: a Draw click on an edge splits it |
-| Subdivide Catmull-Clark / Loop | No |
-| Smooth vertices | No |
+| Merge to last selected | Yes: Merge menu (M) |
+| Merge to nearest vertex / edge / edge + split / face / face along a direction | Yes, within a set distance; no "face along a direction" |
+| Split edges at the midpoint; split N times | Yes: Split edges, 1 to 32 cuts |
+| Subdivide Catmull-Clark / Loop | Yes, and Simple; 1 to 4 levels, edge lines stay sharp |
+| Smooth vertices | Yes |
 | Split quads, merge triangles into quads | Yes: Split quads, Rectifier |
 | Swap BFC winding | Yes: Flip (W) |
 | Flip / rotate vertex order | No |
@@ -174,7 +171,7 @@ Updated 16 December 2026. Ranked by how often a part author would hit them.
 
 | LDPE | Ours |
 |---|---|
-| Copy, cut, paste, delete in 3D | Partial: Delete, Duplicate (Ctrl+D); copy and paste only in the text |
+| Copy, cut, paste, delete in 3D | Yes: through the system clipboard as LDraw lines |
 | Move adjacent data off on paste | No |
 
 ### View and rendering
@@ -220,10 +217,10 @@ Updated 16 December 2026. Ranked by how often a part author would hit them.
 | Open STL | No: we import OBJ from LEGO instructions |
 | Export a zip with dependencies | No |
 | Projects (new, open, save) | No |
-| Sync folders; notice changes made on disk | No: Reload from disk by hand |
+| Sync folders; notice changes made on disk | Partial: changes to open files and subfiles are noticed (reload, or keep mine); no folder sync |
 | Rename / move updates `0 Name:` | Partial: a check offers the fix |
 | Revert, close | Yes |
-| Drop files from the OS onto the window | No |
+| Drop files from the OS onto the window | Yes: `.dat`, `.ldr`, `.mpd` open; `.obj` imports |
 | Save a data snapshot | No |
 | Autosave | Yes (LDPE has none) |
 
@@ -260,9 +257,9 @@ Updated 16 December 2026. Ranked by how often a part author would hit them.
 | Unificator | Merge near vertices, snap to subfile vertices | Partial: no snap to subfile vertices |
 | Rectifier | Triangles to quads; quads to `rect` primitives | Partial: no `rect` primitives |
 | Mesh reducer | Remove needless edges, keep colours or not | Partial: flat areas of one colour only |
-| T-junction finder | Find, fix, fix aggressively | No |
-| Surface overlap finder | | No |
-| Smooth vertices | Iterations, factor, preview | No |
+| T-junction finder | Find, fix, fix aggressively | Yes: find, fix, fix all |
+| Surface overlap finder | | Yes: `overlap`, with the Parts Tracker's tolerances |
+| Smooth vertices | Iterations, factor, preview | Yes: iterations and factor in the adjust box |
 | Round | Per-axis, selection | Yes |
 | Sort | By type and/or colour | Yes: text bar |
 | Intersector | Cut faces along intersections; colourise | Yes; no colourise |
@@ -300,45 +297,46 @@ Updated 16 December 2026. Ranked by how often a part author would hit them.
 
 The problems list: LDPE groups by Hints, Warnings, Errors and Duplicates, and
 offers Quick fix, Quick fix similar, Inspect, Inspect similar and Copy problem
-info. Ours is a flat list with a severity filter, a fix per problem and Fix
-all. **Partial.**
+info. Ours groups by problem type, worst first, with a fix per problem, Fix
+similar, Select similar, Copy problem info, Fix all and a quick-fix key
+(Ctrl+.). **Yes.**
 
 | LDPE check | Ours |
 |---|---|
 | Unknown line type, bad numbers, bad colour, wrong line type | Yes: `syntax`, `unknown-colour` |
 | Wrong argument count (fix pads) | Partial: no fix |
 | Bad TEXMAP | No |
-| `/` in a reference (fix to `\`) | No |
-| Recursive reference | Partial: direct only |
+| `/` in a reference (fix to `\`) | Yes: `reference-slash`, with a fix |
+| Recursive reference | Yes: `self-reference`, and `recursive-reference` through other files |
 | File not found | Yes: `missing-file`, `unsaved-subfile` |
-| `~Moved to` reference (fix to the new part) | No |
+| `~Moved to` reference (fix to the new part) | Yes: `moved-to`, with a fix |
 | Singular matrix (fix) | Partial: no fix |
-| Flat subfile with INVERTNEXT (fix to −1 scale) | No |
+| Flat subfile with INVERTNEXT (fix to −1 scale) | Yes: `flat-invertnext`, with a fix |
 | INVERTNEXT misuse | Yes |
-| Flat subfile scaled on an axis | No |
-| Empty subfile | No |
+| Flat subfile scaled on an axis | Yes: `flat-scaled`, skipping subfiles flat at 0 and even scales |
+| Empty subfile | Yes: `empty-subfile`; `empty.dat` placeholders pass |
 | Identical vertices, collinear, hourglass, concave, not coplanar | Yes, with fixes |
 | Identical control points | Yes |
 | Duplicate lines | Yes, with a fix |
-| Invisible conditional line | No |
+| Invisible conditional line | Yes: `invisible-condline`, with a fix |
 | Dithered colour | Partial: as unknown colour |
-| Upper case or spaces in subfile names | Partial: the part's own `Name:` only |
+| Upper case or spaces in subfile names | Yes: `reference-case` (fix) and `reference-space`, library files only |
 | Inlining relic, unofficial meta, `!LPE TODO`, `!LPE CONST` | Partial: `!LPE VERTEX` only |
-| MLCad BFC relics (fix) | Partial: reported, no fix |
+| MLCad BFC relics (fix) | Yes: `bfc-mlcad`, with a fix |
 | CW winding, repeated CERTIFY | Yes |
 | Line colour should be 24 | Yes, with a fix |
 | Faces should not be 24 | Yes |
 | Scientific notation | Partial: `number-format` covers leading and trailing zeros |
-| `0 /` comment (fix to `0 //`) | Partial: `body-meta`, no fix |
+| `0 /` comment (fix to `0 //`) | Yes: a fix on `body-meta` |
 
 ### Header
 
 | LDPE check | Ours |
 |---|---|
-| Missing title, name, author, type, license, BFC (each with an insert fix) | Partial: reported, no insert fixes |
+| Missing title, name, author, type, license, BFC (each with an insert fix) | Yes, apart from the title (nothing to fill it with); the author comes from Settings |
 | Missing `Unofficial_` | No |
 | Bad UPDATE, type/folder and name/folder mismatches, subpart tilde | Yes |
-| Duplicated header lines | No |
+| Duplicated header lines | Yes: `header-duplicate`, a fix for exact repeats |
 | Misplaced header lines, split blocks | Partial: one `header-order` problem with Tidy |
 | History order | Yes |
 
