@@ -9,45 +9,51 @@ not guessed.
 - **Partial**: we cover part of it; the gap is named.
 - **No**: missing.
 
-## The biggest gaps
+## Done since the first audit (15 December)
 
-Ranked by how often a part author would hit them.
+Hide and show (H, Shift+H, Alt+H, grey in the text); find and replace;
+toggle comment; the text bar (sort, move lines, round the selection per axis,
+Draw only the selection, insert history, keyword and reference lines);
+Blender-style snapping (grid, vertex, edge, edge middle, face; Ctrl flips);
+the Parts Tracker checks (edge lines colour 24, number format, body meta
+lines, name characters, patterns, licences).
 
-1. **Hide and show**: hide the selection (LDPE Alt+H, Blender H), show all,
-   picking and select-all skip hidden things. Text: hide/show the selected
-   lines, hidden lines drawn grey. LDPE keeps this in memory only.
-2. **Find and replace in the text** (Ctrl+F): forward/back, case,
-   incremental, in selected lines, Replace All.
-3. **Text editor tools**: toggle comment (`0 // `), sort lines, move lines
-   up/down, round the selection, Draw selection / Draw until selection,
-   insert history/keyword/reference lines, SyncEdit (type a vertex once,
-   every use changes).
-4. **Merge variants**: to nearest vertex, nearest edge (and split), nearest
-   face (and along a direction); to *last* selected (we have first).
-5. **Split edges** (midpoint, N times) and **subdivide** (Catmull-Clark,
-   Loop); **smooth vertices**.
-6. **3D clipboard**: copy, cut and paste geometry in the view; arrow keys
-   nudge by the snap step, Ctrl+arrows nudge a copy.
-7. **Problems workflow**: Quick fix similar, Inspect (select) similar, Copy
-   problem info, grouping by type, a quick-fix key; insert fixes for every
-   missing header line.
-8. **Missing checks**: moved-to references, `/` in references, upper-case or
-   spaces in subfile names, deep recursion, flat subfile scaled or with
-   INVERTNEXT, empty subfile, line colour should be 24, invisible
-   conditional lines, scientific notation, `0 /` comments, MLCad BFC relics,
-   duplicated header lines, missing `Unofficial_`.
-9. **T-junction finder/fixer** and **surface overlap finder**.
+## Still missing, ranked
+
+Updated 16 December 2026. Ranked by how often a part author would hit them.
+**Task** marks the gaps with a task of their own.
+
+1. **3D clipboard and nudging** (task): copy, cut and paste geometry in the
+   view; arrow keys nudge the selection by the snap step, Ctrl+arrows nudge
+   a copy.
+2. **Merge variants** (task): to the last selected (we have first), to the
+   nearest vertex, to the nearest edge (and split it), to the nearest face.
+3. **Overlapping faces and T-junctions** (task): the Parts Tracker rejects
+   overlapping coplanar faces; a T-junction finder and fixer.
+4. **The remaining checks** (task): references with `/`, upper case or
+   spaces; `~Moved to` references (fix to the new part); a flat subfile
+   scaled on its flat axis or with INVERTNEXT (fix to -1 scale); empty
+   subfiles; invisible conditional lines; recursion deeper than one level;
+   duplicated header lines; insert fixes for each missing header line; a fix
+   for MLCad BFC relics and for `0 /` comments.
+5. **Problems workflow** (task): group by type, Fix similar, Select similar
+   problems, Copy problem info, a quick-fix key.
+6. **Split edges, subdivide and smooth** (task): split at the midpoint or N
+   times, Catmull-Clark and Loop subdivision, smooth vertices.
+7. **Files on disk** (task): notice when another program changes an open
+   file, and open files dropped onto the window.
+8. **LDraw.org downloads**: categories.txt and LDConfig.ldr; Part review
+   (fetch a part and its references from the Parts Tracker).
+9. **More primitives**: tori, tndis, tang, cylo, cylc, cyls, any division
+   count, CW.
 10. **Several 3D views** at once (split, sync, lock a file to a view).
-12. **LDraw.org**: Part review (fetch a part and its references from the
-    Parts Tracker), download categories.txt and LDConfig.ldr; files changed
-    on disk by another program are not noticed.
-13. **Generators**: Txt2Dat (text to triangles), SlicerPro (project a pattern
-    onto a curved surface), PrimGen torus/tndis/tang/cylo/cylc/cyls and any
-    division count, PathTruder two rails and transitions, YTruder radial.
-14. **Measuring objects** that stay in the view (distance, protractor), ruler,
-    unit converter.
-15. **Diagnostic render modes**: coplanarity/convexity heat map, random
-    colours, red back faces, real back-face culling, TEXMAP, stud logo.
+11. **Generators**: Txt2Dat, SlicerPro, PathTruder with two rails, YTruder
+    radial.
+12. **Measuring objects** that stay in the view, ruler, unit converter.
+13. **Diagnostic render modes**: coplanarity heat map, random colours, red
+    back faces, real culling, TEXMAP, stud logo.
+14. **Small text tools**: SyncEdit, Draw until selection, toggle TEXMAP
+    (`0 !: `), `!DATA` to and from PNG.
 
 ## Where we go further than LDPE
 
@@ -86,7 +92,7 @@ Ranked by how often a part author would hit them.
 | Vertex / Surface / Line / Subpart modes (F2–F5) | What a click picks | Yes: modes 1–7, Shift+click combines |
 | Only triangles / quads / lines / condlines | Narrow picking to one type | Partial: lines and condlines are modes; triangles and quads only through Select menu |
 | Select all, clear | | Yes |
-| All shown / with same colour / shown with same colour | | Partial: same colour; no "shown" (no hiding) |
+| All shown / with same colour / shown with same colour | | Yes: Select all and same colour skip hidden lines |
 | Connected (Ctrl+J) | | Yes: Select linked |
 | Touching (Ctrl+T) | Grow to what shares a vertex | Partial: Select more |
 | Isolated vertices | | Yes: Loose geometry |
@@ -143,7 +149,7 @@ Ranked by how often a part author would hit them.
 | Swap BFC winding | Yes: Flip (W) |
 | Flip / rotate vertex order | No |
 | Line ↔ conditional line | No |
-| Snap to grid, Round | Yes (Round: whole file only) |
+| Snap to grid, Round | Yes |
 | Line–line and line–surface intersection points | No |
 
 ### Colour
@@ -159,9 +165,9 @@ Ranked by how often a part author would hit them.
 
 | LDPE | Ours |
 |---|---|
-| Hide selection (Alt+H), Show all; hidden things are not picked | No |
-| Hide / show selected text lines (Alt+H / Alt+S); hidden lines grey | No |
-| Draw selection, Draw until selection | No |
+| Hide selection (Alt+H), Show all; hidden things are not picked | Yes: H, Shift+H, Alt+H |
+| Hide / show selected text lines (Alt+H / Alt+S); hidden lines grey | Yes |
+| Draw selection, Draw until selection | Partial: Draw only the selection |
 | Marker for subfiles that draw nothing | No |
 
 ### Clipboard
@@ -225,7 +231,7 @@ Ranked by how often a part author would hit them.
 
 | LDPE | Ours |
 |---|---|
-| Move/rotate/scale snap with Coarse/Medium/Fine/Plate presets | Partial: move step only; rotate 15° and scale 0.1 fixed |
+| Move/rotate/scale snap with Coarse/Medium/Fine/Plate presets | Partial: grid step, and snapping to vertex, edge, edge middle and face (Blender style); rotate 15° and scale 0.1 fixed |
 | Warning below 0.001 | No |
 | Unit converter (LDU, mm, inch, stud) | No |
 
@@ -257,8 +263,8 @@ Ranked by how often a part author would hit them.
 | T-junction finder | Find, fix, fix aggressively | No |
 | Surface overlap finder | | No |
 | Smooth vertices | Iterations, factor, preview | No |
-| Round | Per-axis, selection | Partial: whole file |
-| Sort | By type and/or colour | No |
+| Round | Per-axis, selection | Yes |
+| Sort | By type and/or colour | Yes: text bar |
 | Intersector | Cut faces along intersections; colourise | Yes; no colourise |
 | Isecalc | Edge lines where faces meet | Yes |
 | SlicerPro | Project a pattern onto a surface and cut it | No (our Slice cuts along a plane) |
@@ -275,16 +281,16 @@ Ranked by how often a part author would hit them.
 | Text selection shown in 3D | Yes |
 | SyncEdit (one vertex typed, every use changes) | No |
 | Follow a reference | Yes: unfold in place, open in context |
-| Find / replace | No |
-| Sort | No |
-| Move lines up/down | No |
-| Toggle comment (`0 // `), toggle TEXMAP (`0 !: `) | No |
-| Hide / show lines, Draw selection, Draw until selection | No |
-| Insert history, keywords, reference (plain, mirrored) | Partial: Header panel, library double-click |
+| Find / replace | Yes: Ctrl+F, Ctrl+H |
+| Sort | Yes |
+| Move lines up/down | Yes: Alt+Up, Alt+Down |
+| Toggle comment (`0 // `), toggle TEXMAP (`0 !: `) | Partial: toggle comment (Ctrl+/) |
+| Hide / show lines, Draw selection, Draw until selection | Partial: no Draw until selection |
+| Insert history, keywords, reference (plain, mirrored) | Yes: text bar |
 | Font size keys | Partial: Settings |
 | Inline (three modes), compile linked data | Partial |
 | Flip winding | Yes |
-| Round selection; round whole file to 5 | Partial: whole file |
+| Round selection; round whole file to 5 | Yes |
 | Split quads, merge to quads, Unrectify | Partial: no Unrectify |
 | Move/rotate the selected lines by the snap step | No |
 | Colour buttons on the selected lines | Yes: colour picker |
@@ -316,14 +322,14 @@ all. **Partial.**
 | Duplicate lines | Yes, with a fix |
 | Invisible conditional line | No |
 | Dithered colour | Partial: as unknown colour |
-| Upper case or spaces in subfile names | No |
+| Upper case or spaces in subfile names | Partial: the part's own `Name:` only |
 | Inlining relic, unofficial meta, `!LPE TODO`, `!LPE CONST` | Partial: `!LPE VERTEX` only |
 | MLCad BFC relics (fix) | Partial: reported, no fix |
 | CW winding, repeated CERTIFY | Yes |
-| Line colour should be 24 | No |
+| Line colour should be 24 | Yes, with a fix |
 | Faces should not be 24 | Yes |
-| Scientific notation | No |
-| `0 /` comment (fix to `0 //`) | No |
+| Scientific notation | Partial: `number-format` covers leading and trailing zeros |
+| `0 /` comment (fix to `0 //`) | Partial: `body-meta`, no fix |
 
 ### Header
 
