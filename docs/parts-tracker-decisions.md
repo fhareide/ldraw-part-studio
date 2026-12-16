@@ -34,13 +34,13 @@ patterned parts). Fetch a document with its `api_url`; `content` is Markdown.
   at the end point, so a control point far away is not flagged by distance.
 - **Licenses**: CC BY 4.0, CC BY 2.0 and CC BY 4.0, and CC0 1.0 are accepted;
   CC BY 2.0 gets a warning; CCAL and "Not redistributable" are errors.
+- **Overlapping coplanar faces** (`overlap`) are checked as the tracker's
+  own code does: see `overlap-tjunction-decisions.md`.
 - **No fix for `body-meta`**: turning a misplaced meta line into a comment
   could hide what it was meant to do, so the author decides.
 
 ## Not checked
 
-- Overlapping coplanar triangles and quads (the tracker rejects them). It
-  needs a search across all faces of a part; a separate piece of work.
 - Deprecated categories: the documents do not say which ones are deprecated.
 - `!HISTORY` authors being registered, and `u` numbers assigned to another
   author: these need the tracker's user list.

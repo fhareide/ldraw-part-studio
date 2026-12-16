@@ -2159,3 +2159,53 @@ fn merge_menu_is_in_the_geometry_menu_with_its_keys() {
     let s = Action::MergeAverage.default_shortcut().unwrap();
     assert_eq!((s.logical_key, s.modifiers), (Key::M, Modifiers::SHIFT));
 }
+
+/// Two squares on top of one long face; the middle vertex sits 0.005 off
+/// the long face's top edge: a T-junction that can show a crack.
+const T_ROW: &str = "4 16 0 0 0 0 10 0 20 10 0 20 0 0\n4 16 0 10 0 0 20 0 10 20 0 10 10.005 0\n4 16 10 10.005 0 10 20 0 20 20 0 20 10 0\n";
+
+fn geometry_lines(app: &App) -> Vec<String> {
+    app.doc.lines.iter().filter(|l| l.kind.is_geometry()).map(|l| l.raw.clone()).collect()
+}
+
+#[test]
+fn tools_fix_t_junctions_splits_the_face_in_one_undo_step() {
+    let mut h = Harness::new(T_ROW);
+    let before = h.app.text.clone();
+    h.app.run(&h.ctx.clone(), Action::FixTJunctions);
+    let lines = geometry_lines(&h.app);
+    assert_eq!(lines.len(), 4, "the long face became a triangle and a quad: {lines:?}");
+    assert!(lines.iter().filter(|l| l.contains("10 10.005 0")).count() >= 3, "{lines:?}");
+    assert!(h.app.status.contains("split 1 face"), "{}", h.app.status);
+    h.app.undo();
+    assert_eq!(h.app.text, before);
+}
+
+#[test]
+fn find_t_junctions_selects_the_face_and_fix_all_takes_exact_ones_too() {
+    let mut h = Harness::new(T_ROW);
+    h.app.run(&h.ctx.clone(), Action::FindTJunctions);
+    let first = h.app.doc.lines.iter().position(|l| l.kind.is_geometry()).unwrap();
+    assert_eq!(h.app.sel.lines, [first].into(), "{}", h.app.status);
+    // Exactly on the edge: Fix leaves it, Fix all splits it.
+    let mut h = Harness::new(&T_ROW.replace("10.005", "10"));
+    h.app.run(&h.ctx.clone(), Action::FixTJunctions);
+    assert_eq!(geometry_lines(&h.app).len(), 3, "{}", h.app.status);
+    h.app.run(&h.ctx.clone(), Action::FixAllTJunctions);
+    assert_eq!(geometry_lines(&h.app).len(), 4, "{}", h.app.status);
+}
+
+#[test]
+fn t_junction_warnings_are_an_option_and_overlaps_are_errors() {
+    let mut h = Harness::new(T_ROW);
+    let has = |app: &App, code: &str| app.issues.iter().any(|i| i.code == code);
+    assert!(!has(&h.app, "t-junction"), "off by default");
+    h.app.settings.warn_tjunctions = true;
+    h.app.apply_other_settings();
+    let w = h.app.issues.iter().find(|i| i.code == "t-junction").expect("a warning once switched on");
+    assert!(w.fix.is_some());
+    // A triangle laid over the long face.
+    h.app.set_text(part(&format!("{T_ROW}3 16 1 1 0 5 1 0 1 5 0\n")), true);
+    let o = h.app.issues.iter().find(|i| i.code == "overlap").expect("overlap error");
+    assert_eq!(o.severity, ldps_core::Severity::Error);
+}

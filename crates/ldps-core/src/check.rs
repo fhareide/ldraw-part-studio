@@ -46,6 +46,9 @@ pub struct CheckConfig {
     pub check_precision: bool,
     /// Check the official header (only for files that have one).
     pub check_header: bool,
+    /// Warn about risky T-junctions. [`check`] leaves this to the caller,
+    /// which knows what the subfiles draw: see [`crate::tjunction::issues`].
+    pub tjunctions: bool,
 }
 
 impl Default for CheckConfig {
@@ -57,6 +60,7 @@ impl Default for CheckConfig {
             precision: Precision::default(),
             check_precision: true,
             check_header: true,
+            tjunctions: false,
         }
     }
 }
@@ -110,6 +114,10 @@ fn identical_pairs(v: &[Vertex]) -> Vec<(usize, usize)> {
 }
 
 /// Key for spotting duplicate geometry: values quantised to 1e-6.
+pub(crate) fn quantise(v: &Vertex) -> [i64; 3] {
+    qv(v)
+}
+
 fn qv(v: &Vertex) -> [i64; 3] {
     // Exact for up to six decimals (nearly every line), without going through f64.
     [v.x, v.y, v.z].map(|c| c.to_fixed(6).unwrap_or_else(|| (c.to_f64() * 1e6).round() as i64))
@@ -298,6 +306,19 @@ pub fn check(doc: &Document, ctx: &Context, cfg: &CheckConfig) -> Vec<Issue> {
             let severity = if too_long { Severity::Error } else { Severity::Info };
             out.push(issue(i, severity, "precision", message).with_fix("Round", vec![TextEdit::replace(i, text)]));
         }
+    }
+
+    // Coplanar faces lying on top of one another: the Parts Tracker rejects them.
+    // Faces with a geometry error take no part; the loop above found them.
+    let broken: rustc_hash::FxHashSet<usize> = out
+        .iter()
+        .filter(|is| {
+            is.severity == Severity::Error && matches!(is.code, "identical-vertices" | "collinear" | "bowtie" | "concave" | "not-coplanar")
+        })
+        .filter_map(|is| is.line)
+        .collect();
+    for (i, other) in crate::overlap::find_with(doc, cfg, Some(&|i| !broken.contains(&i))) {
+        out.push(issue(i, Severity::Error, "overlap", format!("overlaps line {} in the same plane", other + 1)));
     }
 
     // The Parts Tracker takes no part without '0 BFC CERTIFY CCW'.
@@ -549,6 +570,17 @@ mod tests {
             }
         }
         println!("  tri/quad: {:.2} ms", ms(t));
+        let mut best = f64::MAX;
+        let mut k = 0;
+        for _ in 0..5 {
+            let t = Instant::now();
+            k = crate::overlap::find(&doc, &cfg).len();
+            best = best.min(ms(t));
+        }
+        println!("  overlap: {best:.2} ms ({k}, best of 5)");
+        let t = Instant::now();
+        let k = crate::tjunction::issues(&doc, Default::default(), cfg.precision.coords).len();
+        println!("  t-junctions: {:.2} ms ({k})", ms(t));
         let t = Instant::now();
         let _ = Header::read(&doc);
         let _ = doc.embedded_files();
@@ -567,7 +599,7 @@ mod tests {
 
     #[test]
     fn clean_geometry_passes() {
-        assert!(codes("0 t\n0 BFC CERTIFY CCW\n4 16 0 0 0 1 0 0 1 1 0 0 1 0\n3 16 0 0 0 1 0 0 0 1 0\n2 24 0 0 0 1 0 0\n").is_empty());
+        assert!(codes("0 t\n0 BFC CERTIFY CCW\n4 16 0 0 0 1 0 0 1 1 0 0 1 0\n3 16 0 0 0 0 1 0 -1 0 0\n2 24 0 0 0 1 0 0\n").is_empty());
     }
 
     #[test]
@@ -591,6 +623,17 @@ mod tests {
         assert_eq!(codes("5 24 0 0 0 1 0 0 1 1 1 1 1 1"), ["cond-controls-identical"]);
         assert_eq!(codes("3 24 0 0 0 1 0 0 0 1 0"), ["edge-colour-on-face"]);
         assert_eq!(codes("1 16 0 0 0 1 0 0 0 0 0 0 0 1 stud.dat"), ["singular-matrix"]);
+    }
+
+    #[test]
+    fn overlapping_faces_are_errors_once() {
+        // A triangle inside a quad: an overlap, reported on the later line.
+        let issues = run("4 16 0 0 0 2 0 0 2 2 0 0 2 0\n3 16 0.5 0.5 0 1.5 0.5 0 1 1.5 0\n");
+        let found: Vec<_> = issues.iter().map(|i| (i.line, i.code, i.severity)).collect();
+        assert_eq!(found, [(Some(1), "overlap", Severity::Error)]);
+        assert!(issues[0].message.contains("line 1"));
+        // An exact copy is only a duplicate.
+        assert_eq!(codes("4 16 0 0 0 1 0 0 1 1 0 0 1 0\n4 16 0 1 0 1 1 0 1 0 0 0 0 0\n"), ["duplicate"]);
     }
 
     #[test]
@@ -645,7 +688,8 @@ mod tests {
 
     #[test]
     fn fixes_resolve_issues() {
-        let text = "0 BFC CERTIFY CCW\n4 16 0 0 0 1 1 0 1 0 0 0 1 0\n4 16 0 0 0 2 0 0 0.5 0.5 0 0 2 0\n4 16 0 0 0 1 0 0 1 1 0.1 0 1 0\n4 16 0 0 0 1 0 0 1 1 0 1 1 0\n3 16 0 0 0 1 0 0 0 1.00001 0\n";
+        // Each in its own plane, so the fixed faces do not overlap.
+        let text = "0 BFC CERTIFY CCW\n4 16 0 0 0 1 1 0 1 0 0 0 1 0\n4 16 0 0 10 2 0 10 0.5 0.5 10 0 2 10\n4 16 0 0 20 1 0 20 1 1 20.1 0 1 20\n4 16 0 0 30 1 0 30 1 1 30 1 1 30\n3 16 0 0 40 1 0 40 0 1.00001 40\n";
         let mut doc = Document::parse(text);
         let cfg = CheckConfig { check_header: false, ..Default::default() };
         for _ in 0..3 {

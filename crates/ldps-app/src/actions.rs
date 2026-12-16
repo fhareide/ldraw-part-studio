@@ -190,6 +190,9 @@ actions! {
     Slice: "Slice along a plane", "Tools", None;
     Intersector: "Intersect selection", "Tools", None;
     Isecalc: "Edge lines where faces cross (Isecalc)", "Tools", None;
+    FindTJunctions: "Find T-junctions", "Tools", None;
+    FixTJunctions: "Fix T-junctions", "Tools", None;
+    FixAllTJunctions: "Fix all T-junctions (also exact and hard edges)", "Tools", None;
     Ytruder: "Extrude edge lines (Ytruder)", "Tools", None;
     PathTruder: "Sweep profile along path (PathTruder)", "Tools", None;
     Lines2Pattern: "Fill outline with faces (Lines2Pattern)", "Tools", None;

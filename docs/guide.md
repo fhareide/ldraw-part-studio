@@ -515,6 +515,13 @@ only new points.
 - **Mesh reducer:** removes points inside flat areas of triangles of one
   colour, leaving points on edge lines, quads and borders alone.
 - **Split quads** into triangles along the shorter diagonal.
+- **T-junctions** (Find, Fix, Fix all): a vertex that lies on another face's
+  edge without being one of its corners. Find selects the faces with a vertex
+  just off a soft edge (more than 0 and up to 0.01 LDU), where a crack can
+  show; Fix splits those faces at the vertex, keeping a quad where it can;
+  Fix all also splits at vertices exactly on an edge and along edge lines.
+  Vertices of referenced primitives count, but only the file's own faces are
+  split. See [docs/overlap-tjunction-decisions.md](overlap-tjunction-decisions.md).
 
 The building tools can add edge and conditional lines to the faces they make,
 with the edger's angle, in the same undo step.
@@ -661,6 +668,8 @@ of them; other files get the geometry checks only. See
 | `concave` | error | split into two triangles |
 | `not-coplanar` | warning > 1°, error > 3° | split into two triangles |
 | `duplicate` | error (types 2 to 5 ignore colour; conditional lines match on end points) | delete |
+| `overlap` | error: coplanar triangles and quads on top of one another, as the Parts Tracker finds them (planes within 0.001 LDU, overlaps under 0.01 LDU deep ignored; exact copies are `duplicate`) | |
+| `t-junction` | warning, when "Warn about T-junctions" is on in Settings (off by default) | split the face |
 | `singular-matrix`, `missing-file`, `self-reference` | error | |
 | `cond-controls-identical` | error | |
 | `bfc-syntax`, `bfc-invertnext`, `bfc-certify-late` | error | |
@@ -699,7 +708,9 @@ Older official files break some of the Parts Tracker's newer rules: about
 pattern description or set keyword, 325 obsolete parts lack the Obsolete
 category, 83 are CW, and 37 have edge lines in other colours than 24. These
 are reported as errors, because the Parts Tracker would reject them if they
-were submitted again.
+were submitted again. 586 official files have overlapping coplanar faces
+(2,239 faces, none in primitives), mostly two-colour pattern patches laid on
+top of each other; 1,461 files have T-junctions a little off a soft edge.
 
 ## Open calibration questions
 
