@@ -15,6 +15,7 @@ pub mod clipboard;
 pub mod colours;
 pub mod construct;
 pub mod decimal;
+pub mod disk;
 pub mod edit;
 pub mod geometry;
 pub mod header;

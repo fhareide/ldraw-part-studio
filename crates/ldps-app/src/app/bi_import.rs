@@ -378,9 +378,21 @@ impl App {
             author: self.settings.author_line(),
             extra,
         };
+        let mut note = self.open_obj_part(&text, info);
+        if let Some(l) = meta["ldraw_part"].as_str() {
+            note.push_str(&format!(" LDraw already has this mould as {l}.dat."));
+        }
+        self.set_status(note.clone());
+        self.bi.note = Some(note);
+    }
+
+    /// Build a part from an OBJ mesh and open its files, not saved yet, to
+    /// be saved in the import work folder; returns what was made.
+    pub(super) fn open_obj_part(&mut self, obj: &str, info: PartInfo) -> String {
+        let part = info.name.clone();
         // Studs stay as they came: they are suggested as stud.dat below.
         let opts = ImportOptions { stud_primitives: false, ..ImportOptions::default() };
-        let (files, st) = build_part(&parse_obj(&text), &info, &opts);
+        let (files, st) = build_part(&parse_obj(obj), &info, &opts);
         let folder = PathBuf::from(self.settings.import_folder.trim()).join("parts");
         let mut paths = vec![];
         for f in &files {
@@ -391,7 +403,7 @@ impl App {
         self.open_built_files(paths);
         self.suggest_after_import(&st.stud_blocks);
         let mut note = format!(
-            "Opened {design}.dat: {} faces, {} edge and {} conditional lines, {} studs, {} colour{}. Not saved yet. Primitives lists what could be replaced: compare Before and After, then Replace.",
+            "Opened {part}: {} faces, {} edge and {} conditional lines, {} studs, {} colour{}. Not saved yet. Primitives lists what could be replaced: compare Before and After, then Replace.",
             st.triangles + st.quads,
             st.edges,
             st.conds,
@@ -399,24 +411,50 @@ impl App {
             st.colours,
             if st.colours == 1 { "" } else { "s" }
         );
-        if let Some(l) = meta["ldraw_part"].as_str() {
-            note.push_str(&format!(" LDraw already has this mould as {l}.dat."));
-        }
         if exists > 0 {
             note.push_str(&format!(" {exists} of the files already exist in the work folder: saving replaces them."));
         }
-        self.set_status(note.clone());
-        self.bi.note = Some(note);
+        note
+    }
+
+    /// Ask for the import work folder if there is none yet; false if the
+    /// user gave none.
+    fn ensure_import_folder(&mut self) -> bool {
+        if self.settings.import_folder.trim().is_empty() {
+            match rfd::FileDialog::new().set_title("Work folder for imported parts").pick_folder() {
+                Some(p) => {
+                    self.settings.import_folder = p.display().to_string();
+                    let _ = self.settings.save();
+                }
+                None => return false,
+            }
+        }
+        true
+    }
+
+    /// Import an OBJ file (dropped on the window) as Import from LEGO
+    /// instructions does: a new part named after the file.
+    pub(super) fn import_obj_file(&mut self, path: &Path) {
+        if !self.ensure_import_folder() {
+            return;
+        }
+        let text = match std::fs::read_to_string(path) {
+            Ok(t) => t,
+            Err(e) => {
+                self.set_status(format!("Could not read {}: {e}", path.display()));
+                return;
+            }
+        };
+        let stem = path.file_stem().map_or("imported".into(), |s| s.to_string_lossy().to_string());
+        let file = path.file_name().map_or(String::new(), |s| s.to_string_lossy().to_string());
+        let info = PartInfo { name: format!("{stem}.dat"), title: stem, author: self.settings.author_line(), extra: vec![format!("0 // Base mesh from {file}")] };
+        let note = self.open_obj_part(&text, info);
+        self.set_status(note);
     }
 
     fn bi_import(&mut self, element: Option<String>, design: String, ctx: &egui::Context) {
-        if self.settings.import_folder.trim().is_empty() {
-            if let Some(p) = rfd::FileDialog::new().set_title("Work folder for imported parts").pick_folder() {
-                self.settings.import_folder = p.display().to_string();
-                let _ = self.settings.save();
-            } else {
-                return;
-            }
+        if !self.ensure_import_folder() {
+            return;
         }
         let key = element.clone().unwrap_or_else(|| design.clone());
         let out = std::env::temp_dir().join("ldraw-part-studio-import").join(&key);
