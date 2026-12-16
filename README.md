@@ -37,6 +37,13 @@ cargo run --release -p ldps-app -- path/to/part.dat
   its fix button. With something selected the panel lists only the problems
   of the selected lines and of the lines using a selected vertex ("Selected",
   on by default; untick it to see all until the selection is emptied).
+  Problems are grouped by type (worst first), with a count; click a group's
+  name to fold it. A group's **Fix N** button fixes every problem of that
+  type as one undo step (Fix similar), and **Select** selects their lines in
+  the text and in 3D (Select similar). Right-click a problem or a group for
+  the same, and for **Copy problem info** (line, severity, message, code, the
+  line's text and the fix). **Ctrl+.** quick-fixes the worst fixable problem
+  on the line at the text cursor (Tools > Quick fix; rebindable).
 - Controls: left-click picks, left-drag selects with a box (left to right:
   fully inside; right to left: touching; Shift adds, Ctrl removes). In face
   mode the box takes every face it touches that can be seen there (any face

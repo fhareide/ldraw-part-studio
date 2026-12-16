@@ -25,6 +25,7 @@ mod agent;
 mod cursor;
 mod modeling;
 mod prims;
+mod problems;
 mod inline;
 pub mod render;
 mod select;
@@ -1073,6 +1074,7 @@ impl App {
             }
             Action::Edger | Action::Unificator | Action::Rectifier | Action::Slice | Action::Intersector => self.run_geo(a),
             Action::FixAll => self.fix_all(),
+            Action::QuickFix => self.quick_fix(),
             Action::RoundSelection => self.round_selection(),
             Action::RoundAll => {
                 let p = self.config.precision;

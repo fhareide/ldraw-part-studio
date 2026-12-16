@@ -7,7 +7,6 @@ use eframe::egui;
 use egui::text::{CCursor, CCursorRange};
 use egui::{Color32, FontId, RichText};
 use ldps_core::Severity;
-use ldps_core::check::apply_fixes;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -67,6 +66,8 @@ pub struct PaneState {
     /// Problems: every problem shown although something is selected (the
     /// selection's own is the default); forgotten when nothing is selected.
     pub(super) problems_all: bool,
+    /// Problems: the groups (problem types) folded shut.
+    pub(super) problems_folded: std::collections::HashSet<&'static str>,
 }
 
 /// The colour picker over the text, for the colour number of one row.
@@ -151,7 +152,7 @@ impl App {
         match pane {
             Pane::View3D => self.view_pane(ui),
             Pane::Text => self.editor(ui),
-            Pane::Problems => self.problems(ui),
+            Pane::Problems => self.problems_pane(ui),
             Pane::Selection => self.selection_ui(ui),
             Pane::Tools => self.geo_ui(ui),
             Pane::Library => self.library_pane(ui),
@@ -921,80 +922,6 @@ impl App {
             .filter(|&i| !only_sel || in_sel(self.issues[i].line))
             .collect();
         (shown, has_sel, only_sel, of_sel)
-    }
-
-    fn problems(&mut self, ui: &mut egui::Ui) {
-        let p = Palette::new(ui.visuals().dark_mode);
-        let (shown, has_sel, only_sel, of_sel) = self.problem_rows();
-        let errors = self.issues.iter().filter(|i| i.severity == Severity::Error).count();
-        let warnings = self.issues.iter().filter(|i| i.severity == Severity::Warning).count();
-        let infos = self.issues.len() - errors - warnings;
-        let mut fix: Option<usize> = None;
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(format!("{errors} errors")).color(if errors > 0 { p.error } else { Color32::GRAY }));
-            ui.label(RichText::new(format!("{warnings} warnings")).color(if warnings > 0 { p.warning } else { Color32::GRAY }));
-            if ui.checkbox(&mut self.settings.show_info_issues, format!("{infos} info")).changed() {
-                let _ = self.settings.save();
-            }
-            ui.separator();
-            let mut only = only_sel;
-            let tip = if has_sel { "Only the problems on the selected lines and vertices" } else { "Select lines or vertices to see only their problems" };
-            if ui.add_enabled(has_sel, egui::Checkbox::new(&mut only, format!("Selected ({of_sel})"))).on_hover_text(tip).changed() {
-                self.panes.problems_all = !only;
-            }
-            if !self.mesh.missing.is_empty() {
-                ui.label(RichText::new(format!("Missing: {}", self.mesh.missing.join(", "))).color(p.error));
-            }
-            let mut fix_all = false;
-            let mut round = false;
-            super::viewheader::more_menu(ui, |ui| {
-                fix_all = ui.button("Fix all").on_hover_text("Apply every automatic fix").clicked();
-                round = ui.button("Round all numbers").clicked();
-                if fix_all || round {
-                    ui.close();
-                }
-            });
-            if fix_all {
-                self.queue(crate::actions::Action::FixAll);
-            }
-            if round {
-                self.queue(crate::actions::Action::RoundAll);
-            }
-        });
-        ui.separator();
-        if shown.is_empty() {
-            ui.label(RichText::new(if only_sel { "No problems in the selection." } else { "No problems found." }).weak());
-        }
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, 18.0, shown.len(), |ui, rows| {
-            for k in rows {
-                let idx = shown[k];
-                let is = &self.issues[idx];
-                ui.horizontal(|ui| {
-                    let (word, color) = match is.severity {
-                        Severity::Error => ("error", p.error),
-                        Severity::Warning => ("warning", p.warning),
-                        Severity::Info => ("info", Color32::GRAY),
-                    };
-                    ui.label(RichText::new(word).color(color).monospace());
-                    let loc = is.line.map_or("file".to_string(), |l| format!("line {}", l + 1));
-                    if ui.link(format!("{loc}: {}  [{}]", is.message, is.code)).clicked()
-                        && let Some(l) = is.line
-                    {
-                        self.jump = Some((l, l, true));
-                        self.panes.show.push(Pane::Text);
-                    }
-                    if let Some(f) = &is.fix
-                        && ui.small_button(&f.label).clicked()
-                    {
-                        fix = Some(idx);
-                    }
-                });
-            }
-        });
-        if let Some(idx) = fix {
-            let issue = self.issues[idx].clone();
-            self.apply_doc_change(|d| apply_fixes(d, std::slice::from_ref(&issue), |_| true), "Fix");
-        }
     }
 
     fn history_pane(&mut self, ui: &mut egui::Ui) {

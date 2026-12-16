@@ -247,7 +247,7 @@ impl App {
                 ui.separator();
                 self.menu_item(ui, Measure);
                 ui.separator();
-                for a in [FixAll, RoundAll, RoundSelection] {
+                for a in [FixAll, QuickFix, RoundAll, RoundSelection] {
                     self.menu_item(ui, a);
                 }
             });

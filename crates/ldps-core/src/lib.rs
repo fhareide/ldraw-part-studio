@@ -4,6 +4,7 @@
 //! - [`decimal`]: exact decimal numbers, so rounding never suffers float error.
 //! - [`round`]: rounding coordinates and matrices.
 //! - [`check`]: part checks with fixes expressed as text edits.
+//! - [`problems`]: grouping problems, quick fixes, problem info as text.
 //! - [`header`]: the official header.
 //! - [`tracker`]: the Parts Tracker's submission rules.
 //! - [`library`], [`colours`]: the parts library on disk and LDConfig colours.
@@ -23,6 +24,7 @@ pub mod meshops;
 pub mod model;
 pub mod primfind;
 pub mod primitives;
+pub mod problems;
 pub mod round;
 pub mod tools;
 pub mod topo;
