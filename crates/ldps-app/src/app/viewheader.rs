@@ -583,7 +583,7 @@ impl App {
             self.menu_item(ui, a);
         }
         ui.separator();
-        for a in [Duplicate, Delete] {
+        for a in [Cut, Copy, Paste, Duplicate, Delete] {
             self.menu_item(ui, a);
         }
         self.menu_item(ui, ToggleMoveAdjacent);

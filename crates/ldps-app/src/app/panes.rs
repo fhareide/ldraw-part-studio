@@ -244,7 +244,7 @@ impl App {
         if self.enabled(OpenSubfile) {
             self.menu_item(ui, OpenSubfile);
         }
-        for a in [Move, AddMenu, Merge, Flip, Duplicate, Delete] {
+        for a in [Move, AddMenu, Merge, Flip, Cut, Copy, Paste, Duplicate, Delete] {
             self.menu_item(ui, a);
         }
         ui.separator();

@@ -10,6 +10,7 @@
 //! the user's config folder.
 
 mod bi_import;
+mod clipboard;
 mod bi_index;
 mod construct;
 mod draw;
@@ -128,6 +129,9 @@ pub struct App {
     cursor_line: usize,
     /// Select this line range in the editor; `true` also moves keyboard focus there.
     jump: Option<(usize, usize, bool)>,
+    /// The 3D view's clipboard: text a paste key brought, and whether a
+    /// Paste from a menu is waiting for the clipboard.
+    paste: clipboard::Paste,
     highlight_cache: Option<HighlightCache>,
 
     // Shell
@@ -238,6 +242,7 @@ impl App {
             last_cursor: None,
             cursor_line: 0,
             jump: None,
+            paste: clipboard::Paste::default(),
             highlight_cache: None,
             render_state,
             viewport: Viewport::default(),
@@ -694,6 +699,8 @@ impl App {
             Action::OpenSubfile => self.subfile_line().is_some(),
             Action::Delete
             | Action::Duplicate
+            | Action::Copy
+            | Action::Cut
             | Action::SelectConnected
             | Action::SelectSameColour
             | Action::SelectSameType
@@ -827,6 +834,9 @@ impl App {
             Action::Redo => self.redo(),
             Action::Delete => self.delete_selection(),
             Action::Duplicate => self.duplicate_selection(),
+            Action::Copy => self.copy_selection(ctx, false),
+            Action::Cut => self.copy_selection(ctx, true),
+            Action::Paste => self.paste_action(ctx),
             Action::Hide => self.hide_selection(false),
             Action::HideOthers => self.hide_selection(true),
             Action::ShowAll => self.show_all(),
@@ -1130,6 +1140,9 @@ impl App {
             return;
         }
         self.view_keys(ctx, typing);
+        if !typing {
+            self.clipboard_events(ctx);
+        }
         let mut hits = vec![];
         // Longer chords first, so Shift+F is not taken as F.
         let mut list: Vec<(Action, egui::KeyboardShortcut)> =
