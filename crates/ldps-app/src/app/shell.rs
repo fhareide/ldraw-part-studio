@@ -237,6 +237,10 @@ impl App {
                     self.menu_item(ui, a);
                 }
                 ui.separator();
+                for a in [FindTJunctions, FixTJunctions, FixAllTJunctions] {
+                    self.menu_item(ui, a);
+                }
+                ui.separator();
                 for a in [Ytruder, PathTruder, Lines2Pattern, MeshReducer, SplitQuads] {
                     self.menu_item(ui, a);
                 }

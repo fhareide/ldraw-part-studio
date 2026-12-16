@@ -386,6 +386,15 @@ fn page_precision(ui: &mut Ui, d: &mut Settings, f: &str) {
         row(ui, f, "Show info problems", "Hints that are not errors or warnings.", |ui| {
             ui.checkbox(&mut d.show_info_issues, "");
         });
+        row(
+            ui,
+            f,
+            "Warn about T-junctions",
+            "A vertex just off another face's edge, on a soft edge, can leave a crack. Tools > Fix T-junctions splits the faces.",
+            |ui| {
+                ui.checkbox(&mut d.warn_tjunctions, "");
+            },
+        );
     });
 }
 
@@ -479,6 +488,7 @@ fn reset_page(page: Page, d: &mut Settings, km: &mut Keymap) {
             d.coplanar_warn_deg = def.coplanar_warn_deg;
             d.coplanar_error_deg = def.coplanar_error_deg;
             d.show_info_issues = def.show_info_issues;
+            d.warn_tjunctions = def.warn_tjunctions;
         }
         Page::Tools => {
             d.grid_step = def.grid_step;
@@ -560,6 +570,7 @@ fn copy_page(page: Page, src: &Settings, dst: &mut Settings) {
             dst.coplanar_warn_deg = s.coplanar_warn_deg;
             dst.coplanar_error_deg = s.coplanar_error_deg;
             dst.show_info_issues = s.show_info_issues;
+            dst.warn_tjunctions = s.warn_tjunctions;
         }
         Page::Tools => {
             dst.grid_step = s.grid_step;

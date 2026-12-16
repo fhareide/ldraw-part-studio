@@ -88,6 +88,9 @@ enum Cmd {
         /// Print JSON instead of text
         #[arg(long)]
         json: bool,
+        /// Also warn about T-junctions just off an edge (the file's own faces only)
+        #[arg(long)]
+        tjunctions: bool,
     },
     /// Round coordinates and matrices
     Round {
@@ -195,7 +198,10 @@ fn check_file(path: &Path, lib: Option<&Library>, cfg: &CheckConfig) -> Result<(
     let doc = read_doc(path)?;
     let name = path.to_string_lossy();
     let ctx = Context { file_name: Some(&name), base_dir: path.parent(), library: lib, open: &[] };
-    let issues = check(&doc, &ctx, cfg);
+    let mut issues = check(&doc, &ctx, cfg);
+    if cfg.tjunctions {
+        issues.extend(ldps_core::tjunction::issues(&doc, Default::default(), cfg.precision.coords));
+    }
     Ok((doc, issues))
 }
 
@@ -231,12 +237,12 @@ fn write_text(path: &Path, doc: &Document) -> Result<(), String> {
 
 fn run(cli: Cli) -> Result<ExitCode, String> {
     match cli.cmd {
-        Cmd::Check { paths, lib, precision, min, json } => {
+        Cmd::Check { paths, lib, precision, min, json, tjunctions } => {
             if paths.is_empty() {
                 return Err("give one or more files or folders".into());
             }
             let library = open_library(&lib)?;
-            let cfg = CheckConfig { precision: precision.get(), ..Default::default() };
+            let cfg = CheckConfig { precision: precision.get(), tjunctions, ..Default::default() };
             let min: Severity = min.into();
             let files = expand(&paths);
             let results: Vec<(PathBuf, Result<Vec<Issue>, String>)> =

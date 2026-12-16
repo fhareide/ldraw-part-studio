@@ -6,6 +6,7 @@
 //! - [`check`]: part checks with fixes expressed as text edits.
 //! - [`header`]: the official header.
 //! - [`tracker`]: the Parts Tracker's submission rules.
+//! - [`overlap`], [`tjunction`]: overlapping coplanar faces and T-junctions.
 //! - [`library`], [`colours`]: the parts library on disk and LDConfig colours.
 
 pub mod check;
@@ -21,9 +22,11 @@ pub mod library;
 pub mod mesh;
 pub mod meshops;
 pub mod model;
+pub mod overlap;
 pub mod primfind;
 pub mod primitives;
 pub mod round;
+pub mod tjunction;
 pub mod tools;
 pub mod topo;
 pub mod tracker;

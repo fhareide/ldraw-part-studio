@@ -148,6 +148,8 @@ pub struct Settings {
     pub coplanar_warn_deg: f64,
     pub coplanar_error_deg: f64,
     pub show_info_issues: bool,
+    /// Warn about T-junctions a little off an edge (Problems panel).
+    pub warn_tjunctions: bool,
 
     // Tools
     pub grid_step: f64,
@@ -222,6 +224,7 @@ impl Default for Settings {
             coplanar_warn_deg: 1.0,
             coplanar_error_deg: 3.0,
             show_info_issues: false,
+            warn_tjunctions: false,
             grid_step: 1.0,
             edger_hard_deg: 50.0,
             edger_flat_deg: 0.5,

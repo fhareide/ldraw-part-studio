@@ -36,7 +36,8 @@ Ranked by how often a part author would hit them.
    INVERTNEXT, empty subfile, line colour should be 24, invisible
    conditional lines, scientific notation, `0 /` comments, MLCad BFC relics,
    duplicated header lines, missing `Unofficial_`.
-9. **T-junction finder/fixer** and **surface overlap finder**.
+9. ~~**T-junction finder/fixer** and **surface overlap finder**.~~ Done:
+   Tools > Find/Fix T-junctions and the `overlap` check.
 10. **Several 3D views** at once (split, sync, lock a file to a view).
 12. **LDraw.org**: Part review (fetch a part and its references from the
     Parts Tracker), download categories.txt and LDConfig.ldr; files changed
@@ -254,8 +255,8 @@ Ranked by how often a part author would hit them.
 | Unificator | Merge near vertices, snap to subfile vertices | Partial: no snap to subfile vertices |
 | Rectifier | Triangles to quads; quads to `rect` primitives | Partial: no `rect` primitives |
 | Mesh reducer | Remove needless edges, keep colours or not | Partial: flat areas of one colour only |
-| T-junction finder | Find, fix, fix aggressively | No |
-| Surface overlap finder | | No |
+| T-junction finder | Find, fix, fix aggressively | Yes: Find, Fix (vertices just off a soft edge), Fix all; optional warning in the checks |
+| Surface overlap finder | | Yes: the `overlap` check, as the Parts Tracker finds them |
 | Smooth vertices | Iterations, factor, preview | No |
 | Round | Per-axis, selection | Partial: whole file |
 | Sort | By type and/or colour | No |

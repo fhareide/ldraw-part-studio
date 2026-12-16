@@ -5,6 +5,7 @@ use super::App;
 use eframe::egui;
 use ldps_core::edit::centre;
 use ldps_core::model::Kind;
+use ldps_core::tjunction::{self, Around, TOptions};
 use ldps_core::tools::{self, EdgerOptions, IntersectOptions, Plane, RectifierOptions, Surroundings, ToolResult};
 use std::collections::BTreeSet;
 
@@ -82,6 +83,56 @@ impl App {
             .collect();
         let faces = self.mesh.tris.iter().filter(|t| from_ref(t.source)).map(|t| t.p).collect();
         (lines, faces)
+    }
+
+    /// What referenced subfiles draw, for the T-junction tools: their
+    /// vertices, and their edge lines (which hide a crack).
+    pub(super) fn tjunction_around(&self) -> (Vec<[f64; 3]>, tools::Segments) {
+        let from_ref = |s: u32| matches!(self.doc.lines.get(s as usize).map(|l| &l.kind), Some(Kind::Ref(_)));
+        let mut points: Vec<[f64; 3]> = vec![];
+        for t in self.mesh.tris.iter().filter(|t| from_ref(t.source)) {
+            points.extend(t.p);
+        }
+        let mut lines = vec![];
+        for l in self.mesh.lines.iter().filter(|l| from_ref(l.source)) {
+            points.extend(l.p);
+            lines.push(l.p);
+        }
+        (points, lines)
+    }
+
+    fn tjunction_options(&self, all: bool) -> TOptions {
+        TOptions { all, ..Default::default() }
+    }
+
+    /// Select the faces with risky T-junctions and say how many there are.
+    pub(super) fn find_tjunctions(&mut self) {
+        let scope = match self.geo_scope() {
+            Ok(s) => s,
+            Err(e) => {
+                self.status = e;
+                return;
+            }
+        };
+        let (points, lines) = self.tjunction_around();
+        let around = Around { points: &points, lines: &lines };
+        let p = self.config.precision.coords;
+        let all = tjunction::find(&self.doc, scope.as_ref(), around, self.tjunction_options(true), p);
+        let risky: BTreeSet<usize> = all.iter().filter(|t| t.risky()).map(|t| t.line).collect();
+        let n = all.iter().filter(|t| t.risky()).count();
+        self.status = if all.is_empty() {
+            "T-junctions: none found".into()
+        } else {
+            format!(
+                "T-junctions: {n} just off an edge on {} face(s), selected; {} more exactly on an edge or along an edge line",
+                risky.len(),
+                all.len() - n
+            )
+        };
+        if !risky.is_empty() {
+            self.sel.lines = risky;
+            self.sel.verts.clear();
+        }
     }
 
     fn selection_centre(&self) -> Option<[f64; 3]> {
@@ -173,6 +224,21 @@ impl App {
                         self.status = r.summary;
                     }
                 }
+                ui.separator();
+
+                ui.strong("T-junctions");
+                ui.label("Vertices just off another face's edge, where a crack can show.");
+                ui.horizontal(|ui| {
+                    if ui.button("Find").on_hover_text("Select the faces to split").clicked() {
+                        self.find_tjunctions();
+                    }
+                    if ui.button("Fix").on_hover_text("Split the faces at vertices just off a soft edge").clicked() {
+                        self.run_geo_now(crate::actions::Action::FixTJunctions);
+                    }
+                    if ui.button("Fix all").on_hover_text("Also vertices exactly on an edge, and along edge lines").clicked() {
+                        self.run_geo_now(crate::actions::Action::FixAllTJunctions);
+                    }
+                });
                 self.construct_ui(ui);
             }
         }
@@ -327,6 +393,14 @@ impl App {
                     self.commit_edits(&r.edits, "Intersector");
                     self.status = r.summary;
                 }
+            }
+            Action::FixTJunctions | Action::FixAllTJunctions => {
+                let (points, lines) = self.tjunction_around();
+                let opts = self.tjunction_options(a == Action::FixAllTJunctions);
+                let p = self.config.precision.coords;
+                self.run_tool(a.label(), |app, scope| {
+                    tjunction::fix(&app.doc, scope, Around { points: &points, lines: &lines }, opts, p)
+                });
             }
             _ => {}
         }

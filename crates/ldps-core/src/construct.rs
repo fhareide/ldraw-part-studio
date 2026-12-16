@@ -1245,9 +1245,11 @@ mod library_tests {
         let ctx = Context { file_name: None, base_dir: None, library: Some(lib), open: &[] };
         // Duplicates are expected after inlining: two subfiles that drew the
         // same edge now draw it twice in one file (the checker offers to delete).
+        // Overlaps likewise: primitives may overlap faces a little, and once
+        // inlined those are the file's own faces.
         check(doc, &ctx, &CheckConfig::default())
             .iter()
-            .filter(|i| i.severity == crate::check::Severity::Error && i.code != "duplicate")
+            .filter(|i| i.severity == crate::check::Severity::Error && !matches!(i.code, "duplicate" | "overlap"))
             .count()
     }
 
@@ -1291,7 +1293,7 @@ mod library_tests {
                 let ctx = Context { file_name: None, base_dir: None, library: Some(&lib), open: &[] };
                 let codes: Vec<String> = check(&d, &ctx, &CheckConfig::default())
                     .iter()
-                    .filter(|i| i.severity == crate::check::Severity::Error && i.code != "duplicate")
+                    .filter(|i| i.severity == crate::check::Severity::Error && !matches!(i.code, "duplicate" | "overlap"))
                     .take(2)
                     .map(|i| format!("{} {}", i.code, i.line.map(|l| d.lines[l].raw.clone()).unwrap_or_default()))
                     .collect();

@@ -351,6 +351,7 @@ impl App {
             collinear_deg: s.collinear_deg,
             coplanar_warn_deg: s.coplanar_warn_deg,
             coplanar_error_deg: s.coplanar_error_deg,
+            tjunctions: s.warn_tjunctions,
             ..self.config.clone()
         };
         let library_changed = self.library.as_ref().map(|l| l.root.clone()) != open_library_root(&s);
@@ -593,8 +594,21 @@ impl App {
         let ctx = Context { file_name: name.as_deref(), base_dir: base_dir.as_deref(), library: self.library.as_deref(), open: &open };
         if checks {
             self.issues = check(&self.doc, &ctx, &self.config);
-            self.issues.sort_by_key(|i| (std::cmp::Reverse(i.severity), i.line));
             lap("checks", &mut t);
+        }
+        self.find_hidden();
+        self.mesh = self.build_mesh(base_dir);
+        self.leave_out_hidden();
+        lap("mesh", &mut t);
+        if checks {
+            // T-junctions need what the subfiles draw, so they come after the mesh.
+            if self.config.tjunctions {
+                let (points, lines) = self.tjunction_around();
+                let around = ldps_core::tjunction::Around { points: &points, lines: &lines };
+                self.issues.extend(ldps_core::tjunction::issues(&self.doc, around, self.config.precision.coords));
+                lap("t-junctions", &mut t);
+            }
+            self.issues.sort_by_key(|i| (std::cmp::Reverse(i.severity), i.line));
             self.marks.clear();
             for i in &self.issues {
                 if let Some(l) = i.line {
@@ -603,10 +617,6 @@ impl App {
                 }
             }
         }
-        self.find_hidden();
-        self.mesh = self.build_mesh(base_dir);
-        self.leave_out_hidden();
-        lap("mesh", &mut t);
         self.place_in_scene();
         self.version += 1;
         let n = self.doc.lines.len();
@@ -1071,7 +1081,14 @@ impl App {
                 self.dock.show(Pane::Primitives);
                 self.panes.prims.find.start = true;
             }
-            Action::Edger | Action::Unificator | Action::Rectifier | Action::Slice | Action::Intersector => self.run_geo(a),
+            Action::Edger
+            | Action::Unificator
+            | Action::Rectifier
+            | Action::Slice
+            | Action::Intersector
+            | Action::FixTJunctions
+            | Action::FixAllTJunctions => self.run_geo(a),
+            Action::FindTJunctions => self.find_tjunctions(),
             Action::FixAll => self.fix_all(),
             Action::RoundSelection => self.round_selection(),
             Action::RoundAll => {
