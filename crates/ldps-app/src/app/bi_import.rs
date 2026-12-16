@@ -66,6 +66,13 @@ pub(super) struct ImportState {
     renewed: bool,
     error: Option<String>,
     note: Option<String>,
+    /// Whether a tex2ldraw was found, looked for when the window opens.
+    pub found: Option<bool>,
+    /// tex2ldraw being downloaded.
+    download: Option<super::t2l::Download>,
+    /// The daily check for a newer tex2ldraw, and a newer one it found.
+    checking: Option<Receiver<Result<super::t2l::Release, String>>>,
+    update: Option<super::t2l::Release>,
 }
 
 /// The tex2ldraw command line: the program, its first arguments, and the
@@ -132,7 +139,30 @@ fn find_command(setting: &str) -> Option<Cmd> {
     if let Some((python, root)) = checkout() {
         return Some(Cmd { argv: vec![python.display().to_string(), "-m".into(), "tex2ldraw.cli_tool".into()], cwd: Some(root) });
     }
-    on_path("tex2ldraw").map(|p| Cmd { argv: vec![p.display().to_string(), "cli".into()], cwd: None })
+    // the released app, installed, on the PATH or downloaded by Part Studio, answers as `tex2ldraw cli ...`
+    let program = super::t2l::installed().or_else(|| on_path("tex2ldraw")).or_else(super::t2l::downloaded)?;
+    Some(Cmd { argv: vec![program.display().to_string(), "cli".into()], cwd: None })
+}
+
+/// The command that opens tex2ldraw's own window, from the one that runs its
+/// command line.
+fn ui_command(mut cmd: Cmd) -> Cmd {
+    if let Some(i) = cmd.argv.iter().position(|a| a == "tex2ldraw.cli_tool") {
+        cmd.argv[i] = "tex2ldraw.ui.server".into();
+        cmd.argv.push("--window".into());
+    } else if cmd.argv.last().is_some_and(|a| a == "cli") {
+        cmd.argv.pop();
+    } else if let Some(p) = Path::new(&cmd.argv[0]).file_stem().filter(|s| s.eq_ignore_ascii_case("tex2ldraw-cli")).map(|_| Path::new(&cmd.argv[0])) {
+        let ui = p.with_file_name(if cfg!(windows) { "tex2ldraw-ui.exe" } else { "tex2ldraw-ui" });
+        cmd.argv = vec![ui.display().to_string(), "--window".into()];
+    }
+    cmd
+}
+
+/// Is tex2ldraw's program the copy Part Studio downloaded?
+fn uses_download(setting: &str) -> bool {
+    let d = super::t2l::downloaded();
+    d.is_some() && find_command(setting).is_some_and(|c| d.as_ref().is_some_and(|d| Path::new(&c.argv[0]) == d.as_path()))
 }
 
 /// Run tex2ldraw-cli with `args` on a thread; the answer arrives on the receiver.
@@ -468,6 +498,50 @@ impl App {
         self.bi_run(Job::Export(key), args, ctx);
     }
 
+    /// File > Make a print in tex2ldraw: show the prints of the open part's
+    /// mould in tex2ldraw, in the window already open or a new one. Without
+    /// tex2ldraw, the import window offers to download it.
+    pub(super) fn print_in_tex2ldraw(&mut self) {
+        let query = super::t2l::search_for(&self.text, &self.file_name());
+        if super::t2l::send_search(&query) {
+            self.set_status(format!("tex2ldraw shows the prints of {query}"));
+            return;
+        }
+        let Some(cmd) = find_command(&self.settings.tex2ldraw_command) else {
+            self.bi.open = true;
+            self.bi.found = None;
+            return;
+        };
+        // Started plainly (a tex2ldraw from before the bridge knows no other way), then asked to
+        // search once it is up: it writes its address when its page is served.
+        let cmd = ui_command(cmd);
+        let mut c = std::process::Command::new(&cmd.argv[0]);
+        c.args(&cmd.argv[1..]).stdin(std::process::Stdio::null());
+        if let Some(d) = &cmd.cwd {
+            c.current_dir(d);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            c.creation_flags(0x0800_0000); // no console window
+        }
+        match c.spawn() {
+            Ok(_) => {
+                let q = query.clone();
+                std::thread::spawn(move || {
+                    for _ in 0..120 {
+                        std::thread::sleep(std::time::Duration::from_secs(1));
+                        if super::t2l::send_search(&q) {
+                            break;
+                        }
+                    }
+                });
+                self.set_status(format!("Starting tex2ldraw to show the prints of {query}..."));
+            }
+            Err(e) => self.set_status(format!("Could not start tex2ldraw ({}): {e}", cmd.argv[0])),
+        }
+    }
+
     /// A picture ("element:<id>" or "set:<sku>") in a `size` box; asked for
     /// the first time a row on screen shows it.
     fn bi_picture(&mut self, ui: &mut egui::Ui, key: &str, size: egui::Vec2) {
@@ -497,10 +571,25 @@ impl App {
         if !self.bi.open {
             return;
         }
-        self.bi_poll(ctx);
-        self.bi_index_tick(ctx);
-        self.bi_search();
-        self.bi_ask_pictures(ctx);
+        if self.bi.found.is_none() {
+            self.bi.found = Some(find_command(&self.settings.tex2ldraw_command).is_some());
+            if uses_download(&self.settings.tex2ldraw_command) && super::t2l::due_for_check() {
+                let (tx, rx) = channel();
+                let ctx = ctx.clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send(super::t2l::latest());
+                    ctx.request_repaint();
+                });
+                self.bi.checking = Some(rx);
+            }
+        }
+        self.bi_download_tick();
+        if self.bi.found == Some(true) {
+            self.bi_poll(ctx);
+            self.bi_index_tick(ctx);
+            self.bi_search();
+            self.bi_ask_pictures(ctx);
+        }
         let mut open = true;
         egui::Window::new("Import from LEGO instructions")
             .open(&mut open)
@@ -511,7 +600,118 @@ impl App {
         self.bi.open = open;
     }
 
+    /// Take the end of a download, or the answer of the update check.
+    fn bi_download_tick(&mut self) {
+        if let Some(rx) = &self.bi.checking
+            && let Ok(r) = rx.try_recv()
+        {
+            self.bi.checking = None;
+            if let Ok(rel) = r
+                && super::t2l::newer(&rel.version, &super::t2l::downloaded_version().unwrap_or_default())
+            {
+                self.bi.update = Some(rel);
+            }
+        }
+        let Some(d) = &mut self.bi.download else { return };
+        if let Ok(rel) = d.found.try_recv() {
+            d.release = Some(rel);
+        }
+        if let Ok(r) = d.rx.try_recv() {
+            self.bi.download = None;
+            match r {
+                Ok(v) => {
+                    self.bi.update = None;
+                    self.bi.error = None;
+                    self.bi.note = Some(format!("tex2ldraw {v} is downloaded and ready."));
+                    self.bi.found = None; // looked for again, and the index made with it
+                    self.bi.renewed = false;
+                }
+                Err(e) => self.bi.error = Some(e),
+            }
+        }
+    }
+
+    /// A download under way: what it is, how far, and Cancel.
+    fn download_ui(&mut self, ui: &mut egui::Ui) {
+        let Some(d) = &self.bi.download else { return };
+        let done = d.done.load(std::sync::atomic::Ordering::Relaxed) as f32;
+        ui.horizontal(|ui| match &d.release {
+            Some(r) if r.size > 0 => {
+                let mb = |b: f32| b / 1_000_000.0;
+                ui.add(
+                    egui::ProgressBar::new(done / r.size as f32)
+                        .desired_width(320.0)
+                        .text(format!("Downloading tex2ldraw {}: {:.0} of {:.0} MB", r.version, mb(done), mb(r.size as f32))),
+                );
+                if ui.button("Cancel").clicked() {
+                    d.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
+            _ => {
+                ui.spinner();
+                ui.label("Asking GitHub for the latest tex2ldraw...");
+            }
+        });
+    }
+
+    /// No tex2ldraw on this computer: say what it is and offer to download it.
+    fn missing_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ui.add_space(8.0);
+        ui.heading("This needs tex2ldraw");
+        ui.label(
+            "tex2ldraw is a free app by the same author that reads LEGO's Building Instructions. \
+             Part Studio asks it for the parts and sets to search, and for the mesh of the part you pick. \
+             It isn't on this computer yet.",
+        );
+        ui.add_space(6.0);
+        if let Some(why) = super::t2l::unsupported() {
+            ui.colored_label(ui.visuals().warn_fg_color, why);
+        } else if self.bi.download.is_some() {
+            self.download_ui(ui);
+        } else {
+            ui.horizontal(|ui| {
+                if ui.button("Download tex2ldraw").on_hover_text("The latest release from GitHub, about 150 MB, kept in Part Studio's settings folder").clicked() {
+                    self.bi.error = None;
+                    self.bi.download = Some(super::t2l::start_download(ctx));
+                }
+                ui.hyperlink_to("Its download page", super::t2l::PAGE);
+            });
+        }
+        ui.add_space(6.0);
+        ui.label(
+            egui::RichText::new(
+                "Installed it already? Put it in Applications (macOS) or set its command in Settings > General > Import from LEGO instructions.",
+            )
+            .small()
+            .weak(),
+        );
+        if ui.small_button("Look again").clicked() {
+            self.bi.found = None;
+        }
+        if let Some(e) = self.bi.error.clone() {
+            ui.colored_label(ui.visuals().error_fg_color, e);
+        }
+    }
+
     fn import_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        if self.bi.found == Some(false) {
+            self.missing_ui(ui, ctx);
+            return;
+        }
+        if self.bi.download.is_some() {
+            self.download_ui(ui);
+        } else if let Some(r) = self.bi.update.clone() {
+            ui.horizontal(|ui| {
+                let have = super::t2l::downloaded_version().unwrap_or_default();
+                ui.label(format!("tex2ldraw {} is out (you have {have}).", r.version));
+                if ui.button("Update").clicked() {
+                    self.bi.download = Some(super::t2l::start_download(ctx));
+                }
+                if ui.small_button("Not now").clicked() {
+                    self.bi.update = None;
+                }
+            });
+        }
         ui.horizontal(|ui| {
             let before = self.bi.mode;
             ui.selectable_value(&mut self.bi.mode, Mode::Parts, "Parts");

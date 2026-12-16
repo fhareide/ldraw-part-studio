@@ -46,6 +46,7 @@ actions! {
     New: "New part", "File", k(CMD, Key::N);
     Open: "Open...", "File", k(CMD, Key::O);
     ImportLego: "Import from LEGO instructions...", "File", k(CMD_SHIFT, Key::I);
+    PrintInTex2ldraw: "Make a print in tex2ldraw", "File", None;
     Save: "Save", "File", k(CMD, Key::S);
     SaveAs: "Save as...", "File", k(CMD_SHIFT, Key::S);
     SaveAll: "Save all", "File", k(Modifiers { alt: true, ..Modifiers::COMMAND }, Key::S);

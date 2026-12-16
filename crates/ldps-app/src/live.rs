@@ -163,7 +163,7 @@ fn address_file() -> PathBuf {
 }
 
 /// Readable by this user alone: `%APPDATA%` is on Windows, the mode elsewhere.
-fn write_private(path: &std::path::Path, text: &str) -> io::Result<()> {
+pub(crate) fn write_private(path: &std::path::Path, text: &str) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -175,7 +175,7 @@ fn write_private(path: &std::path::Path, text: &str) -> io::Result<()> {
     o.open(path)?.write_all(text.as_bytes())
 }
 
-fn new_token() -> io::Result<String> {
+pub(crate) fn new_token() -> io::Result<String> {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).map_err(|e| io::Error::other(e.to_string()))?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())

@@ -12,6 +12,7 @@
 mod bi_import;
 mod clipboard;
 mod bi_index;
+mod t2l;
 mod construct;
 mod disk;
 mod draw;
@@ -108,6 +109,8 @@ pub struct App {
     text_deselect: bool,
     /// File > Import from LEGO instructions.
     bi: bi_import::ImportState,
+    /// The link that makes this the one running copy (`single.rs`).
+    instance: Option<crate::single::Instance>,
     version: u64,
     build_ms: f64,
 
@@ -179,7 +182,7 @@ fn keymap_path() -> PathBuf {
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, file: Option<PathBuf>, allow_agents: bool) -> App {
+    pub fn new(cc: &eframe::CreationContext<'_>, files: Vec<PathBuf>, allow_agents: bool, instance: Option<crate::single::Instance>) -> App {
         let settings = Settings::load();
         let keymap: Keymap = std::fs::read_to_string(keymap_path()).ok().and_then(|t| ron::from_str(&t).ok()).unwrap_or_default();
         let library = open_library(&settings);
@@ -187,10 +190,17 @@ impl App {
         let mut app = App::bare(settings, keymap, library, Dock::load(), cc.wgpu_render_state.clone());
         app.apply_settings(&cc.egui_ctx);
         let reopen = app.settings.reopen_last_file.then(|| app.settings.recent_files.first().cloned()).flatten();
-        match file.or(reopen.filter(|p| p.is_file())) {
+        match files.first().cloned().or(reopen.filter(|p| p.is_file())) {
             Some(p) => app.open(p),
             None => app.new_file(),
         }
+        for p in files.into_iter().skip(1) {
+            app.open_in_tab(p);
+        }
+        if instance.is_some() {
+            crate::single::set_context(&cc.egui_ctx);
+        }
+        app.instance = instance;
         app.shell.recovery = shell::find_autosaves();
         app.agent.by_flag = allow_agents;
         let agents = app.settings.allow_agents || allow_agents;
@@ -231,6 +241,7 @@ impl App {
             scroll_row: None,
             text_deselect: false,
             bi: Default::default(),
+            instance: None,
             version: 0,
             build_ms: 0.0,
             library,
@@ -1143,7 +1154,11 @@ impl App {
             }
 
             Action::Shortcuts => self.shell.show_shortcuts = true,
-            Action::ImportLego => self.bi.open = true,
+            Action::PrintInTex2ldraw => self.print_in_tex2ldraw(),
+            Action::ImportLego => {
+                self.bi.open = true;
+                self.bi.found = None; // looked for again: it may have been installed since
+            }
             Action::LdrawSpec => ctx.open_url(egui::OpenUrl::new_tab("https://www.ldraw.org/article/218.html")),
             Action::About => self.shell.show_about = true,
         }
@@ -1334,6 +1349,7 @@ thread_local! {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.handed_over(ui.ctx());
         self.frame_ui(ui);
         self.agent_frame(&ui.ctx().clone());
     }
@@ -1345,6 +1361,23 @@ impl eframe::App for App {
 }
 
 impl App {
+    /// Open the files another start or tex2ldraw handed to this window, and come to the front.
+    fn handed_over(&mut self, ctx: &egui::Context) {
+        let Some(inst) = &self.instance else { return };
+        let batches: Vec<Vec<PathBuf>> = inst.files.try_iter().collect();
+        if batches.is_empty() {
+            return;
+        }
+        for p in batches.into_iter().flatten() {
+            match disk::dropped_kind(&p) {
+                disk::Dropped::Obj => self.import_obj_file(&p),
+                _ => self.open_in_tab(p),
+            }
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+    }
+
     /// One frame of the whole window (also run headless by the tests).
     pub(crate) fn frame_ui(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();

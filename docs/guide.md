@@ -564,7 +564,10 @@ with the edger's angle, in the same undo step.
   - faces are wound counter-clockwise seen from outside (`BFC CERTIFY CCW`), whichever way the hand-over winds them: Part Studio turns them round when the mesh's signed volume says they face in. Parts imported before this came out inside-out (red in BFC view): select all and **Flip winding** (W) to fix one.
 - **Prints stay in tex2ldraw.** Only the plain mould is imported.
 - **Settings > General > Import from LEGO instructions** sets the tex2ldraw command and the work folder.
-  - When the command is empty, Part Studio looks for `tex2ldraw-cli` on the PATH, then a `tex2ldraw` checkout with its `.venv` next to Part Studio, then `tex2ldraw cli`.
+  - When the command is empty, Part Studio looks for `tex2ldraw-cli` on the PATH, then a `tex2ldraw` checkout with its `.venv` next to Part Studio, then an installed tex2ldraw (Applications on macOS, `%LOCALAPPDATA%\Programs`, or a release left in Downloads), then the copy Part Studio downloaded.
+- **No tex2ldraw?** The import window offers **Download tex2ldraw**: the latest release from GitHub (about 150 MB), checked against GitHub's checksum and kept in the settings folder. Part Studio looks for a newer release at most once a day and shows **Update** when there is one; it never downloads without a click.
+- **File > Make a print in tex2ldraw** shows the prints of the open part's mould in tex2ldraw, starting it when it isn't running.
+- **One window.** Opening a file while Part Studio runs, or **Open in LDraw Part Studio** in tex2ldraw, opens it as a new tab in the window already open. Start with `--new-window` for a second window.
   - It asks for the work folder on the first import if none is set.
 - **Drop an `.obj` file** on the window to import any mesh the same way:
   the part is named after the file and opens unsaved in the work folder.

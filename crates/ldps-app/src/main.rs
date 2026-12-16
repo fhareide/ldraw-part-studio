@@ -10,6 +10,7 @@ mod live;
 mod mcp;
 mod numpad;
 mod settings;
+mod single;
 mod viewport;
 
 use eframe::egui;
@@ -36,7 +37,14 @@ fn main() -> eframe::Result {
     }
     // Agents let in for this run only, without changing the setting.
     let allow_agents = args.iter().any(|a| a == "--allow-agents");
-    let file = std::env::args_os().skip(1).find(|a| !a.to_string_lossy().starts_with("--")).map(std::path::PathBuf::from);
+    let files: Vec<std::path::PathBuf> =
+        std::env::args_os().skip(1).filter(|a| !a.to_string_lossy().starts_with("--")).map(std::path::PathBuf::from).collect();
+    // One running copy: a second start opens its files in the window already open.
+    let own = single::own_window(&args);
+    if !own && single::hand_over(&files) {
+        return Ok(());
+    }
+    let instance = if own { None } else { single::Instance::start().ok() };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("LDraw Part Studio")
@@ -44,7 +52,7 @@ fn main() -> eframe::Result {
             .with_icon(logo_icon()),
         ..Default::default()
     };
-    eframe::run_native("LDraw Part Studio", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, file, allow_agents)))))
+    eframe::run_native("LDraw Part Studio", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, files, allow_agents, instance)))))
 }
 
 /// The logo (`assets/logo/icon-256.png`, made by `tools/icons`), for the title bar, the taskbar
