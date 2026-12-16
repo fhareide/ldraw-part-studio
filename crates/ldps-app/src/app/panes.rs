@@ -247,6 +247,11 @@ impl App {
         for a in [Move, AddMenu, Merge, Flip, Duplicate, Delete] {
             self.menu_item(ui, a);
         }
+        ui.menu_button("Split, subdivide, smooth", |ui| {
+            for a in [SplitEdges, Subdivide, SmoothVertices] {
+                self.menu_item(ui, a);
+            }
+        });
         ui.separator();
         for a in [SelectAll, SelectNone, SelectConnected, SelectSameColour] {
             self.menu_item(ui, a);

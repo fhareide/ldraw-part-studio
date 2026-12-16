@@ -575,6 +575,10 @@ impl App {
             self.menu_item(ui, a);
         }
         ui.separator();
+        for a in [SplitEdges, Subdivide, SmoothVertices] {
+            self.menu_item(ui, a);
+        }
+        ui.separator();
         for a in [Merge, MergeAverage, SnapToGrid] {
             self.menu_item(ui, a);
         }

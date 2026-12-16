@@ -4,7 +4,8 @@
 use super::App;
 use eframe::egui;
 use ldps_core::edit::centre;
-use ldps_core::model::Kind;
+use ldps_core::model::{Kind, Vertex};
+use ldps_core::subdiv::{self, Method, SmoothOptions, SubdivOptions};
 use ldps_core::tools::{self, EdgerOptions, IntersectOptions, Plane, RectifierOptions, Surroundings, ToolResult};
 use std::collections::BTreeSet;
 
@@ -24,6 +25,24 @@ pub struct GeoState {
     /// the 3D view.
     pub last: Option<(crate::actions::Action, usize, bool)>,
     pub last_open: bool,
+    /// Split edges: how many new points on each edge.
+    pub split_cuts: usize,
+    pub subdiv: SubdivOptions,
+    pub smooth: SmoothOptions,
+    /// What the last split, subdivide or smooth acted on, so adjusting it
+    /// afterwards acts on the same geometry.
+    pub mesh_input: Option<MeshInput>,
+    /// Running the last tool again from its box.
+    rerun: bool,
+}
+
+/// The geometry a split, subdivide or smooth acts on.
+#[derive(Clone, Debug)]
+pub enum MeshInput {
+    Edges(Vec<(Vertex, Vertex)>),
+    /// Document lines of triangles and quads.
+    Faces(BTreeSet<usize>),
+    Verts(Vec<Vertex>),
 }
 
 impl Default for GeoState {
@@ -39,6 +58,11 @@ impl Default for GeoState {
             build: Default::default(),
             last: None,
             last_open: true,
+            split_cuts: 1,
+            subdiv: SubdivOptions::default(),
+            smooth: SmoothOptions::default(),
+            mesh_input: None,
+            rerun: false,
         }
     }
 }
@@ -271,7 +295,45 @@ impl App {
                                 changed |= ui.checkbox(&mut g.intersect.edge_lines, "Edge line along cuts").changed();
                                 ui.end_row();
                             }
+                            Action::SplitEdges => {
+                                ui.label("Cuts");
+                                changed |= ui.add(egui::DragValue::new(&mut g.split_cuts).range(1..=32).speed(0.1)).changed();
+                                ui.end_row();
+                            }
+                            Action::Subdivide => {
+                                ui.label("Method");
+                                changed |= egui::ComboBox::from_id_salt("last-subdiv-method")
+                                    .selected_text(g.subdiv.method.label())
+                                    .show_ui(ui, |ui| {
+                                        Method::ALL
+                                            .iter()
+                                            .fold(false, |c, m| ui.selectable_value(&mut g.subdiv.method, *m, m.label()).changed() | c)
+                                    })
+                                    .inner
+                                    .unwrap_or(false);
+                                ui.end_row();
+                                ui.label("Levels");
+                                changed |= ui.add(egui::DragValue::new(&mut g.subdiv.levels).range(1..=4).speed(0.05)).changed();
+                                ui.end_row();
+                                ui.label("");
+                                changed |= ui
+                                    .checkbox(&mut g.subdiv.add_lines, "Lines on new edges")
+                                    .on_hover_text("Run the Edger on the new faces: conditional lines on soft folds, edge lines on hard ones")
+                                    .changed();
+                                ui.end_row();
+                            }
+                            Action::SmoothVertices => {
+                                ui.label("Factor");
+                                changed |= ui.add(egui::Slider::new(&mut g.smooth.factor, 0.0..=1.0).step_by(0.01)).changed();
+                                ui.end_row();
+                                ui.label("Repeat");
+                                changed |= ui.add(egui::DragValue::new(&mut g.smooth.iterations).range(1..=100).speed(0.1)).changed();
+                                ui.end_row();
+                            }
                             _ => {}
+                        }
+                        if matches!(a, Action::SplitEdges | Action::Subdivide | Action::SmoothVertices) {
+                            return;
                         }
                         ui.label("Scope");
                         changed |= egui::ComboBox::from_id_salt("last-scope")
@@ -289,12 +351,21 @@ impl App {
         if close {
             self.geo.last = None;
         } else if changed {
-            // Run it again in place of its last step.
-            if stepped {
-                self.undo();
-            }
-            self.run_geo(a);
+            self.adjust_last_tool();
         }
+    }
+
+    /// Run the last tool again, with its options as they are now, in place
+    /// of its last step (and on the same geometry for split, subdivide and
+    /// smooth).
+    pub(super) fn adjust_last_tool(&mut self) {
+        let Some((a, _, stepped)) = self.geo.last else { return };
+        if stepped {
+            self.undo();
+        }
+        self.geo.rerun = true;
+        self.run_geo(a);
+        self.geo.rerun = false;
     }
 
     fn run_geo_now(&mut self, a: crate::actions::Action) {
@@ -328,7 +399,99 @@ impl App {
                     self.status = r.summary;
                 }
             }
+            Action::SplitEdges | Action::Subdivide | Action::SmoothVertices => self.run_mesh_tool(a),
             _ => {}
+        }
+    }
+
+    /// What a split, subdivide or smooth acts on: the selection, or (when
+    /// adjusting it) what it acted on before.
+    fn mesh_input(&mut self, a: crate::actions::Action) -> MeshInput {
+        use crate::actions::Action;
+        if self.geo.rerun
+            && let Some(i) = &self.geo.mesh_input
+        {
+            return i.clone();
+        }
+        let t = self.topo();
+        let input = match a {
+            Action::SplitEdges => {
+                let mut es: Vec<(Vertex, Vertex)> =
+                    self.sel_edges(&t).into_iter().map(|e| (t.verts[t.edges[e].a], t.verts[t.edges[e].b])).collect();
+                es.sort_by(|x, y| (x.0.f(), x.1.f()).partial_cmp(&(y.0.f(), y.1.f())).unwrap_or(std::cmp::Ordering::Equal));
+                MeshInput::Edges(es)
+            }
+            Action::Subdivide => {
+                let faces: BTreeSet<usize> = self.sel_faces(&t).into_iter().map(|f| t.faces[f].line).collect();
+                self.geo.subdiv.method = subdiv::auto_method(&self.doc, &faces);
+                MeshInput::Faces(faces)
+            }
+            _ => {
+                let mut vs = self.sel.verts.clone();
+                if vs.is_empty() {
+                    for &i in &self.target_lines() {
+                        for v in self.doc.lines[i].kind.vertices() {
+                            if !vs.contains(v) {
+                                vs.push(*v);
+                            }
+                        }
+                    }
+                }
+                MeshInput::Verts(vs)
+            }
+        };
+        self.geo.mesh_input = Some(input.clone());
+        input
+    }
+
+    /// Split edges, subdivide or smooth, as one undo step; the result is selected.
+    fn run_mesh_tool(&mut self, a: crate::actions::Action) {
+        let label = a.label();
+        let places = self.config.precision.coords;
+        let (edits, verts, summary) = match self.mesh_input(a) {
+            MeshInput::Edges(es) if es.is_empty() => {
+                self.status = format!("{label}: select edges first");
+                return;
+            }
+            MeshInput::Edges(es) => {
+                let r = subdiv::split_edges(&self.doc, &es, self.geo.split_cuts, places);
+                (r.edits, r.verts, format!("{label}: {} edge(s), {} new point(s)", es.len(), r.made))
+            }
+            MeshInput::Faces(fs) => match subdiv::subdivide(&self.doc, &fs, self.geo.subdiv, self.config.precision) {
+                Ok(r) => {
+                    let s = format!("{label}: {} face(s) into {} ({})", fs.len(), r.faces, self.geo.subdiv.method.label());
+                    (r.edits, r.verts, s)
+                }
+                Err(e) => {
+                    self.status = e;
+                    return;
+                }
+            },
+            MeshInput::Verts(vs) if vs.is_empty() => {
+                self.status = format!("{label}: select vertices first");
+                return;
+            }
+            MeshInput::Verts(vs) => {
+                let r = subdiv::smooth(&self.doc, &vs, self.geo.smooth, places);
+                (r.edits, r.verts, format!("{label}: {} vertex(es)", vs.len()))
+            }
+        };
+        if edits.is_empty() {
+            self.status = format!("{label}: nothing to change");
+            return;
+        }
+        self.commit_edits(&edits, label);
+        self.status = summary;
+        // Select the result: its vertices, or in line mode the lines made of them.
+        let set: std::collections::HashSet<Vertex> = verts.iter().copied().collect();
+        if self.tools.mode == super::tools::EditMode::Primitives {
+            let lines = (0..self.doc.lines.len()).filter(|&i| {
+                let l = &self.doc.lines[i];
+                matches!(l.kind, Kind::Tri(_) | Kind::Quad(_) | Kind::Line(_)) && l.kind.vertices().iter().all(|v| set.contains(v))
+            });
+            self.sel = super::tools::Selection { lines: lines.collect(), verts: vec![] };
+        } else {
+            self.sel = super::tools::Selection { lines: Default::default(), verts };
         }
     }
 }

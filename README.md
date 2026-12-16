@@ -202,6 +202,25 @@ cargo run --release -p ldps-app -- path/to/part.dat
   with it, and lines along the edges next to it are shortened to the new
   corners; no lines are added. Vertex bevel cuts the corner off each selected
   vertex.
+- **Split edges, Subdivide, Smooth vertices** (Geometry menu, and the 3D
+  view's right-click menu; no keys by default, bind them in Settings). Each
+  is one undo step, selects what it made, and opens the box at the bottom left
+  to change it afterwards ([decisions](docs/subdivide-decisions.md)).
+  - **Split edges** cuts the selected edges at the middle, or into equal parts
+    (Cuts). The faces on them are filled again with quads and triangles, and
+    edge and conditional lines along them are cut too.
+  - **Subdivide** splits the selected faces: Catmull-Clark (each face into
+    quads, smoothed), Loop (triangles into four, smoothed) or Simple (flat), 1
+    to 4 levels. It picks Loop when every face is a triangle, else
+    Catmull-Clark. The border of the selection stays put and faces next to it
+    get the new points (no T-junctions); edges with an edge line stay sharp.
+    Lines along the edges are cut and follow them, and the Edger adds
+    conditional lines on the new soft folds (an option in the box).
+  - **Smooth vertices** moves the selected vertices towards the middle of
+    their neighbours, with a factor and a repeat count. A vertex on an open
+    border follows the border, so the outline keeps its shape.
+  - New points are rounded to the coordinate decimals; points that don't move
+    keep their text.
 - **Gizmo** on the selection: arrows to move, rings to rotate, or handles to scale. Drag one to work along that axis; the middle handle moves freely, scales evenly, or (the outer ring) turns about the view.
   - **Switching:** the header buttons, or Shift+R/S for rotate and scale, pick the gizmo, and picking the one shown hides it. (Shift+G is Select similar, as in Blender.)
   - **Orientation:** Global (the file's axes), Local (a selected subfile's own axes) or Normal (along the selected faces' normal, with X along a selected edge). Pick it in the header, press comma, or click its name under the gizmo.

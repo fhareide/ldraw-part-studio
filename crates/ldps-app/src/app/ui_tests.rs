@@ -1717,3 +1717,62 @@ fn shift_click_picks_two_of_three_joined_edge_lines() {
     h.click_with(h.at([6.0, 40.0, 0.0]), Modifiers::SHIFT);
     assert_eq!(h.app.sel.lines, [first].into(), "Shift+click again takes one off: {}", h.app.status);
 }
+
+// ------------------------------------------------------------ split, subdivide, smooth
+
+#[test]
+fn split_edges_cuts_the_face_and_its_line_and_adjusts_afterwards() {
+    use crate::actions::Action;
+    let mut h = Harness::new(&format!("{SQUARE}2 24 0 0 0 40 0 0\n"));
+    h.key(Key::Num2);
+    h.app.sel.verts = vec![v(0.0, 0.0, 0.0), v(40.0, 0.0, 0.0)];
+    let ctx = h.ctx.clone();
+    h.app.run(&ctx, Action::SplitEdges);
+    assert_eq!(h.count("4") + h.count("3"), 2, "a quad and a triangle: {:?} ({})", h.body(), h.app.status);
+    assert!(h.body().contains(&"2 24 0 0 0 20 0 0".to_string()), "{:?}", h.body());
+    assert_eq!(h.app.sel.verts.len(), 3, "the edge and its new point stay selected");
+    // The box changes the cuts in place of the last step.
+    h.app.geo.split_cuts = 3;
+    h.app.adjust_last_tool();
+    assert_eq!(h.count("2"), 4, "{:?} ({})", h.body(), h.app.status);
+    assert!(h.body().contains(&"2 24 0 0 0 10 0 0".to_string()), "{:?}", h.body());
+    h.app.undo();
+    assert_eq!(h.count("2"), 1, "one undo step: {:?}", h.body());
+}
+
+#[test]
+fn subdivide_picks_the_method_and_levels_adjust() {
+    use crate::actions::Action;
+    let mut h = Harness::new(SQUARE);
+    h.key(Key::Num3);
+    h.select_faces();
+    let ctx = h.ctx.clone();
+    h.app.run(&ctx, Action::Subdivide);
+    assert_eq!(h.app.geo.subdiv.method, ldps_core::subdiv::Method::CatmullClark);
+    // A lone quad: its border stays, so it splits flat into four.
+    assert_eq!(h.count("4"), 4, "{:?} ({})", h.body(), h.app.status);
+    assert_eq!(h.app.sel.lines.len(), 4, "the new faces are selected");
+    h.app.geo.subdiv.levels = 2;
+    h.app.adjust_last_tool();
+    assert_eq!(h.count("4"), 16, "{:?} ({})", h.body(), h.app.status);
+    h.app.undo();
+    assert_eq!(h.body(), vec![SQUARE.trim().to_string()]);
+}
+
+#[test]
+fn smooth_vertices_moves_the_selection_and_adjusts() {
+    use crate::actions::Action;
+    let body = "3 16 0 0 0 40 0 0 20 20 -10\n3 16 40 0 0 40 40 0 20 20 -10\n3 16 40 40 0 0 40 0 20 20 -10\n3 16 0 40 0 0 0 0 20 20 -10\n";
+    let mut h = Harness::new(body);
+    h.key(Key::Num1);
+    h.app.sel.verts = vec![v(20.0, 20.0, -10.0)];
+    let ctx = h.ctx.clone();
+    h.app.run(&ctx, Action::SmoothVertices);
+    assert_eq!(h.app.sel.verts, vec![v(20.0, 20.0, -5.0)], "{}", h.app.status);
+    assert!(h.body().iter().all(|l| l.ends_with("20 20 -5")), "{:?}", h.body());
+    h.app.geo.smooth.factor = 1.0;
+    h.app.adjust_last_tool();
+    assert!(h.body().iter().all(|l| l.ends_with("20 20 0")), "{:?}", h.body());
+    h.app.undo();
+    assert!(h.body().iter().all(|l| l.ends_with("20 20 -10")), "{:?}", h.body());
+}

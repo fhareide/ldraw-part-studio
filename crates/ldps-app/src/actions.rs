@@ -152,6 +152,9 @@ actions! {
     ExtrudeIndividual: "Extrude individual faces", "Geometry", k(ALT, Key::E);
     Bevel: "Bevel edges", "Geometry", k(CMD, Key::B);
     BevelVertices: "Bevel vertices", "Geometry", k(CMD_SHIFT, Key::B);
+    SplitEdges: "Split edges", "Geometry", None;
+    Subdivide: "Subdivide", "Geometry", None;
+    SmoothVertices: "Smooth vertices", "Geometry", None;
     GizmoRotate: "Rotate gizmo", "Geometry", k(SHIFT, Key::R);
     GizmoScale: "Scale gizmo", "Geometry", None;
     SnapMenu: "Snap...", "Snap", k(SHIFT, Key::S);

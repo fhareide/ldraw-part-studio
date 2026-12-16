@@ -706,7 +706,10 @@ impl App {
             | Action::MirrorX
             | Action::MirrorY
             | Action::MirrorZ
-            | Action::Intersector => has_sel,
+            | Action::Intersector
+            | Action::SplitEdges
+            | Action::Subdivide
+            | Action::SmoothVertices => has_sel,
             Action::Merge | Action::MergeAverage => self.sel.verts.len() >= 2,
             _ => true,
         }
@@ -1071,7 +1074,14 @@ impl App {
                 self.dock.show(Pane::Primitives);
                 self.panes.prims.find.start = true;
             }
-            Action::Edger | Action::Unificator | Action::Rectifier | Action::Slice | Action::Intersector => self.run_geo(a),
+            Action::Edger
+            | Action::Unificator
+            | Action::Rectifier
+            | Action::Slice
+            | Action::Intersector
+            | Action::SplitEdges
+            | Action::Subdivide
+            | Action::SmoothVertices => self.run_geo(a),
             Action::FixAll => self.fix_all(),
             Action::RoundSelection => self.round_selection(),
             Action::RoundAll => {

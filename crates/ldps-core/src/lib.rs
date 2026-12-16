@@ -24,6 +24,7 @@ pub mod model;
 pub mod primfind;
 pub mod primitives;
 pub mod round;
+pub mod subdiv;
 pub mod tools;
 pub mod topo;
 pub mod tracker;
