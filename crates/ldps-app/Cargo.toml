@@ -22,7 +22,7 @@ egui = { version = "0.38", default-features = false, features = ["monochrome_emo
 egui_tiles = "0.19"
 glam = "0.34.3"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
-ldps-core = { version = "0.3.0", path = "../ldps-core" }
+ldps-core = { version = "0.4.0", path = "../ldps-core" }
 rfd = "0.18"
 ron = "0.12"
 serde = { workspace = true, features = ["derive"] }
