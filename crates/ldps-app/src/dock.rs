@@ -4,6 +4,10 @@
 //! in the config folder a moment after it changes, and restored at start.
 //! A panel the user closed stays closed; a panel added in a newer version
 //! appears in its default place.
+//!
+//! Each [`Workspace`] (Build, Review) has a layout of its own, as Kinebrick
+//! Studio's Build and Simulate do: Review's is `layout-review.json`, with the
+//! Review panel (the Parts Tracker's summaries) on the left.
 
 use crate::settings::config_dir;
 use eframe::egui::{self, Color32, Stroke, Ui, WidgetText};
@@ -23,8 +27,41 @@ pub enum Pane {
     Primitives,
     History,
     Header,
+    Review,
     #[serde(other)]
     Unknown,
+}
+
+/// The two modes, switched in the middle of the menu bar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Workspace {
+    #[default]
+    Build,
+    Review,
+}
+
+impl Workspace {
+    pub fn title(self) -> &'static str {
+        match self {
+            Workspace::Build => "Build",
+            Workspace::Review => "Review",
+        }
+    }
+
+    /// Its panels, in menu order, and where each goes by default.
+    fn panes(self) -> &'static [(Pane, Group)] {
+        match self {
+            Workspace::Build => PANES,
+            Workspace::Review => REVIEW_PANES,
+        }
+    }
+
+    fn file(self) -> &'static str {
+        match self {
+            Workspace::Build => "layout.json",
+            Workspace::Review => "layout-review.json",
+        }
+    }
 }
 
 /// Where a panel goes by default, and when it is reopened.
@@ -49,6 +86,18 @@ const PANES: &[(Pane, Group)] = &[
     (Pane::Library, Group::Right),
 ];
 
+/// Review: the tracker's list beside the text, the checks under the 3D view.
+const REVIEW_PANES: &[(Pane, Group)] = &[
+    (Pane::Review, Group::Left),
+    (Pane::Text, Group::Left),
+    (Pane::View3D, Group::Centre),
+    (Pane::Problems, Group::Bottom),
+    (Pane::History, Group::Bottom),
+    (Pane::Header, Group::Right),
+    (Pane::Selection, Group::Right),
+    (Pane::Library, Group::Right),
+];
+
 impl Pane {
     pub fn title(self) -> &'static str {
         match self {
@@ -62,22 +111,23 @@ impl Pane {
             Pane::Primitives => "Primitives",
             Pane::History => "History",
             Pane::Header => "Header",
+            Pane::Review => "Review",
             Pane::Unknown => "?",
         }
     }
 
     /// Panels that manage their own scrolling (the rest get a scroll area).
     fn scrolls_itself(self) -> bool {
-        matches!(self, Pane::View3D | Pane::Text | Pane::Problems | Pane::Library | Pane::History)
+        matches!(self, Pane::View3D | Pane::Text | Pane::Problems | Pane::Library | Pane::History | Pane::Review)
     }
 
-    /// Every panel, in menu order.
-    pub fn all() -> impl Iterator<Item = Pane> {
-        PANES.iter().map(|(p, _)| *p)
+    /// Every panel of a workspace, in menu order.
+    pub fn all(ws: Workspace) -> impl Iterator<Item = Pane> {
+        ws.panes().iter().map(|(p, _)| *p)
     }
 
     fn group(self) -> Group {
-        PANES.iter().find(|(p, _)| *p == self).map_or(Group::Right, |(_, g)| *g)
+        PANES.iter().chain(REVIEW_PANES).find(|(p, _)| *p == self).map_or(Group::Right, |(_, g)| *g)
     }
 }
 
@@ -90,10 +140,10 @@ fn tree_id() -> egui::Id {
 }
 
 /// The default layout: text | (3D view over problems/history) | side tabs.
-pub fn default_tree() -> Tree<Pane> {
+pub fn default_tree(ws: Workspace) -> Tree<Pane> {
     let mut tiles = Tiles::default();
     let tabs = |tiles: &mut Tiles<Pane>, g: Group| {
-        let ids: Vec<TileId> = PANES.iter().filter(|(_, pg)| *pg == g).map(|(p, _)| tiles.insert_pane(*p)).collect();
+        let ids: Vec<TileId> = ws.panes().iter().filter(|(_, pg)| *pg == g).map(|(p, _)| tiles.insert_pane(*p)).collect();
         tiles.insert_tab_tile(ids)
     };
     let left = tabs(&mut tiles, Group::Left);
@@ -121,24 +171,30 @@ struct Saved {
 
 pub struct Dock {
     pub tree: Tree<Pane>,
+    pub ws: Workspace,
     dirty: Option<Instant>,
 }
 
 impl Default for Dock {
     fn default() -> Self {
-        Dock { tree: default_tree(), dirty: None }
+        Dock::new(Workspace::Build)
     }
 }
 
-fn layout_path() -> std::path::PathBuf {
-    config_dir().join("layout.json")
-}
-
 impl Dock {
-    pub fn load() -> Dock {
-        let saved: Option<Saved> = std::fs::read_to_string(layout_path()).ok().and_then(|t| serde_json::from_str(&t).ok());
-        let Some(saved) = saved else { return Dock::default() };
-        let mut dock = Dock { tree: saved.tree, dirty: None };
+    pub fn new(ws: Workspace) -> Dock {
+        Dock { tree: default_tree(ws), ws, dirty: None }
+    }
+
+    fn path(&self) -> std::path::PathBuf {
+        config_dir().join(self.ws.file())
+    }
+
+    pub fn load(ws: Workspace) -> Dock {
+        let saved: Option<Saved> =
+            std::fs::read_to_string(Dock::new(ws).path()).ok().and_then(|t| serde_json::from_str(&t).ok());
+        let Some(saved) = saved else { return Dock::new(ws) };
+        let mut dock = Dock { tree: saved.tree, ws, dirty: None };
         // Repair: drop unknown and duplicate panes; the 3D view must exist.
         let mut seen = Vec::new();
         let ids: Vec<(TileId, Pane)> = dock
@@ -151,18 +207,18 @@ impl Dock {
             })
             .collect();
         for (id, p) in ids {
-            if p == Pane::Unknown || seen.contains(&p) {
+            if p == Pane::Unknown || seen.contains(&p) || !Pane::all(ws).any(|q| q == p) {
                 dock.tree.remove_recursively(id);
             } else {
                 seen.push(p);
             }
         }
         if !seen.contains(&Pane::View3D) || dock.tree.root().is_none() {
-            return Dock::default();
+            return Dock::new(ws);
         }
         let root = dock.tree.root().unwrap();
         dock.tree = Tree::new(tree_id(), root, std::mem::take(&mut dock.tree.tiles));
-        for p in Pane::all().filter(|p| !saved.known.contains(p)) {
+        for p in Pane::all(ws).filter(|p| !saved.known.contains(p)) {
             dock.show(p);
         }
         dock.tree.simplify(&simplification());
@@ -180,18 +236,18 @@ impl Dock {
             return;
         }
         self.dirty = None;
-        let saved = Saved { tree: self.tree.clone(), known: Pane::all().collect() };
+        let saved = Saved { tree: self.tree.clone(), known: Pane::all(self.ws).collect() };
         if let Ok(text) = serde_json::to_string(&saved) {
             let _ = std::fs::create_dir_all(config_dir());
-            let tmp = layout_path().with_extension("json.tmp");
+            let tmp = self.path().with_extension("json.tmp");
             if std::fs::write(&tmp, text).is_ok() {
-                let _ = std::fs::rename(tmp, layout_path());
+                let _ = std::fs::rename(tmp, self.path());
             }
         }
     }
 
     pub fn reset(&mut self) {
-        self.tree = default_tree();
+        self.tree = default_tree(self.ws);
         self.changed();
     }
 
@@ -223,7 +279,7 @@ impl Dock {
     fn insert(&mut self, pane: Pane) {
         let id = self.tree.tiles.insert_pane(pane);
         // Into the tabs of a neighbour from the same group.
-        let neighbour = PANES.iter().filter(|(p, g)| *g == pane.group() && *p != pane).find_map(|(p, _)| self.tree.tiles.find_pane(p));
+        let neighbour = self.ws.panes().iter().filter(|(p, g)| *g == pane.group() && *p != pane).find_map(|(p, _)| self.tree.tiles.find_pane(p));
         if let Some(n) = neighbour
             && let Some(parent) = self.tree.tiles.parent_of(n)
             && let Some(Tile::Container(c)) = self.tree.tiles.get_mut(parent)
@@ -387,10 +443,13 @@ mod tests {
 
     #[test]
     fn default_has_every_pane_once() {
-        let d = Dock::default();
-        for p in Pane::all() {
-            assert!(d.is_open(p), "{p:?}");
+        for ws in [Workspace::Build, Workspace::Review] {
+            let d = Dock::new(ws);
+            for p in Pane::all(ws) {
+                assert!(d.is_open(p), "{p:?}");
+            }
         }
+        assert!(!Dock::new(Workspace::Build).is_open(Pane::Review));
     }
 
     #[test]
@@ -409,7 +468,7 @@ mod tests {
     #[test]
     fn layout_round_trips() {
         let d = Dock::default();
-        let s = Saved { tree: d.tree.clone(), known: Pane::all().collect() };
+        let s = Saved { tree: d.tree.clone(), known: Pane::all(Workspace::Build).collect() };
         let t = serde_json::to_string(&s).unwrap();
         let back: Saved = serde_json::from_str(&t).unwrap();
         assert_eq!(back.tree.tiles.iter().count(), d.tree.tiles.iter().count());

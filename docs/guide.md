@@ -572,6 +572,15 @@ with the edger's angle, in the same undo step.
 - **Drop an `.obj` file** on the window to import any mesh the same way:
   the part is named after the file and opens unsaved in the work folder.
 
+### Build and Review
+
+Two modes, switched in the middle of the menu bar (Ctrl+Alt+1 and Ctrl+Alt+2), each with a panel layout of its own. **Build** is for making and editing parts. **Review** is for reviewing parts on the LDraw.org Parts Tracker.
+
+- **The Review panel** lists the tracker's Review Summaries, opening on **Focus Parts**, the parts the admins ask reviewers to look at. Each part shows its picture, number, description and status: needs votes, awaiting admin review, certified, errors found, or official, with its vote code and whether a subfile holds it back ("not releasable"). The box filters by number, name, status or section.
+- **Click a part** to fetch its current file from the tracker, with the unofficial subfiles and primitives it uses, into the settings folder's `review` folder. It opens in a tab with the checks shown. Official subfiles come from your library.
+- **Open on tracker** opens the part's tracker page to vote, with your tracker login in the browser. **Fetch again** reads it again.
+- The tracker has no endpoint for its summaries yet, so Part Studio reads the summary page. When the tracker answers at `/api/summaries`, Part Studio uses that instead.
+
 ### Subfile tools
 
 - **Inline:** replaces the selected type 1 lines with what their files draw,

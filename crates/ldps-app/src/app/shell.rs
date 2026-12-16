@@ -258,7 +258,7 @@ impl App {
                 }
             });
             ui.menu_button("Window", |ui| {
-                for p in Pane::all() {
+                for p in Pane::all(self.dock.ws) {
                     let mut open = self.dock.is_open(p);
                     let closable = p != Pane::View3D;
                     if ui.add_enabled(closable, egui::Checkbox::new(&mut open, p.title())).clicked() {
@@ -291,6 +291,48 @@ impl App {
                 }
             });
         });
+        self.workspace_switch(ui);
+    }
+
+    /// Build and Review, in the middle of the menu bar, as Kinebrick Studio's Build and Simulate.
+    fn workspace_switch(&mut self, ui: &mut egui::Ui) {
+        use crate::dock::Workspace;
+        let bar = ui.min_rect();
+        let ws = self.dock.ws;
+        let mut pick = None;
+        egui::Area::new(egui::Id::unique("workspace switch")).pivot(egui::Align2::CENTER_CENTER).fixed_pos(bar.center()).show(ui.ctx(), |ui| {
+            let v = ui.visuals().clone();
+            egui::Frame::new()
+                .fill(v.extreme_bg_color)
+                .stroke(egui::Stroke::new(1.0, v.widgets.noninteractive.bg_stroke.color))
+                .corner_radius(7.0)
+                .inner_margin(2.0)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        ui.spacing_mut().button_padding = egui::vec2(16.0, 1.0);
+                        for (w, tip) in [
+                            (Workspace::Build, "Make and edit parts"),
+                            (Workspace::Review, "Review the Parts Tracker's focus parts and other Review Summaries"),
+                        ] {
+                            let on = ws == w;
+                            // The chosen one is solid accent; one width for both, so nothing shifts on a click.
+                            let b = if on {
+                                egui::Button::new(RichText::new(w.title()).strong().color(v.strong_text_color())).fill(v.selection.bg_fill)
+                            } else {
+                                egui::Button::new(w.title()).frame(false)
+                            };
+                            let key = self.keymap.text(if w == Workspace::Build { Action::ModeBuild } else { Action::ModeReview });
+                            if ui.add(b.corner_radius(5.0).min_size(egui::vec2(84.0, 0.0))).on_hover_text(format!("{tip} ({key})")).clicked() {
+                                pick = Some(w);
+                            }
+                        }
+                    });
+                });
+        });
+        if let Some(w) = pick {
+            self.set_workspace(w);
+        }
     }
 
     pub(super) fn status_bar(&mut self, ui: &mut egui::Ui) {

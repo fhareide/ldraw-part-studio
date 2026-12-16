@@ -145,7 +145,7 @@ pub(super) fn unsupported() -> Option<&'static str> {
 
 /// `curl` with the arguments every request gets: follow redirects, fail on
 /// an HTTP error, quiet but for errors.
-fn curl() -> std::process::Command {
+pub(super) fn curl() -> std::process::Command {
     let mut c = std::process::Command::new("curl");
     c.args(["-fsSL", "-A", "ldraw-part-studio", "--connect-timeout", "20"]);
     #[cfg(windows)]

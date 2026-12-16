@@ -77,6 +77,8 @@ pub struct Settings {
     #[serde(default)]
     pub version: u32,
     pub reopen_last_file: bool,
+    /// The mode last used, Build or Review: the window opens in it.
+    pub workspace: crate::dock::Workspace,
     /// AI agents may reach the open window through `--mcp` (off by default).
     pub allow_agents: bool,
     pub autosave_minutes: u32,
@@ -180,6 +182,7 @@ impl Default for Settings {
             main_colour: 16,
             version: SETTINGS_VERSION,
             reopen_last_file: true,
+            workspace: Default::default(),
             allow_agents: false,
             autosave_minutes: 2,
             recent_files: vec![],

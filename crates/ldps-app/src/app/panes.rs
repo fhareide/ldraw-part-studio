@@ -160,6 +160,7 @@ impl App {
             Pane::Primitives => self.prims_pane(ui),
             Pane::History => self.history_pane(ui),
             Pane::Header => self.header_pane(ui),
+            Pane::Review => self.review_pane(ui),
             Pane::Unknown => {}
         }
     }

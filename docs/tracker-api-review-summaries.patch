@@ -1,0 +1,215 @@
+From 057a6ea068703d43156f8cdaa602d12ec6f59c04 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Fredrik=20Giske=C3=B8deg=C3=A5rd=20Hareide?=
+ <fredrikgiskeodegard.hareide@tv2.no>
+Date: Wed, 16 Dec 2026 14:07:30 +0100
+Subject: [PATCH] API: Review Summaries as JSON (/api/summaries and
+ /api/summaries/{id}), with each part's status
+
+---
+ .../Api/ReviewSummaryIndexController.php      | 25 ++++++++++
+ .../Api/ReviewSummaryShowController.php       | 45 +++++++++++++++++
+ .../Resources/ReviewSummaryPartResource.php   | 28 +++++++++++
+ routes/api.php                                |  7 +++
+ .../Controllers/Api/ReviewSummaryApiTest.php  | 49 +++++++++++++++++++
+ 5 files changed, 154 insertions(+)
+ create mode 100644 app/Http/Controllers/Api/ReviewSummaryIndexController.php
+ create mode 100644 app/Http/Controllers/Api/ReviewSummaryShowController.php
+ create mode 100644 app/Http/Resources/ReviewSummaryPartResource.php
+ create mode 100644 tests/Feature/Http/Controllers/Api/ReviewSummaryApiTest.php
+
+diff --git a/app/Http/Controllers/Api/ReviewSummaryIndexController.php b/app/Http/Controllers/Api/ReviewSummaryIndexController.php
+new file mode 100644
+index 0000000..54e0487
+--- /dev/null
++++ b/app/Http/Controllers/Api/ReviewSummaryIndexController.php
+@@ -0,0 +1,25 @@
++<?php
++
++namespace App\Http\Controllers\Api;
++
++use App\Http\Controllers\Controller;
++use App\Models\ReviewSummary;
++use Illuminate\Http\JsonResponse;
++
++class ReviewSummaryIndexController extends Controller
++{
++    /**
++     * The Review Summaries, in the order the Tracker menu shows them.
++     */
++    public function __invoke(): JsonResponse
++    {
++        $summaries = ReviewSummary::ordered()->get()->map(fn (ReviewSummary $summary) => [
++            'id' => $summary->id,
++            'header' => $summary->header,
++            'url' => route('tracker.summary.view', $summary),
++            'api_url' => route('api.summaries.show', $summary),
++        ]);
++
++        return response()->json(['data' => $summaries]);
++    }
++}
+diff --git a/app/Http/Controllers/Api/ReviewSummaryShowController.php b/app/Http/Controllers/Api/ReviewSummaryShowController.php
+new file mode 100644
+index 0000000..2fe2378
+--- /dev/null
++++ b/app/Http/Controllers/Api/ReviewSummaryShowController.php
+@@ -0,0 +1,45 @@
++<?php
++
++namespace App\Http\Controllers\Api;
++
++use App\Http\Controllers\Controller;
++use App\Http\Resources\ReviewSummaryPartResource;
++use App\Models\ReviewSummary;
++use Illuminate\Http\JsonResponse;
++use Illuminate\Http\Request;
++
++class ReviewSummaryShowController extends Controller
++{
++    /**
++     * One Review Summary as its page shows it: its sections in list order, each with its
++     * heading ("" before the first heading) and the parts listed under it that the page shows,
++     * with their status and vote code.
++     */
++    public function __invoke(Request $request, ReviewSummary $summary): JsonResponse
++    {
++        $parts = $summary->parts();
++        $sections = [['heading' => '', 'parts' => []]];
++        foreach (explode("\n", $summary->list) as $item) {
++            $item = trim($item);
++            if (str_starts_with($item, '/')) {
++                $heading = trim(substr($item, 1));
++                if ($heading !== '') {
++                    $sections[] = ['heading' => $heading, 'parts' => []];
++                }
++                continue;
++            }
++            $part = $parts->firstWhere('filename', $item);
++            if (! is_null($part)) {
++                $sections[array_key_last($sections)]['parts'][] = (new ReviewSummaryPartResource($part))->toArray($request);
++            }
++        }
++        $sections = array_values(array_filter($sections, fn (array $s) => $s['heading'] !== '' || $s['parts'] !== []));
++
++        return response()->json(['data' => [
++            'id' => $summary->id,
++            'header' => $summary->header,
++            'url' => route('tracker.summary.view', $summary),
++            'sections' => $sections,
++        ]]);
++    }
++}
+diff --git a/app/Http/Resources/ReviewSummaryPartResource.php b/app/Http/Resources/ReviewSummaryPartResource.php
+new file mode 100644
+index 0000000..418bcd7
+--- /dev/null
++++ b/app/Http/Resources/ReviewSummaryPartResource.php
+@@ -0,0 +1,28 @@
++<?php
++
++namespace App\Http\Resources;
++
++use Illuminate\Http\Request;
++
++/**
++ * A part on a Review Summary: what PartsResource gives, with its status as the tracker shows it.
++ */
++class ReviewSummaryPartResource extends PartsResource
++{
++    /**
++     * @return array<string, mixed>
++     */
++    public function toArray(Request $request): array
++    {
++        return [
++            ...parent::toArray($request),
++            'id' => $this->id,
++            'official' => $this->isOfficial(),
++            'status' => $this->part_status->value,
++            'status_label' => $this->part_status->label(),
++            'vote_code' => $this->isUnofficial() ? $this->statusCode() : null,
++            'ready_for_admin' => (bool) $this->ready_for_admin,
++            'file_url' => asset('library/'.($this->isOfficial() ? 'official' : 'unofficial').'/'.$this->filename),
++        ];
++    }
++}
+diff --git a/routes/api.php b/routes/api.php
+index 80671a2..f3f2861 100644
+--- a/routes/api.php
++++ b/routes/api.php
+@@ -4,6 +4,8 @@
+ use App\Http\Controllers\Api\DocumentShowController;
+ use App\Http\Controllers\Api\LatestPartsController;
+ use App\Http\Controllers\Api\LatestReleaseController;
++use App\Http\Controllers\Api\ReviewSummaryIndexController;
++use App\Http\Controllers\Api\ReviewSummaryShowController;
+ use Illuminate\Support\Facades\Route;
+ 
+ /*
+@@ -23,3 +25,8 @@
+ 
+ Route::get('/parts/latest', LatestPartsController::class)->name('api.parts.latest');
+ Route::get('/updates/latest', LatestReleaseController::class)->name('api.updates.latest');
++
++Route::prefix('summaries')->name('api.summaries.')->group(function () {
++    Route::get('/', ReviewSummaryIndexController::class)->name('index');
++    Route::get('/{summary}', ReviewSummaryShowController::class)->name('show');
++});
+diff --git a/tests/Feature/Http/Controllers/Api/ReviewSummaryApiTest.php b/tests/Feature/Http/Controllers/Api/ReviewSummaryApiTest.php
+new file mode 100644
+index 0000000..52dae81
+--- /dev/null
++++ b/tests/Feature/Http/Controllers/Api/ReviewSummaryApiTest.php
+@@ -0,0 +1,49 @@
++<?php
++
++use App\Enums\PartCategory;
++use App\Enums\PartStatus;
++use App\Enums\PartType;
++use App\Models\Part\Part;
++use App\Models\ReviewSummary;
++use Illuminate\Foundation\Testing\RefreshDatabase;
++
++uses(RefreshDatabase::class);
++
++it('lists the review summaries in menu order', function () {
++    $second = ReviewSummary::create(['header' => 'Train Parts', 'order' => 2, 'list' => '']);
++    $first = ReviewSummary::create(['header' => 'Focus Parts', 'order' => 1, 'list' => '']);
++
++    $this->getJson(route('api.summaries.index'))
++        ->assertOk()
++        ->assertJsonPath('data.*.header', ['Focus Parts', 'Train Parts'])
++        ->assertJsonPath('data.0.id', $first->id)
++        ->assertJsonPath('data.1.api_url', route('api.summaries.show', $second));
++});
++
++it('gives a summary by section, with each part and its status', function () {
++    $new = Part::factory()->unofficial()->create(['type' => PartType::Part, 'category' => PartCategory::Brick, 'filename' => 'parts/9001.dat']);
++    $old = Part::factory()->official()->create(['type' => PartType::Part, 'category' => PartCategory::Brick, 'filename' => 'parts/9002.dat']);
++    $fixed = Part::factory()->official()->withFix()->create(['type' => PartType::Part, 'category' => PartCategory::Brick, 'filename' => 'parts/9003.dat']);
++    $summary = ReviewSummary::create([
++        'header' => 'Focus Parts',
++        'order' => 1,
++        'list' => "/ Recent Parts by TLG\nparts/9001.dat\nparts/missing.dat\n/\n/ Hold oldtimers\nparts/9002.dat\nparts/9003.dat\n",
++    ]);
++
++    $response = $this->getJson(route('api.summaries.show', $summary));
++
++    $response->assertOk()
++        ->assertJsonPath('data.header', 'Focus Parts')
++        ->assertJsonPath('data.sections.*.heading', ['Recent Parts by TLG', 'Hold oldtimers'])
++        ->assertJsonPath('data.sections.0.parts.*.filename', ['parts/9001.dat'])
++        ->assertJsonPath('data.sections.0.parts.0.official', false)
++        ->assertJsonPath('data.sections.0.parts.0.status', $new->fresh()->part_status->value)
++        ->assertJsonPath('data.sections.0.parts.0.file_url', asset('library/unofficial/parts/9001.dat'))
++        ->assertJsonPath('data.sections.1.parts.*.filename', ['parts/9002.dat'])
++        ->assertJsonPath('data.sections.1.parts.0.status', PartStatus::Official->value)
++        ->assertJsonPath('data.sections.1.parts.0.vote_code', null);
++});
++
++it('gives no summary that does not exist', function () {
++    $this->getJson(route('api.summaries.show', 999))->assertNotFound();
++});
+-- 
+2.37.2.windows.2
+

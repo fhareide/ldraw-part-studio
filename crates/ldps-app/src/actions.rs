@@ -213,6 +213,8 @@ actions! {
     RoundAll: "Round all numbers", "Tools", None;
     RoundSelection: "Round the selection", "Tools", k(ALT, Key::C);
 
+    ModeBuild: "Build mode", "Window", k(Modifiers { alt: true, ..Modifiers::COMMAND }, Key::Num1);
+    ModeReview: "Review mode: the Parts Tracker's focus parts", "Window", k(Modifiers { alt: true, ..Modifiers::COMMAND }, Key::Num2);
     ResetLayout: "Reset layout", "Window", None;
     FocusText: "Go to text editor", "Window", k(CMD, Key::E);
     FocusView: "Go to 3D view", "Window", k(CMD, Key::R);

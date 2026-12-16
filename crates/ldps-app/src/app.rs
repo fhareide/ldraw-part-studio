@@ -29,6 +29,7 @@ mod cursor;
 mod merge;
 mod modeling;
 mod prims;
+mod review;
 mod problems;
 mod inline;
 pub mod render;
@@ -44,7 +45,7 @@ mod viewheader;
 mod xform;
 
 use crate::actions::{Action, Keymap};
-use crate::dock::{Dock, Pane};
+use crate::dock::{Dock, Pane, Workspace};
 use crate::history::History;
 use crate::settings::{Settings, Theme, config_dir};
 use crate::viewport::{StdView, Viewport};
@@ -109,6 +110,9 @@ pub struct App {
     text_deselect: bool,
     /// File > Import from LEGO instructions.
     bi: bi_import::ImportState,
+    review: review::ReviewState,
+    /// The layout of the mode not shown, kept while switching back and forth.
+    other_dock: Option<Dock>,
     /// The link that makes this the one running copy (`single.rs`).
     instance: Option<crate::single::Instance>,
     version: u64,
@@ -187,7 +191,8 @@ impl App {
         let keymap: Keymap = std::fs::read_to_string(keymap_path()).ok().and_then(|t| ron::from_str(&t).ok()).unwrap_or_default();
         let library = open_library(&settings);
         crate::numpad::install();
-        let mut app = App::bare(settings, keymap, library, Dock::load(), cc.wgpu_render_state.clone());
+        let dock = Dock::load(settings.workspace);
+        let mut app = App::bare(settings, keymap, library, dock, cc.wgpu_render_state.clone());
         app.apply_settings(&cc.egui_ctx);
         let reopen = app.settings.reopen_last_file.then(|| app.settings.recent_files.first().cloned()).flatten();
         match files.first().cloned().or(reopen.filter(|p| p.is_file())) {
@@ -241,6 +246,8 @@ impl App {
             scroll_row: None,
             text_deselect: false,
             bi: Default::default(),
+            review: Default::default(),
+            other_dock: None,
             instance: None,
             version: 0,
             build_ms: 0.0,
@@ -1155,6 +1162,8 @@ impl App {
 
             Action::Shortcuts => self.shell.show_shortcuts = true,
             Action::PrintInTex2ldraw => self.print_in_tex2ldraw(),
+            Action::ModeBuild => self.set_workspace(Workspace::Build),
+            Action::ModeReview => self.set_workspace(Workspace::Review),
             Action::ImportLego => {
                 self.bi.open = true;
                 self.bi.found = None; // looked for again: it may have been installed since
@@ -1361,6 +1370,18 @@ impl eframe::App for App {
 }
 
 impl App {
+    /// Switch between Build and Review, each with its own layout.
+    pub(super) fn set_workspace(&mut self, ws: Workspace) {
+        if self.dock.ws == ws {
+            return;
+        }
+        self.dock.save_if_changed(true);
+        let next = self.other_dock.take().filter(|d| d.ws == ws).unwrap_or_else(|| Dock::load(ws));
+        self.other_dock = Some(std::mem::replace(&mut self.dock, next));
+        self.settings.workspace = ws;
+        let _ = self.settings.save();
+    }
+
     /// Open the files another start or tex2ldraw handed to this window, and come to the front.
     fn handed_over(&mut self, ctx: &egui::Context) {
         let Some(inst) = &self.instance else { return };
