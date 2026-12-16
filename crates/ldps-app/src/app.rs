@@ -729,7 +729,10 @@ impl App {
             | Action::MirrorX
             | Action::MirrorY
             | Action::MirrorZ
-            | Action::Intersector => has_sel,
+            | Action::Intersector
+            | Action::SplitEdges
+            | Action::Subdivide
+            | Action::SmoothVertices => has_sel,
             Action::Merge | Action::MergeLast | Action::MergeAverage => self.sel.verts.len() >= 2,
             Action::MergeNearestVertex | Action::MergeNearestEdge | Action::MergeNearestEdgeSplit | Action::MergeNearestFace => {
                 !self.sel.verts.is_empty()
@@ -1108,7 +1111,10 @@ impl App {
             | Action::Slice
             | Action::Intersector
             | Action::FixTJunctions
-            | Action::FixAllTJunctions => self.run_geo(a),
+            | Action::FixAllTJunctions
+            | Action::SplitEdges
+            | Action::Subdivide
+            | Action::SmoothVertices => self.run_geo(a),
             Action::FindTJunctions => self.find_tjunctions(),
             Action::FixAll => self.fix_all(),
             Action::QuickFix => self.quick_fix(),

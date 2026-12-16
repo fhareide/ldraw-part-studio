@@ -32,6 +32,7 @@ pub mod primfind;
 pub mod primitives;
 pub mod problems;
 pub mod round;
+pub mod subdiv;
 pub mod tjunction;
 pub mod tools;
 pub mod topo;
