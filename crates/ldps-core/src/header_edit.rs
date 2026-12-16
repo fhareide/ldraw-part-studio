@@ -249,7 +249,7 @@ impl FieldLines {
 
     /// The line after the last line of any field before `f`, which is where
     /// a new `f` line goes.
-    fn insert_at(&self, f: Field) -> usize {
+    pub(crate) fn insert_at(&self, f: Field) -> usize {
         self.lines.iter().filter(|(g, _)| *g < f).map(|(_, i)| i + 1).max().unwrap_or(0)
     }
 }

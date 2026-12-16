@@ -39,6 +39,55 @@ patterned parts). Fetch a document with its `api_url`; `content` is Markdown.
 - **No fix for `body-meta`**: turning a misplaced meta line into a comment
   could hide what it was meant to do, so the author decides.
 
+## The checks from the LDPE audit (16 December 2026)
+
+The Parts Tracker's list says nothing about these, so they follow LDPE's
+severities (the user's choice), read from LDPE's behaviour and messages.
+
+| Code | Severity | Rule | Fix |
+|---|---|---|---|
+| `reference-slash` | Error | a reference with `/` | `\` instead |
+| `reference-case` | Warning | upper case in a reference, library files only | lower case |
+| `reference-space` | Warning | a space in a reference, library files only | none |
+| `moved-to` | Error | the referenced file starts `0 ~Moved to` | its own reference, placed where the old one was |
+| `recursive-reference` | Error | a subfile leads back to this file through other files | none |
+| `empty-subfile` | Warning | the subfile and its subfiles draw nothing (or one point) | none |
+| `flat-scaled` | Warning | the subfile is flat away from 0 on an axis that is scaled unlike the others | scale 1, moved to stay in place |
+| `flat-invertnext` | Error | `BFC INVERTNEXT` on a flat subfile | delete it and use a -1 scale on the flat axis (moved back when not flat at 0) |
+| `invisible-condline` | Error | the control points lie on opposite sides of the line, more than 179.9° apart seen along it | delete the line |
+| `bfc-mlcad` | Warning | `0 BFC CERTIFY CLIP`, `CERTIFY CLIP CCW/CW`, `CERTIFY NOCLIP`, `CERTIFY INVERTNEXT` | drop `CERTIFY` |
+| `header-duplicate` | Info | `Name:`, `Author:`, `!LDRAW_ORG`, `!LICENSE`, `!CATEGORY`, `!CMDLINE` or `!PREVIEW` again | delete it when it repeats the same value |
+
+- **Upper case and spaces only matter in library files.** Models and MPD
+  files name their own submodels freely (`My Car.ldr`).
+- **Flat-scaled only where the scale matters.** LDPE warns about every
+  scaled flat axis: 17,814 warnings in the official library, nearly all on
+  discs, rings and edges that reuse the matrix of the cylinder they cap
+  (`1.15 0 0 0 0 -1.5 0 20 0 2-4disc.dat`). Those lie flat at 0, where any
+  scale draws the same, so they pass. The check warns when the subfile lies
+  flat away from 0 (the scale moves it) and the flat axis is scaled unlike
+  the other axes (an even scale sizes the whole subfile). Skipping only even
+  scales still left 14,902.
+- **Fixes on a flat axis keep the subfile in place**: the position moves by
+  what the new scale or mirror would shift it.
+- **`empty.dat` is a placeholder.** The chord primitives (`1-16chrd.dat`)
+  refer to it and draw nothing on purpose, so a subfile that leads to it is
+  not empty.
+- **Invisible conditional lines keep LDPE's 179.9°.** That gives about 6,000
+  errors in official parts, many on finely curved surfaces; such a line shows
+  only from within 0.1° of edge-on.
+- **Insert fixes** put the missing line where the header order puts it:
+  `Name:` from the file name with the type's folder, `Author:` from Settings
+  (no fix when it is empty), `!LDRAW_ORG Unofficial_<type from the folder>`,
+  `!LICENSE` CC BY 4.0, and `0 BFC CERTIFY CCW` in place of `NOCERTIFY` or in
+  order (the winding then needs a look). The title has no insert fix.
+- **`0 /` comments** stay a `body-meta` error (the tracker rejects them) and
+  get a fix to `0 //`.
+- **Subfiles are read through a shared cache** keyed by path and
+  modification time, so checking again after an edit reads nothing new.
+- `library_sweep` (an ignored test in `check.rs`) runs these checks over the
+  official library and prints what they find.
+
 ## Not checked
 
 - Deprecated categories: the documents do not say which ones are deprecated.

@@ -54,12 +54,14 @@ pub fn check_body(doc: &Document, out: &mut Vec<Issue>) {
             Kind::Comment(c) if i > body => {
                 let word = c.split_whitespace().next().unwrap_or("");
                 if !(word.is_empty() || word.starts_with("//") || matches!(word, "BFC" | "!TEXMAP" | "!:")) {
-                    out.push(issue(
+                    let e = issue(
                         i,
                         Severity::Error,
                         "body-meta",
                         "after the header, only '0 //' comments, BFC and !TEXMAP lines are allowed",
-                    ));
+                    );
+                    // '0 /' was meant as a comment.
+                    out.push(if word.starts_with('/') { e.with_fix("Make it a '0 //' comment", vec![TextEdit::replace(i, format!("0 /{c}"))]) } else { e });
                 }
             }
             Kind::Line(_) | Kind::Cond(_) if l.colour_raw != "24" => out.push(
@@ -243,6 +245,10 @@ mod tests {
     fn body_rules() {
         assert!(body("0 t\n0 // header comment\n3 16 0 0 0 1 0 0 0 1 0\n0 // fine\n0 BFC INVERTNEXT\n0 !TEXMAP END\n0\n").is_empty());
         assert_eq!(body("0 t\n3 16 0 0 0 1 0 0 0 1 0\n0 Inner bottom\n"), ["body-meta"]);
+        // '0 /' meant a comment: the fix makes it one.
+        let mut out = vec![];
+        check_body(&Document::parse("0 t\n3 16 0 0 0 1 0 0 0 1 0\n0 / inner\n"), &mut out);
+        assert_eq!(out[0].fix.as_ref().unwrap().edits[0].insert, ["0 // inner"]);
         assert_eq!(body("2 4 0 0 0 1 0 0\n5 16 0 0 0 1 0 0 0 1 0 0 -1 0\n2 24 0 0 0 1 0 0\n"), ["line-colour", "line-colour"]);
         assert_eq!(body("3 16 0 0 0 1.50 0 0 0 1 0\n"), ["number-format"]);
         let shortcut = "0 Sticker Shortcut\n0 !CATEGORY Sticker Shortcut\n1 4 0 0 0 1 0 0 0 1 0 0 0 1 3001.dat\n";

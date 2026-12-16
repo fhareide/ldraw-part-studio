@@ -2268,3 +2268,16 @@ fn smooth_vertices_moves_the_selection_and_adjusts() {
     h.app.undo();
     assert!(h.body().iter().all(|l| l.ends_with("20 20 -10")), "{:?}", h.body());
 }
+
+#[test]
+fn fix_all_inserts_missing_header_lines_and_fixes_old_forms() {
+    let mut h = Harness::new(&format!("{SQUARE}0 BFC CERTIFY NOCLIP\n0 / a note\n"));
+    let codes: Vec<_> = h.app.issues.iter().map(|i| i.code).collect();
+    for c in ["header-license", "bfc-mlcad", "body-meta"] {
+        assert!(codes.contains(&c), "{c}: {codes:?}");
+    }
+    h.app.fix_all();
+    let text = h.app.doc.to_text();
+    assert!(text.contains("0 !LDRAW_ORG Unofficial_Part\n0 !LICENSE Licensed under CC BY 4.0 : see CAreadme.txt\n"), "{text}");
+    assert!(text.contains("0 BFC NOCLIP\n") && text.contains("0 // a note\n"), "{text}");
+}

@@ -31,6 +31,7 @@ pub mod overlap;
 pub mod primfind;
 pub mod primitives;
 pub mod problems;
+pub mod refcheck;
 pub mod round;
 pub mod subdiv;
 pub mod tjunction;

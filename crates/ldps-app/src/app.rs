@@ -363,6 +363,7 @@ impl App {
             coplanar_warn_deg: s.coplanar_warn_deg,
             coplanar_error_deg: s.coplanar_error_deg,
             tjunctions: s.warn_tjunctions,
+            author: s.author_line(),
             ..self.config.clone()
         };
         let library_changed = self.library.as_ref().map(|l| l.root.clone()) != open_library_root(&s);
