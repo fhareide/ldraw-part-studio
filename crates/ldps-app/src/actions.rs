@@ -26,7 +26,7 @@ macro_rules! actions {
                 match self {
                     Action::CursorToSelected | Action::CursorToOrigin | Action::NextOrientation => false,
                     Action::Measure | Action::FindTJunctions => false,
-                    Action::New | Action::ImportLego | Action::PrintInTex2ldraw => true,
+                    Action::New | Action::ImportObj | Action::ImportLego | Action::PrintInTex2ldraw => true,
                     Action::Undo | Action::Redo | Action::Cut | Action::Paste | Action::Delete | Action::Duplicate => true,
                     Action::ToggleComment | Action::ReplaceText | Action::MoveLinesUp | Action::MoveLinesDown => true,
                     Action::ToggleMoveAdjacent | Action::ToggleSnap => true,
@@ -59,6 +59,7 @@ const fn k(m: Modifiers, key: Key) -> Option<KeyboardShortcut> {
 actions! {
     New: "New part", "File", k(CMD, Key::N);
     Open: "Open...", "File", k(CMD, Key::O);
+    ImportObj: "Import OBJ...", "File", None;
     ImportLego: "Import from LEGO instructions...", "File", k(CMD_SHIFT, Key::I);
     PrintInTex2ldraw: "Make a print in tex2ldraw", "File", None;
     Save: "Save", "File", k(CMD, Key::S);

@@ -10,6 +10,7 @@
 //! the user's config folder.
 
 mod bi_import;
+mod obj_import;
 mod clipboard;
 mod bi_index;
 mod t2l;
@@ -110,6 +111,8 @@ pub struct App {
     text_deselect: bool,
     /// File > Import from LEGO instructions.
     bi: bi_import::ImportState,
+    /// File > Import OBJ: the mesh waiting for its units and up axis.
+    obj_import: Option<obj_import::ObjImport>,
     review: review::ReviewState,
     /// The layout of the mode not shown, kept while switching back and forth.
     other_dock: Option<Dock>,
@@ -246,6 +249,7 @@ impl App {
             scroll_row: None,
             text_deselect: false,
             bi: Default::default(),
+            obj_import: None,
             review: Default::default(),
             other_dock: None,
             instance: None,
@@ -1193,6 +1197,7 @@ impl App {
             Action::PrintInTex2ldraw => self.print_in_tex2ldraw(),
             Action::ModeBuild => self.set_workspace(Workspace::Build),
             Action::ModeReview => self.set_workspace(Workspace::Review),
+            Action::ImportObj => self.pick_obj_import(),
             Action::ImportLego => {
                 self.bi.open = true;
                 self.bi.found = None; // looked for again: it may have been installed since
@@ -1496,6 +1501,7 @@ impl App {
         self.dialogs(&ctx);
         self.disk_frame(&ctx);
         self.import_dialog(&ctx);
+        self.obj_import_dialog(&ctx);
         self.settings_window(&ctx);
 
         let queued: Vec<Action> = std::mem::take(&mut self.queued);

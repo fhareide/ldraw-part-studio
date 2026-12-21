@@ -181,7 +181,7 @@ impl App {
         use Action::*;
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button("File", |ui| {
-                for a in [New, Open, ImportLego, PrintInTex2ldraw] {
+                for a in [New, Open, ImportObj, ImportLego, PrintInTex2ldraw] {
                     self.menu_item(ui, a);
                 }
                 ui.menu_button("Open recent", |ui| {

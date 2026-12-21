@@ -408,7 +408,7 @@ impl App {
             author: self.settings.author_line(),
             extra,
         };
-        let mut note = self.open_obj_part(&text, info);
+        let mut note = self.open_obj_part(&text, info, None);
         if let Some(l) = meta["ldraw_part"].as_str() {
             note.push_str(&format!(" LDraw already has this mould as {l}.dat."));
         }
@@ -418,10 +418,11 @@ impl App {
 
     /// Build a part from an OBJ mesh and open its files, not saved yet, to
     /// be saved in the import work folder; returns what was made.
-    pub(super) fn open_obj_part(&mut self, obj: &str, info: PartInfo) -> String {
+    /// `transform` brings the mesh to LDU and LDraw axes first.
+    pub(super) fn open_obj_part(&mut self, obj: &str, info: PartInfo, transform: Option<[f64; 12]>) -> String {
         let part = info.name.clone();
         // Studs stay as they came: they are suggested as stud.dat below.
-        let opts = ImportOptions { stud_primitives: false, ..ImportOptions::default() };
+        let opts = ImportOptions { stud_primitives: false, transform, ..ImportOptions::default() };
         let (files, st) = build_part(&parse_obj(obj), &info, &opts);
         let folder = PathBuf::from(self.settings.import_folder.trim()).join("parts");
         let mut paths = vec![];
@@ -462,12 +463,9 @@ impl App {
         true
     }
 
-    /// Import an OBJ file (dropped on the window) as Import from LEGO
-    /// instructions does: a new part named after the file.
+    /// Import an OBJ file handed over by tex2ldraw (in LDU and LDraw axes)
+    /// as Import from LEGO instructions does: a new part named after the file.
     pub(super) fn import_obj_file(&mut self, path: &Path) {
-        if !self.ensure_import_folder() {
-            return;
-        }
         let text = match std::fs::read_to_string(path) {
             Ok(t) => t,
             Err(e) => {
@@ -477,8 +475,17 @@ impl App {
         };
         let stem = path.file_stem().map_or("imported".into(), |s| s.to_string_lossy().to_string());
         let file = path.file_name().map_or(String::new(), |s| s.to_string_lossy().to_string());
-        let info = PartInfo { name: format!("{stem}.dat"), title: stem, author: self.settings.author_line(), extra: vec![format!("0 // Base mesh from {file}")] };
-        let note = self.open_obj_part(&text, info);
+        self.import_obj_text(&text, &stem, &file, None);
+    }
+
+    /// Build the part `<name>.dat` from an OBJ's text (from the file named
+    /// `file`) and open it in the import work folder, asked for if not set.
+    pub(super) fn import_obj_text(&mut self, text: &str, name: &str, file: &str, transform: Option<[f64; 12]>) {
+        if !self.ensure_import_folder() {
+            return;
+        }
+        let info = PartInfo { name: format!("{name}.dat"), title: name.to_string(), author: self.settings.author_line(), extra: vec![format!("0 // Base mesh from {file}")] };
+        let note = self.open_obj_part(text, info, transform);
         self.set_status(note);
     }
 
