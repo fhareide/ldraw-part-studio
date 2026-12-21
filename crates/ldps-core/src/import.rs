@@ -149,6 +149,132 @@ pub struct StudBlock {
     pub lines: Vec<usize>,
 }
 
+/// The length one unit of an OBJ file stands for, to bring it to LDU
+/// (1 LDU = 0.4 mm).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ObjUnits {
+    Ldu,
+    Millimetres,
+    Centimetres,
+    Metres,
+    Inches,
+}
+
+impl ObjUnits {
+    pub const ALL: [ObjUnits; 5] = [ObjUnits::Ldu, ObjUnits::Millimetres, ObjUnits::Centimetres, ObjUnits::Metres, ObjUnits::Inches];
+
+    /// LDU per unit.
+    pub fn scale(self) -> f64 {
+        match self {
+            ObjUnits::Ldu => 1.0,
+            ObjUnits::Millimetres => 2.5,
+            ObjUnits::Centimetres => 25.0,
+            ObjUnits::Metres => 2500.0,
+            ObjUnits::Inches => 63.5,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ObjUnits::Ldu => "LDU",
+            ObjUnits::Millimetres => "millimetres",
+            ObjUnits::Centimetres => "centimetres",
+            ObjUnits::Metres => "metres",
+            ObjUnits::Inches => "inches",
+        }
+    }
+}
+
+/// Which axis of the OBJ file points up. LDraw's up is -Y; most programs
+/// write +Y up, CAD programs (and Blender without its conversion) +Z.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ObjUp {
+    LDraw,
+    PlusY,
+    PlusZ,
+}
+
+impl ObjUp {
+    pub const ALL: [ObjUp; 3] = [ObjUp::LDraw, ObjUp::PlusY, ObjUp::PlusZ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ObjUp::LDraw => "-Y (LDraw)",
+            ObjUp::PlusY => "+Y (most programs)",
+            ObjUp::PlusZ => "+Z (CAD, Blender)",
+        }
+    }
+
+    /// The rotation to LDraw axes (row-major). Each is a proper rotation,
+    /// so faces keep their winding.
+    fn rotation(self) -> [f64; 9] {
+        match self {
+            ObjUp::LDraw => [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+            // (x, y, z) -> (x, -y, -z): half a turn about X.
+            ObjUp::PlusY => [1.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, -1.0],
+            // (x, y, z) -> (x, -z, y): a quarter turn about X.
+            ObjUp::PlusZ => [1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0],
+        }
+    }
+}
+
+/// How an OBJ made elsewhere is brought into LDraw's units and axes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ObjPlacement {
+    /// LDU per unit of the file (see [`ObjUnits::scale`]).
+    pub scale: f64,
+    pub up: ObjUp,
+    /// Centre the mesh on the Y axis and stand it on Y = 0.
+    pub to_origin: bool,
+}
+
+impl Default for ObjPlacement {
+    fn default() -> Self {
+        ObjPlacement { scale: 1.0, up: ObjUp::LDraw, to_origin: false }
+    }
+}
+
+/// The corners of the box around the objects (without decoration layers),
+/// moved by `m`; `None` for no faces.
+pub fn obj_bounds(objs: &[ObjObject], m: Option<&[f64; 12]>) -> Option<(V3, V3)> {
+    let mut b: Option<(V3, V3)> = None;
+    for p in objs.iter().filter(|o| !o.name.starts_with("VME_")).flat_map(|o| o.tris.iter().flatten()) {
+        let p = m.map_or(*p, |m| apply_xf(m, *p));
+        let (lo, hi) = b.get_or_insert((p, p));
+        for k in 0..3 {
+            lo[k] = lo[k].min(p[k]);
+            hi[k] = hi[k].max(p[k]);
+        }
+    }
+    b
+}
+
+/// The transform for [`ImportOptions::transform`] that places `objs` as
+/// `pl` says; `None` when it would change nothing.
+pub fn obj_transform(objs: &[ObjObject], pl: &ObjPlacement) -> Option<[f64; 12]> {
+    let r = pl.up.rotation();
+    let mut m = [0.0; 12];
+    for k in 0..9 {
+        m[k] = r[k] * pl.scale;
+    }
+    if pl.to_origin
+        && let Some((lo, hi)) = obj_bounds(objs, Some(&m))
+    {
+        // Centred in X and Z, the bottom (largest Y) on Y = 0.
+        m[9] = -(lo[0] + hi[0]) / 2.0;
+        m[10] = -hi[1];
+        m[11] = -(lo[2] + hi[2]) / 2.0;
+    }
+    let identity = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0];
+    (m != identity).then_some(m)
+}
+
+/// Whether the OBJ came from tex2ldraw (colours as `usemtl ldraw_<code>`):
+/// those are in LDU and LDraw axes already.
+pub fn obj_is_ldraw(text: &str) -> bool {
+    text.lines().any(|l| l.trim_start().starts_with("usemtl ldraw_"))
+}
+
 fn apply_xf(m: &[f64; 12], p: V3) -> V3 {
     [
         m[0] * p[0] + m[1] * p[1] + m[2] * p[2] + m[9],
@@ -546,6 +672,30 @@ o Exp_ColorChange_1\nusemtl ldraw_4\nv 0 0 0\nv 0 10 0\nv 10 10 0\nv 10 0 0\nf 5
         assert_eq!(lines[b.lines[0]], "0 // Stud");
         assert!(b.lines[1..].iter().any(|&i| lines[i].starts_with("3 4 ") || lines[i].starts_with("4 4 ")), "{lines:?}");
         assert_eq!(*b.lines.last().unwrap(), lines.len() - 1);
+    }
+
+    #[test]
+    fn placement_brings_a_y_up_mesh_in_millimetres_to_ldraw() {
+        // A 8 mm cube standing on y = 0..8, as most programs write it.
+        let obj = ObjObject { name: "Cube".into(), colour: 16, tris: vec![[[0.0, 0.0, 0.0], [8.0, 8.0, 0.0], [0.0, 8.0, 8.0]]] };
+        let pl = ObjPlacement { scale: ObjUnits::Millimetres.scale(), up: ObjUp::PlusY, to_origin: false };
+        let m = obj_transform(std::slice::from_ref(&obj), &pl).unwrap();
+        let (lo, hi) = obj_bounds(std::slice::from_ref(&obj), Some(&m)).unwrap();
+        assert_eq!((lo, hi), ([0.0, -20.0, -20.0], [20.0, 0.0, 0.0]), "20 LDU, up is -Y");
+        // Put on the origin: centred in X and Z, bottom on Y = 0.
+        let m = obj_transform(std::slice::from_ref(&obj), &ObjPlacement { to_origin: true, ..pl }).unwrap();
+        let (lo, hi) = obj_bounds(std::slice::from_ref(&obj), Some(&m)).unwrap();
+        assert_eq!((lo, hi), ([-10.0, -20.0, -10.0], [10.0, 0.0, 10.0]));
+        // Z up: what was +Z becomes -Y.
+        let m = obj_transform(std::slice::from_ref(&obj), &ObjPlacement { scale: 1.0, up: ObjUp::PlusZ, to_origin: false }).unwrap();
+        assert_eq!(apply_xf(&m, [1.0, 2.0, 3.0]), [1.0, -3.0, 2.0]);
+        assert!(obj_transform(&[obj], &ObjPlacement::default()).is_none(), "as is");
+    }
+
+    #[test]
+    fn tex2ldraw_hand_overs_are_recognised() {
+        assert!(obj_is_ldraw("o Shell\nusemtl ldraw_4\nv 0 0 0\n"));
+        assert!(!obj_is_ldraw("o Cube\nusemtl Material.001\nv 0 0 0\n"));
     }
 
     fn obj_for_test() -> ObjObject {

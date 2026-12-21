@@ -220,7 +220,7 @@ Tasks 1 to 7 are done (see above). What they left:
 | Sync folders; notice changes made on disk | Partial: changes to open files and subfiles are noticed (reload, or keep mine); no folder sync |
 | Rename / move updates `0 Name:` | Partial: a check offers the fix |
 | Revert, close | Yes |
-| Drop files from the OS onto the window | Yes: `.dat`, `.ldr`, `.mpd` open; `.obj` imports |
+| Drop files from the OS onto the window | Yes: `.dat`, `.ldr`, `.mpd` open; `.obj` imports (File > Import OBJ, with units and up axis) |
 | Save a data snapshot | No |
 | Autosave | Yes (LDPE has none) |
 

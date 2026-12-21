@@ -114,6 +114,9 @@ These pass their tests but have not been clicked through in the running app:
       moving, the gizmo and Draw; what they cannot see is how it looks: the
       gizmo, guides, previews, snap markers, the floor and the colours, and
       the LEGO import, which needs tex2ldraw and the network.
+- [ ] File > Import OBJ: the window (units, up axis, size line), and a mesh
+      exported from Blender and from a CAD program coming in the right size
+      and way up
 
 ## To do
 

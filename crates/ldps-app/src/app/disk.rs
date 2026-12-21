@@ -255,7 +255,7 @@ impl App {
     pub(super) fn open_dropped(&mut self, path: &Path) {
         match dropped_kind(path) {
             Dropped::LDraw => self.open_in_tab(path.to_path_buf()),
-            Dropped::Obj => self.import_obj_file(path),
+            Dropped::Obj => self.ask_obj_import(path),
             Dropped::Other => self.set_status(format!("Can't open {}: drop .dat, .ldr, .mpd or .obj files", path.display())),
         }
     }

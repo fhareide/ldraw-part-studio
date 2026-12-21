@@ -2079,10 +2079,54 @@ fn an_obj_dropped_on_the_window_is_imported_as_a_new_part() {
     let obj = dir.join("mesh.obj");
     std::fs::write(&obj, "o Shell\nusemtl ldraw_4\nv 0 0 0\nv 10 0 0\nv 10 0 10\nv 0 0 10\nf 1 2 3\nf 1 3 4\n").unwrap();
     app.open_dropped(&obj);
+    // tex2ldraw's meshes are in LDU and LDraw axes: the window asks nothing new.
+    let o = app.obj_import.as_ref().expect("the import window opens");
+    assert_eq!(o.place, ldps_core::import::ObjPlacement::default());
+    app.finish_obj_import();
+    assert!(app.obj_import.is_none());
     assert_eq!(app.path.as_deref(), Some(dir.join("work").join("parts").join("mesh.dat").as_path()));
     assert!(app.text.contains("0 // Base mesh from mesh.obj"), "{}", app.text);
     assert!(app.dirty(), "not saved yet");
     assert!(app.status.starts_with("Opened mesh.dat"), "{}", app.status);
+}
+
+#[test]
+fn an_obj_from_another_program_is_scaled_and_turned_to_ldraw() {
+    let (mut app, a) = on_disk("import-obj", "a.dat", "0 A\n");
+    let dir = a.parent().unwrap().to_path_buf();
+    app.settings.import_folder = dir.join("work").display().to_string();
+    // A 8 mm square lying on the floor (y = 0) of a +Y up program, raised 8 mm.
+    let obj = dir.join("tile.obj");
+    std::fs::write(&obj, "o Tile\nusemtl Material.001\nv 0 8 0\nv 8 8 0\nv 8 8 8\nv 0 8 8\nf 1 4 3 2\n").unwrap();
+    app.ask_obj_import(&obj);
+    let o = app.obj_import.as_mut().expect("the import window opens");
+    assert_eq!((o.place.scale, o.place.up, o.place.to_origin), (2.5, ldps_core::import::ObjUp::PlusY, true), "millimetres, +Y up");
+    o.name = "3070".into();
+    // The window draws, and says the size the part will have.
+    let ctx = egui::Context::default();
+    let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1600.0, 1000.0))), ..Default::default() };
+    ctx.run_ui(raw, |ui| app.frame_ui(ui)).drop_without_applying_deltas();
+    assert!(app.obj_import.is_some(), "still open");
+    app.finish_obj_import();
+    assert_eq!(app.path.as_deref(), Some(dir.join("work").join("parts").join("3070.dat").as_path()));
+    // 20 LDU wide, centred, on Y = 0.
+    let quad = app.text.lines().find(|l| l.starts_with("4 ")).unwrap_or_else(|| panic!("{}", app.text));
+    let n: Vec<f64> = quad.split_whitespace().skip(2).map(|v| v.parse().unwrap()).collect();
+    for p in n.chunks(3) {
+        assert_eq!(p[0].abs(), 10.0, "{quad}");
+        assert_eq!(p[1], 0.0, "{quad}");
+        assert_eq!(p[2].abs(), 10.0, "{quad}");
+    }
+}
+
+#[test]
+fn an_obj_without_faces_is_not_imported() {
+    let (mut app, a) = on_disk("import-empty-obj", "a.dat", "0 A\n");
+    let obj = a.parent().unwrap().join("empty.obj");
+    std::fs::write(&obj, "v 0 0 0\n").unwrap();
+    app.ask_obj_import(&obj);
+    assert!(app.obj_import.is_none());
+    assert!(app.status.contains("has no faces"), "{}", app.status);
 }
 
 // ------------------------------------------------------------ Merge (M)

@@ -103,7 +103,7 @@ cargo run --release -p ldps-app -- path/to/part.dat
   while the window has focus (the library's files when it gets focus back),
   by modification time: no watcher runs.
 - **Drop files on the window:** `.dat`, `.ldr` and `.mpd` files open in
-  tabs; an `.obj` is imported as Import from LEGO instructions does.
+  tabs; an `.obj` opens the Import OBJ window (see below).
 - **Parts library:** search parts, primitives and subparts by name or title;
   double-click to insert a reference after the selection.
 - **Colours:** click to recolour the selection; right-click sets the colour
@@ -570,8 +570,29 @@ with the edger's angle, in the same undo step.
 - **File > Make a print in tex2ldraw** shows the prints of the open part's mould in tex2ldraw, starting it when it isn't running.
 - **One window.** Opening a file while Part Studio runs, or **Open in LDraw Part Studio** in tex2ldraw, opens it as a new tab in the window already open. Start with `--new-window` for a second window.
   - It asks for the work folder on the first import if none is set.
-- **Drop an `.obj` file** on the window to import any mesh the same way:
-  the part is named after the file and opens unsaved in the work folder.
+
+### Import OBJ
+
+**File > Import OBJ...**, or dropping an `.obj` file on the window, turns a
+mesh made in another program (Blender, a CAD program, a scan) into a new part,
+built as Import from LEGO instructions builds tex2ldraw's mesh: welded, a
+subpart per colour, flat triangle pairs joined into quads, edge and
+conditional lines by fold angle, faces wound counter-clockwise.
+
+A small window asks first:
+
+- **Part name:** the file name of the part, at first the OBJ's name.
+- **One unit is:** LDU, millimetres, centimetres, metres or inches, or a scale
+  typed in LDU (1 LDU = 0.4 mm).
+- **Up is:** -Y (LDraw), +Y (most programs) or +Z (CAD programs, and Blender
+  without its axis conversion). Turning the mesh never mirrors it.
+- **Centre on the origin, bottom on Y = 0.**
+
+It shows the size the part will have, in LDU and studs, so wrong units show
+before importing. An OBJ from tex2ldraw (with `usemtl ldraw_<code>`
+materials) starts as LDU and LDraw axes, as it is; any other starts as
+millimetres, +Y up, centred on the origin. The part opens unsaved in `parts/`
+of the import work folder, which is asked for once if not set.
 
 ### Build and Review
 
