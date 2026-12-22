@@ -646,7 +646,7 @@ impl App {
         // Subfiles open in tabs count as there, saved or not.
         let open: Vec<String> = (0..self.tabs.list.len())
             .filter(|&i| i != self.tabs.active)
-            .filter_map(|i| self.tabs.list[i].ref_name.as_deref().map(ldps_core::model::normalize_name).or_else(|| self.tab_path(i).and_then(|p| p.file_name()).map(|n| ldps_core::model::normalize_name(&n.to_string_lossy()))))
+            .filter_map(|i| self.tab_ref_name(i))
             .collect();
         let ctx = Context { file_name: name.as_deref(), base_dir: base_dir.as_deref(), library: self.library.as_deref(), open: &open };
         if checks {

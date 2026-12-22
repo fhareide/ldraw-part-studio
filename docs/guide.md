@@ -102,6 +102,12 @@ cargo run --release -p ldps-app -- path/to/part.dat
   Subfiles the part uses are read again too. It looks every two seconds
   while the window has focus (the library's files when it gets focus back),
   by modification time: no watcher runs.
+- **Your own library:** a part in a folder of your own with `parts` and `p`
+  (say `User/parts/mypart.dat`) finds the files in `User/p`, `User/p/48`,
+  `User/p/8`, `User/parts` and `User/parts/s`; there is nothing to set up.
+  References are looked for next to the part first, then in the LDraw library,
+  then in your own folders, so an official file wins over one of yours with the
+  same name unless yours is next to the part.
 - **Drop files on the window:** `.dat`, `.ldr` and `.mpd` files open in
   tabs; an `.obj` opens the Import OBJ window (see below).
 - **Parts library:** search parts, primitives and subparts by name or title;
@@ -131,7 +137,7 @@ cargo run --release -p ldps-app -- path/to/part.dat
   line modes show none; face dots show only in X-ray. Overlays > dots on all
   vertices shows them in every mode.
 - **Edit in place** (Tab, the header button after the select icons): a click
-  on a subfile of your own (open in a tab or next to the part; never a library
+  on a subfile of your own (open in a tab, next to the part or in your own library; never a library
   file or primitive) switches the editor to that file and selects there; the
   text editor, selection and undo follow, and the camera stays where it is.
   The subfile is drawn where its copy sits, with the rest of the part solid

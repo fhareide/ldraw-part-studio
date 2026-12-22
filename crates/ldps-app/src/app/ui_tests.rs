@@ -2325,3 +2325,123 @@ fn fix_all_inserts_missing_header_lines_and_fixes_old_forms() {
     assert!(text.contains("0 !LDRAW_ORG Unofficial_Part\n0 !LICENSE Licensed under CC BY 4.0 : see CAreadme.txt\n"), "{text}");
     assert!(text.contains("0 BFC NOCLIP\n") && text.contains("0 // a note\n"), "{text}");
 }
+
+// ------------------------------------------------------------ the user's own library
+
+const TRI: &str = "0 T\n3 16 0 0 0 1 0 0 0 1 0\n";
+
+fn write_file(path: &std::path::Path, text: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
+/// A main library in `LDraw`, and next to it the user's own folder `User`
+/// with a part that refers to `refs`. The app has the part open; also the
+/// `User` folder.
+fn user_library(tag: &str, refs: &[&str]) -> (App, PathBuf) {
+    let root = std::env::temp_dir().join(format!("ldps-user-lib-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    write_file(&root.join("LDraw/parts/3001.dat"), TRI);
+    write_file(&root.join("LDraw/p/stud.dat"), TRI);
+    let user = root.join("User");
+    let body: String = refs.iter().map(|r| format!("1 16 0 0 0 1 0 0 0 1 0 0 0 1 {r}\n")).collect();
+    write_file(&user.join("parts/mypart.dat"), &format!("0 My part\n{body}"));
+    std::fs::create_dir_all(user.join("p")).unwrap();
+    let lib = Library::open(&root.join("LDraw")).unwrap();
+    let mut app = App::bare(Settings::default(), Keymap::default(), Some(Arc::new(lib)), Dock::default(), None);
+    app.open(user.join("parts/mypart.dat"));
+    (app, user)
+}
+
+/// The problems about files not found, and what the 3D view lacks.
+fn not_found(app: &App) -> (Vec<&'static str>, Vec<String>) {
+    let codes = app.issues.iter().map(|i| i.code).filter(|c| matches!(*c, "missing-file" | "unsaved-subfile")).collect();
+    (codes, app.mesh.missing.clone())
+}
+
+const NONE_MISSING: (Vec<&str>, Vec<String>) = (vec![], vec![]);
+
+#[test]
+fn a_part_finds_the_files_of_its_own_library() {
+    let refs = ["stud.dat", "MyPrim.dat", "48\\myhi.dat", "8\\mylo.dat", "s\\mysub.dat", "other.dat"];
+    let (mut app, user) = user_library("find", &refs);
+    for f in ["p/myprim.dat", "p/48/myhi.dat", "p/8/mylo.dat", "parts/s/mysub.dat", "parts/other.dat"] {
+        write_file(&user.join(f), TRI);
+    }
+    app.open(user.join("parts/mypart.dat"));
+    assert_eq!(not_found(&app), NONE_MISSING);
+    assert_eq!(app.mesh.tris.len(), 6);
+    // Opened from the part it is the user's own file, not a locked one.
+    app.open_subfile(2);
+    assert_eq!(app.path.as_deref(), Some(user.join("p/myprim.dat").as_path()), "{}", app.status);
+    assert!(!app.tabs.current().locked);
+    // A subpart opened on its own finds them too.
+    write_file(&user.join("parts/s/mysub.dat"), "0 S\n1 16 0 0 0 1 0 0 0 1 0 0 0 1 myprim.dat\n1 16 0 0 0 1 0 0 0 1 0 0 0 1 48\\myhi.dat\n");
+    app.open_in_tab(user.join("parts/s/mysub.dat"));
+    assert_eq!(not_found(&app), NONE_MISSING);
+}
+
+#[test]
+fn the_official_file_wins_over_one_in_the_users_p_folder() {
+    let (mut app, user) = user_library("order", &["stud.dat"]);
+    write_file(&user.join("p/stud.dat"), &format!("{TRI}3 16 0 0 0 2 0 0 0 2 0\n"));
+    app.open(user.join("parts/mypart.dat"));
+    assert_eq!(app.mesh.tris.len(), 1, "the official stud, with one triangle");
+}
+
+#[test]
+fn a_missing_file_that_turns_up_in_a_library_clears_the_error() {
+    let (mut app, user) = user_library("later", &["mine.dat", "new.dat"]);
+    assert_eq!(not_found(&app), (vec!["missing-file"; 2], vec!["mine.dat".into(), "new.dat".into()]));
+    // Saved by another program in the user's library, and in the main one.
+    write_file(&user.join("p/mine.dat"), TRI);
+    write_file(&user.join("../LDraw/p/new.dat"), TRI);
+    app.check_disk(false);
+    assert_eq!(not_found(&app), NONE_MISSING);
+    assert_eq!(app.mesh.tris.len(), 2);
+}
+
+#[test]
+fn a_missing_file_opened_in_a_tab_is_drawn_and_not_an_error() {
+    let (mut app, user) = user_library("open", &["mine.dat", "48\\hi.dat"]);
+    let part = app.tabs.current().id;
+    // Kept where the part does not look.
+    let away = user.join("../elsewhere");
+    write_file(&away.join("mine.dat"), TRI);
+    write_file(&away.join("48/hi.dat"), TRI);
+    app.open_in_tab(away.join("mine.dat"));
+    app.open_in_tab(away.join("48/hi.dat"));
+    app.activate(app.tabs.index_of(part).unwrap());
+    assert_eq!(not_found(&app), (vec!["unsaved-subfile"; 2], vec![]));
+    assert_eq!(app.mesh.tris.len(), 2, "drawn from the tabs");
+    let said = &app.issues.iter().find(|i| i.code == "unsaved-subfile").unwrap().message;
+    assert!(!said.contains("not saved yet"), "both are saved: {said}");
+    // The part opens it from where it is.
+    app.open_subfile(1);
+    assert!(app.path.as_deref().unwrap().ends_with("mine.dat"), "{}", app.status);
+    app.activate(app.tabs.index_of(part).unwrap());
+    // Saved in the user's p folder, the note goes too.
+    let i = (0..app.tabs.list.len()).find(|&i| app.tab_path(i).is_some_and(|p| p.ends_with("mine.dat"))).unwrap();
+    app.activate(i);
+    app.path = Some(user.join("p/mine.dat"));
+    assert!(app.save(false));
+    app.activate(app.tabs.index_of(part).unwrap());
+    assert_eq!(not_found(&app).0, ["unsaved-subfile"], "only 48\\hi.dat is left");
+}
+
+#[test]
+fn saving_a_new_subfile_with_its_part_clears_the_note() {
+    let (mut app, user) = user_library("save", &["s\\new.dat"]);
+    let part = app.tabs.current().id;
+    let path = user.join("parts/s/new.dat");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    app.new_subfile_tab("s\\new.dat", path.clone(), TRI.into(), Some(1));
+    app.activate(app.tabs.index_of(part).unwrap());
+    assert_eq!(not_found(&app), (vec!["unsaved-subfile"], vec![]));
+    app.toggle_fold(1);
+    // As Ctrl+S does: the part, then what is unfolded in it.
+    assert!(app.save(false));
+    app.save_unfolded();
+    assert!(path.is_file(), "{}", app.status);
+    assert_eq!(not_found(&app), NONE_MISSING);
+}
