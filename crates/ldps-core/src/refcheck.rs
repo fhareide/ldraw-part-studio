@@ -305,11 +305,11 @@ fn flat_fix(r: &SubfileRef, k: usize, c: f64, f: impl Fn(f64) -> f64) -> Subfile
     let mut out = r.clone();
     let exact = |v: f64| if (v - v.round()).abs() < 1e-12 { Dec::from_int(v.round() as i64) } else { dec(v) };
     let mut pos = r.pos.f();
-    for row in 0..3 {
+    for (row, at) in pos.iter_mut().enumerate() {
         let old = r.mat[3 * row + k].to_f64();
         let new = f(old);
         out.mat[3 * row + k] = exact(new);
-        pos[row] += (old - new) * c;
+        *at += (old - new) * c;
     }
     if c != 0.0 {
         out.pos = Vertex::new(exact(pos[0]), exact(pos[1]), exact(pos[2]));
