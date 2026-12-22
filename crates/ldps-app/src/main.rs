@@ -53,7 +53,10 @@ fn main() -> eframe::Result {
             .with_icon(logo_icon()),
         ..Default::default()
     };
-    eframe::run_native("LDraw Part Studio", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, files, allow_agents, instance)))))
+    let r = eframe::run_native("LDraw Part Studio", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, files, allow_agents, instance)))));
+    // An update that is in place starts now that this window is gone.
+    app::update::relaunch();
+    r
 }
 
 /// The logo (`assets/logo/icon-256.png`, made by `tools/icons`), for the title bar, the taskbar

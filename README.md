@@ -56,6 +56,10 @@ Download the latest build from
   the app and choose Open, because it is not notarized.
 - **Linux:** a tar.gz.
 
+The app tells you when a newer version is out and updates itself when you click
+**Update now**. On macOS, move it to Applications first. (0.5.0 and older can't:
+download the next version by hand.)
+
 You also need the [LDraw parts library](https://library.ldraw.org/updates?latest).
 The app looks for it in `Documents/LDraw` or `$LDRAWDIR`; you can set another
 folder in Settings.

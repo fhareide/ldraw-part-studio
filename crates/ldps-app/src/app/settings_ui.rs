@@ -34,6 +34,7 @@ const ITEMS: &[(Page, &str, &str)] = &[
     (Page::General, "Author user name", "header username ldraw.org"),
     (Page::General, "License", "license header ca cc by"),
     (Page::General, "Reopen the last file", "startup start restore"),
+    (Page::General, "Check for updates", "new version release upgrade startup"),
     (Page::General, "Autosave every", "recovery backup minutes crash"),
     (Page::Appearance, "Theme", "dark light mode colour scheme"),
     (Page::Appearance, "Interface scale", "zoom size bigger smaller dpi font"),
@@ -216,6 +217,9 @@ fn page_general(ui: &mut Ui, d: &mut Settings, f: &str) {
     section(ui, "Files", |ui| {
         row(ui, f, "Reopen the last file", "At start, open the file you had open last.", |ui| {
             ui.checkbox(&mut d.reopen_last_file, "");
+        });
+        row(ui, f, "Check for updates", "At start, at most once a day, ask GitHub if there is a newer version. Nothing else is sent.", |ui| {
+            ui.checkbox(&mut d.check_updates, "");
         });
         row(ui, f, "Autosave every", "Keep a recovery copy of unsaved changes. 0 turns it off.", |ui| {
             num(ui, &mut d.autosave_minutes, 0..=60, 0.1, " min");
@@ -454,6 +458,7 @@ fn reset_page(page: Page, d: &mut Settings, km: &mut Keymap) {
             d.author_user = def.author_user;
             d.default_license = def.default_license;
             d.reopen_last_file = def.reopen_last_file;
+            d.check_updates = def.check_updates;
             d.allow_agents = def.allow_agents;
             d.autosave_minutes = def.autosave_minutes;
         }
@@ -538,6 +543,7 @@ fn copy_page(page: Page, src: &Settings, dst: &mut Settings) {
             dst.author_user = s.author_user;
             dst.default_license = s.default_license;
             dst.reopen_last_file = s.reopen_last_file;
+            dst.check_updates = s.check_updates;
             dst.allow_agents = s.allow_agents;
             dst.autosave_minutes = s.autosave_minutes;
         }

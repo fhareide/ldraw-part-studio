@@ -130,6 +130,8 @@ pub(super) struct Release {
     pub size: u64,
     url: String,
     sha256: String,
+    /// What the release says about itself (Markdown).
+    pub notes: String,
 }
 
 /// Why this system gets no download, if it doesn't.
@@ -156,10 +158,15 @@ pub(super) fn curl() -> std::process::Command {
     c
 }
 
-/// Ask GitHub for the latest release.
+/// Ask GitHub for the latest tex2ldraw.
 pub(super) fn latest() -> Result<Release, String> {
+    latest_of(REPO, "tex2ldraw")
+}
+
+/// Ask GitHub for the latest release of `name` in `repo`.
+pub(super) fn latest_of(repo: &str, name: &str) -> Result<Release, String> {
     let out = curl()
-        .arg(format!("https://api.github.com/repos/{REPO}/releases/latest"))
+        .arg(format!("https://api.github.com/repos/{repo}/releases/latest"))
         .stdin(std::process::Stdio::null())
         .output()
         .map_err(|e| format!("Could not run curl to reach GitHub: {e}"))?;
@@ -167,11 +174,11 @@ pub(super) fn latest() -> Result<Release, String> {
         return Err(format!("GitHub did not answer: {}", String::from_utf8_lossy(&out.stderr).trim()));
     }
     let v: Value = serde_json::from_slice(&out.stdout).map_err(|_| "GitHub's answer was not understood".to_string())?;
-    pick_asset(&v)
+    pick_asset(&v, repo, name)
 }
 
 /// The file for this system in a release, as GitHub's API gives it.
-fn pick_asset(v: &Value) -> Result<Release, String> {
+fn pick_asset(v: &Value, repo: &str, what: &str) -> Result<Release, String> {
     let want = if cfg!(windows) {
         "windows"
     } else if cfg!(target_os = "macos") {
@@ -183,16 +190,16 @@ fn pick_asset(v: &Value) -> Result<Release, String> {
     let a = v["assets"]
         .as_array()
         .and_then(|a| a.iter().find(|a| a["name"].as_str().is_some_and(|n| n.to_lowercase().contains(want))))
-        .ok_or_else(|| format!("tex2ldraw {version} has no download for this system"))?;
+        .ok_or_else(|| format!("{what} {version} has no download for this system"))?;
     let url = a["browser_download_url"].as_str().unwrap_or("").to_string();
-    if !url.starts_with(&format!("https://github.com/{REPO}/releases/download/")) {
-        return Err("The download is not where tex2ldraw's releases are".into());
+    if !url.starts_with(&format!("https://github.com/{repo}/releases/download/")) {
+        return Err(format!("The download is not where {what}'s releases are"));
     }
     let sha256 = a["digest"].as_str().and_then(|d| d.strip_prefix("sha256:")).unwrap_or("").to_lowercase();
     if sha256.len() != 64 {
         return Err("GitHub gives no checksum for the download, so it can't be checked".into());
     }
-    Ok(Release { version, name: a["name"].as_str().unwrap_or("").to_string(), size: a["size"].as_u64().unwrap_or(0), url, sha256 })
+    Ok(Release { version, name: a["name"].as_str().unwrap_or("").to_string(), size: a["size"].as_u64().unwrap_or(0), url, sha256, notes: v["body"].as_str().unwrap_or("").to_string() })
 }
 
 /// A download under way.
@@ -233,10 +240,21 @@ fn install(rel: &Release, done: &AtomicU64, cancel: &AtomicBool, ctx: &eframe::e
     let dir = download_dir();
     std::fs::create_dir_all(&dir).map_err(|e| format!("Could not make {}: {e}", dir.display()))?;
     let file = dir.join(format!("{}.part", rel.name));
+    fetch(rel, &file, done, cancel, ctx)?;
+    let r = unpack(&file, &dir);
     let _ = std::fs::remove_file(&file);
+    r?;
+    std::fs::write(dir.join("version.txt"), &rel.version).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Download a release's file to `file` and check it; none is left when that
+/// fails or is cancelled.
+pub(super) fn fetch(rel: &Release, file: &Path, done: &AtomicU64, cancel: &AtomicBool, ctx: &eframe::egui::Context) -> Result<(), String> {
+    let _ = std::fs::remove_file(file);
     let mut child = curl()
         .arg("-o")
-        .arg(&file)
+        .arg(file)
         .arg(&rel.url)
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped())
@@ -246,10 +264,10 @@ fn install(rel: &Release, done: &AtomicU64, cancel: &AtomicBool, ctx: &eframe::e
         if cancel.load(Ordering::Relaxed) {
             let _ = child.kill();
             let _ = child.wait();
-            let _ = std::fs::remove_file(&file);
+            let _ = std::fs::remove_file(file);
             return Err("Download cancelled".into());
         }
-        done.store(std::fs::metadata(&file).map_or(0, |m| m.len()), Ordering::Relaxed);
+        done.store(std::fs::metadata(file).map_or(0, |m| m.len()), Ordering::Relaxed);
         ctx.request_repaint();
         match child.try_wait() {
             Ok(Some(status)) => {
@@ -258,7 +276,7 @@ fn install(rel: &Release, done: &AtomicU64, cancel: &AtomicBool, ctx: &eframe::e
                     if let Some(mut e) = child.stderr.take() {
                         let _ = e.read_to_string(&mut err);
                     }
-                    let _ = std::fs::remove_file(&file);
+                    let _ = std::fs::remove_file(file);
                     return Err(format!("The download failed: {}", err.trim()));
                 }
                 break;
@@ -267,16 +285,9 @@ fn install(rel: &Release, done: &AtomicU64, cancel: &AtomicBool, ctx: &eframe::e
             Err(e) => return Err(format!("The download failed: {e}")),
         }
     }
-    let check = check_file(&file, rel.size, &rel.sha256);
-    if let Err(e) = check {
-        let _ = std::fs::remove_file(&file);
-        return Err(e);
-    }
-    let r = unpack(&file, &dir);
-    let _ = std::fs::remove_file(&file);
-    r?;
-    std::fs::write(dir.join("version.txt"), &rel.version).map_err(|e| e.to_string())?;
-    Ok(())
+    check_file(file, rel.size, &rel.sha256).inspect_err(|_| {
+        let _ = std::fs::remove_file(file);
+    })
 }
 
 /// The file is whole and is what GitHub says it is.
@@ -302,13 +313,36 @@ fn check_file(path: &Path, size: u64, sha256: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn run(cmd: &mut std::process::Command) -> Result<(), String> {
+pub(super) fn run(cmd: &mut std::process::Command) -> Result<(), String> {
     let out = cmd.output().map_err(|e| format!("Could not run {:?}: {e}", cmd.get_program()))?;
     if out.status.success() {
         Ok(())
     } else {
         Err(format!("{:?} failed: {}", cmd.get_program(), String::from_utf8_lossy(&out.stderr).trim()))
     }
+}
+
+/// Copy the app in a disk image to `dest` (a path ending in `.app`).
+pub(super) fn copy_app(dmg: &Path, dest: &Path) -> Result<(), String> {
+    let mount = std::env::temp_dir().join(format!("ldps-dmg-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&mount);
+    run(std::process::Command::new("hdiutil").args(["attach", "-nobrowse", "-readonly", "-noautoopen", "-mountpoint"]).arg(&mount).arg(dmg))?;
+    let r = (|| {
+        let app = std::fs::read_dir(&mount)
+            .map_err(|e| e.to_string())?
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| p.extension().is_some_and(|x| x == "app"))
+            .ok_or("The download holds no app")?;
+        let _ = std::fs::remove_dir_all(dest);
+        run(std::process::Command::new("ditto").arg(&app).arg(dest))?;
+        // this app's own checked download: no "downloaded from the internet" question
+        let _ = std::process::Command::new("xattr").args(["-dr", "com.apple.quarantine"]).arg(dest).output();
+        Ok::<(), String>(())
+    })();
+    let _ = std::process::Command::new("hdiutil").args(["detach", "-force"]).arg(&mount).output();
+    let _ = std::fs::remove_dir(&mount);
+    r
 }
 
 /// Put the downloaded file's program in `dir`, in place of any older one.
@@ -323,29 +357,7 @@ fn unpack(file: &Path, dir: &Path) -> Result<(), String> {
         }
         std::fs::rename(file, &exe).map_err(|e| e.to_string())
     } else if cfg!(target_os = "macos") {
-        let mount = std::env::temp_dir().join(format!("ldps-tex2ldraw-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&mount);
-        run(std::process::Command::new("hdiutil")
-            .args(["attach", "-nobrowse", "-readonly", "-noautoopen", "-mountpoint"])
-            .arg(&mount)
-            .arg(file))?;
-        let r = (|| {
-            let app = std::fs::read_dir(&mount)
-                .map_err(|e| e.to_string())?
-                .flatten()
-                .map(|e| e.path())
-                .find(|p| p.extension().is_some_and(|x| x == "app"))
-                .ok_or("The download holds no tex2ldraw app")?;
-            let dest = dir.join("tex2ldraw.app");
-            let _ = std::fs::remove_dir_all(&dest);
-            run(std::process::Command::new("ditto").arg(&app).arg(&dest))?;
-            // this app's own checked download: no "downloaded from the internet" question
-            let _ = std::process::Command::new("xattr").args(["-dr", "com.apple.quarantine"]).arg(&dest).output();
-            Ok::<(), String>(())
-        })();
-        let _ = std::process::Command::new("hdiutil").args(["detach", "-force"]).arg(&mount).output();
-        let _ = std::fs::remove_dir(&mount);
-        r
+        copy_app(file, &dir.join("tex2ldraw.app"))
     } else {
         let work = dir.join("unpack");
         let _ = std::fs::remove_dir_all(&work);
@@ -366,7 +378,7 @@ fn unpack(file: &Path, dir: &Path) -> Result<(), String> {
 }
 
 /// The first file called `name` in `dir` or below.
-fn find_named(dir: &Path, name: &str) -> Option<PathBuf> {
+pub(super) fn find_named(dir: &Path, name: &str) -> Option<PathBuf> {
     for e in std::fs::read_dir(dir).ok()?.flatten() {
         let p = e.path();
         if p.is_dir() {
@@ -471,7 +483,7 @@ mod tests {
                  "browser_download_url": "https://github.com/fhareide/tex2ldraw-releases/releases/download/v0.32.0/tex2ldraw-0.32.0-windows.exe"}
             ]
         });
-        let r = pick_asset(&v).unwrap();
+        let r = pick_asset(&v, REPO, "tex2ldraw").unwrap();
         assert_eq!(r.version, "0.32.0");
         let want = if cfg!(windows) {
             "windows"
@@ -486,7 +498,7 @@ mod tests {
         for a in bad["assets"].as_array_mut().unwrap() {
             a["browser_download_url"] = "https://example.com/tex2ldraw".into();
         }
-        assert!(pick_asset(&bad).is_err());
+        assert!(pick_asset(&bad, REPO, "tex2ldraw").is_err());
     }
 
     #[test]

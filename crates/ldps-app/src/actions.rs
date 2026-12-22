@@ -237,6 +237,7 @@ actions! {
 
     Shortcuts: "Keyboard shortcuts", "Help", k(NONE, Key::F12);
     LdrawSpec: "LDraw file format specification", "Help", None;
+    CheckUpdates: "Check for updates...", "Help", None;
     About: "About LDraw Part Studio", "Help", None;
 }
 

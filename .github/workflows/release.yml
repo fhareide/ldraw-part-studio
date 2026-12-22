@@ -88,6 +88,9 @@ jobs:
 
       - name: Package (macOS)
         if: runner.os == 'macOS'
+        env:
+          MACOS_SIGN_P12: ${{ secrets.MACOS_SIGN_P12 }}
+          MACOS_SIGN_PASSWORD: ${{ secrets.MACOS_SIGN_PASSWORD }}
         run: |
           app="dist/LDraw Part Studio.app"
           mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
@@ -121,8 +124,8 @@ jobs:
           </dict>
           </plist>
           EOF
-          # Ad-hoc signature: not notarized, so the first launch needs right-click > Open.
-          codesign --force --deep --sign - "$app"
+          # Not notarized, so the first launch needs right-click > Open.
+          tools/sign_macos.sh "$app"
           hdiutil create -volname "LDraw Part Studio" -srcfolder "$app" -ov -format UDZO "dist/$PKG.dmg"
           echo "ASSET=dist/$PKG.dmg" >> "$GITHUB_ENV"
 

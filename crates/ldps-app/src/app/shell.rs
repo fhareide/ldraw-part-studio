@@ -28,6 +28,8 @@ pub struct ShellState {
     /// middle goes this frame.
     switch_w: f32,
     switch_x: f32,
+    /// The width of the version (and a waiting update) at the right, last frame.
+    version_w: f32,
 }
 
 #[derive(Default)]
@@ -283,6 +285,7 @@ impl App {
                     self.menu_item(ui, a);
                 }
                 ui.separator();
+                self.menu_item(ui, CheckUpdates);
                 self.menu_item(ui, About);
             });
             // The switch goes in the middle when it fits there; else just
@@ -291,11 +294,16 @@ impl App {
             let menus = help.response.rect.right() + 8.0;
             let bar = ui.max_rect();
             let sw = if self.shell.switch_w > 0.0 { self.shell.switch_w } else { 180.0 };
-            let compact = bar.right() - menus < sw + 230.0 + 16.0;
+            let ver = self.shell.version_w;
+            let compact = bar.right() - menus < sw + ver + 230.0 + 16.0;
             let search = if compact { 36.0 } else { 230.0 };
             let mid = bar.center().x;
-            self.shell.switch_x = if mid - sw / 2.0 >= menus && mid + sw / 2.0 + 8.0 <= bar.right() - search { mid } else { menus + sw / 2.0 };
+            self.shell.switch_x = if mid - sw / 2.0 >= menus && mid + sw / 2.0 + 8.0 <= bar.right() - ver - search { mid } else { menus + sw / 2.0 };
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let right = ui.cursor().right();
+                ui.label(RichText::new(concat!("v", env!("CARGO_PKG_VERSION"))).weak()).on_hover_text("The version of LDraw Part Studio");
+                self.update_button(ui);
+                self.shell.version_w = right - ui.cursor().right();
                 // Looks like a search field; opens the command palette.
                 let key = self.keymap.text(CommandPalette);
                 let text = if compact { RichText::new("🔍").weak() } else { RichText::new(format!("🔍  Search commands      {key}")).weak() };

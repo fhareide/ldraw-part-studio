@@ -171,6 +171,11 @@ pub struct Settings {
     pub tex2ldraw_command: String,
     /// Where imported parts are saved: parts/ and parts/s/ inside it.
     pub import_folder: String,
+
+    /// Ask GitHub for a newer release at start, at most once a day.
+    pub check_updates: bool,
+    /// A version not to be told about at start.
+    pub skip_update: String,
 }
 
 impl Default for Settings {
@@ -242,6 +247,8 @@ impl Default for Settings {
             rectifier_flat_deg: 0.5,
             tex2ldraw_command: String::new(),
             import_folder: String::new(),
+            check_updates: true,
+            skip_update: String::new(),
         }
     }
 }
@@ -256,6 +263,10 @@ fn app_folder(base: &std::path::Path) -> PathBuf {
 /// The folder for settings, layout and autosaves: `%APPDATA%\LDraw Part Studio`,
 /// `~/Library/Application Support/LDraw Part Studio` or `$XDG_CONFIG_HOME/ldraw-part-studio`.
 pub fn config_dir() -> PathBuf {
+    // Tests keep to a folder of their own, not the settings of whoever runs them.
+    if cfg!(test) {
+        return std::env::temp_dir().join(format!("ldps-test-config-{}", std::process::id()));
+    }
     let env = |k: &str| std::env::var_os(k).map(PathBuf::from);
     let base = if cfg!(windows) {
         env("APPDATA").unwrap_or_else(std::env::temp_dir)

@@ -693,6 +693,21 @@ check their pixels: no back faces showing on a closed part, edges whole where a
 stud meets a face seen at a glancing angle, hidden edges staying hidden. They
 pass with a note on a machine without a GPU.
 
+## Updates
+
+At start, at most once a day, Part Studio asks GitHub if there is a newer
+version (Settings > General > Check for updates turns this off; **Help > Check
+for updates** asks at once). When there is one, a dialog shows what is new:
+
+- **Update now** downloads it, checks it against GitHub's checksum and puts it
+  in place of this version. **Restart now** then starts it with your files open.
+- **Later** closes the dialog; the button next to the version, at the right of
+  the menu bar, opens it again.
+- **Skip this version** stops the notice until the next version.
+
+On macOS the app has to be in Applications (or another folder you can write
+to), not on the disk image. Where it can't update itself the dialog says why.
+
 ## AI agents (MCP)
 
 An AI agent such as Claude Code can work in the open window, as Kinebrick

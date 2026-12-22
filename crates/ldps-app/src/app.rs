@@ -14,6 +14,7 @@ mod obj_import;
 mod clipboard;
 mod bi_index;
 mod t2l;
+pub mod update;
 mod construct;
 mod disk;
 mod draw;
@@ -169,6 +170,7 @@ pub struct App {
     tabs: tabs::Tabs,
     /// Files changed on disk by other programs (`disk.rs`).
     disk: disk::DiskState,
+    updates: update::UpdateState,
 }
 
 fn new_part(s: &Settings) -> String {
@@ -218,6 +220,7 @@ impl App {
             None => "No LDraw library found: set it in Settings > General".into(),
         };
         app.set_status(lib);
+        app.update_at_start(&cc.egui_ctx);
         app
     }
 
@@ -253,6 +256,7 @@ impl App {
             review: Default::default(),
             other_dock: None,
             instance: None,
+            updates: Default::default(),
             version: 0,
             build_ms: 0.0,
             library,
@@ -1205,6 +1209,7 @@ impl App {
                 self.bi.found = None; // looked for again: it may have been installed since
             }
             Action::LdrawSpec => ctx.open_url(egui::OpenUrl::new_tab("https://www.ldraw.org/article/218.html")),
+            Action::CheckUpdates => self.check_for_update(ctx),
             Action::About => self.shell.show_about = true,
         }
     }
@@ -1474,6 +1479,7 @@ impl App {
             }
         }
         if self.allow_close || self.shell.close_now {
+            self.update_on_close();
             self.dock.save_if_changed(true);
             let _ = self.settings.save();
             if self.shell.close_now {
@@ -1501,6 +1507,7 @@ impl App {
         });
 
         self.dialogs(&ctx);
+        self.update_dialog(&ctx);
         self.disk_frame(&ctx);
         self.import_dialog(&ctx);
         self.obj_import_dialog(&ctx);
