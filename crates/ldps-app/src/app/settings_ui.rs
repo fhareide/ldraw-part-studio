@@ -154,7 +154,7 @@ fn page_general(ui: &mut Ui, d: &mut Settings, f: &str) {
             ui,
             f,
             "LDraw library folder",
-            "The folder with parts/ and p/. Empty finds it automatically (LDRAWDIR, then common places).",
+            "The folder with parts/ and p/. Empty finds it automatically (LDRAWDIR, then common places). Parts in a folder of your own also find the files in its parts/ and p/.",
             |ui| {
                 if ui.button("Browse...").clicked()
                     && let Some(p) = rfd::FileDialog::new().pick_folder()

@@ -7,7 +7,7 @@
 
 use crate::check::{Issue, Severity};
 use crate::decimal::Dec;
-use crate::library::Library;
+use crate::library::{Library, locate};
 use crate::model::{Document, Kind, SubfileRef, TextEdit, Vertex, format_kind, normalize_name};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::path::{Path, PathBuf};
@@ -100,24 +100,25 @@ pub(crate) struct Subfiles<'a> {
     /// Names the checked file is known by, normalised.
     own: Vec<String>,
     found: FxHashMap<String, Option<(PathBuf, Arc<Info>)>>,
+    /// Bounds of files with a subfile missing: for this check only, as the
+    /// subfile may turn up.
+    partial: FxHashMap<PathBuf, Option<Bounds>>,
     /// Files that do not lead back to the checked file.
     no_way_back: FxHashSet<PathBuf>,
 }
 
 impl<'a> Subfiles<'a> {
     pub(crate) fn new(library: Option<&'a Library>, base_dir: Option<&'a Path>, own: Vec<String>) -> Self {
-        Subfiles { library, base_dir, own, found: Default::default(), no_way_back: Default::default() }
+        Subfiles { library, base_dir, own, found: Default::default(), partial: Default::default(), no_way_back: Default::default() }
     }
 
-    /// The file a name refers to, as the 3D view finds it: next to the
-    /// checked file first, then in the library.
+    /// The file a name refers to, as the 3D view finds it.
     fn get(&mut self, name: &str) -> Option<(PathBuf, Arc<Info>)> {
         let key = normalize_name(name);
         if let Some(f) = self.found.get(&key) {
             return f.clone();
         }
-        let local = self.base_dir.map(|d| d.join(key.replace('/', std::path::MAIN_SEPARATOR_STR))).filter(|p| p.is_file());
-        let path = local.or_else(|| self.library.and_then(|l| l.resolve(&key)).map(Path::to_path_buf));
+        let path = locate(self.library, self.base_dir, &key).map(|l| l.path);
         let found = path.and_then(|p| load(&p).map(|i| (p, i)));
         self.found.insert(key, found.clone());
         found
@@ -128,6 +129,9 @@ impl<'a> Subfiles<'a> {
         let key = (self.base_dir.map(Path::to_path_buf), path.to_path_buf());
         if let Some(b) = CACHE.lock().unwrap().bounds.get(&key) {
             return *b;
+        }
+        if let Some(b) = self.partial.get(path) {
+            return (*b, false);
         }
         if stack.iter().any(|p| p == path) {
             return (None, false);
@@ -150,7 +154,11 @@ impl<'a> Subfiles<'a> {
             }
         }
         stack.pop();
-        CACHE.lock().unwrap().bounds.insert(key, (b, complete));
+        if complete {
+            CACHE.lock().unwrap().bounds.insert(key, (b, complete));
+        } else {
+            self.partial.insert(path.to_path_buf(), b);
+        }
         (b, complete)
     }
 

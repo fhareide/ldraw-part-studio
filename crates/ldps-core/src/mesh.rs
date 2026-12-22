@@ -8,7 +8,7 @@
 
 use crate::colours::{Colours, Rgba};
 use crate::disk::{FileStamp, stamp};
-use crate::library::Library;
+use crate::library::{Library, locate, next_to, places};
 use crate::model::{Colour, Document, Kind, SubfileRef, normalize_name};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -272,16 +272,19 @@ pub fn ray_triangle(o: P3, d: P3, t: &[P3; 3]) -> Option<f64> {
 #[derive(Default)]
 pub struct SubfileCache {
     docs: HashMap<(Option<PathBuf>, String), Option<Arc<Document>>>,
-    /// Each file read, how it was on disk then, whether it lies next to the
-    /// part (not in the library), and the entries made from it.
+    /// Each file read, how it was on disk then, whether it is the user's own
+    /// (not in the library), and the entries made from it.
     read: HashMap<PathBuf, (Option<FileStamp>, bool, Vec<CacheKey>)>,
-    /// Subfiles not found, and where one next to the part would be.
-    missing: Vec<(CacheKey, Option<PathBuf>)>,
+    /// Subfiles not found, and everywhere they are looked for.
+    missing: Vec<(CacheKey, Vec<PathBuf>)>,
 }
 
+/// The reference name, with the file's path for one next to the part, the
+/// folder of the part for one found around it (or not at all), and None for
+/// one in the library.
 type CacheKey = (Option<PathBuf>, String);
 
-/// A parsed subfile, and whether it lies next to the part (not in the library).
+/// A parsed subfile, and whether it is the user's own (not in the library).
 type Found = (Arc<Document>, bool);
 
 impl SubfileCache {
@@ -294,24 +297,34 @@ impl SubfileCache {
     fn get(&mut self, lib: Option<&Library>, base_dir: Option<&Path>, name: &str) -> Option<Found> {
         let key = normalize_name(name);
         // Files next to the edited file take priority over the library.
-        let local = base_dir.map(|d| d.join(key.replace('/', std::path::MAIN_SEPARATOR_STR)));
-        let cache_key = (local.clone().filter(|p| p.is_file()), key.clone());
-        let is_local = cache_key.0.is_some();
-        if let Some(d) = self.docs.get(&cache_key) {
-            return d.clone().map(|d| (d, is_local));
+        let near = next_to(base_dir, &key);
+        let near_key = near.map(|p| (Some(p), key.clone()));
+        let lib_key = (None, key.clone());
+        // Found around the part, or not at all: that depends on its folder.
+        let own_key = (Some(base_dir.unwrap_or(Path::new("")).to_path_buf()), key.clone());
+        if let Some(k) = &near_key {
+            if let Some(d) = self.docs.get(k) {
+                return d.clone().map(|d| (d, true));
+            }
+        } else if let Some(Some(d)) = self.docs.get(&lib_key) {
+            return Some((d.clone(), false));
+        } else if let Some(d) = self.docs.get(&own_key) {
+            return d.clone().map(|d| (d, true));
         }
-        let path = local.clone().filter(|p| p.is_file()).or_else(|| lib.and_then(|l| l.resolve(&key)).map(Path::to_path_buf));
-        let doc = path.as_ref().and_then(|p| {
-            let st = stamp(p);
-            let bytes = std::fs::read(p).ok()?;
-            self.read.entry(p.clone()).or_insert((st, is_local, vec![])).2.push(cache_key.clone());
-            Some(Arc::new(Document::from_bytes(&bytes)))
+        let read = locate(lib, base_dir, &key).and_then(|l| {
+            let st = stamp(&l.path);
+            Some((Arc::new(Document::from_bytes(&std::fs::read(&l.path).ok()?)), st, l))
         });
-        if doc.is_none() {
-            self.missing.push((cache_key.clone(), local));
-        }
-        self.docs.insert(cache_key, doc.clone());
-        doc.map(|d| (d, is_local))
+        let Some((doc, st, at)) = read else {
+            let k = near_key.unwrap_or(own_key);
+            self.missing.push((k.clone(), places(lib, base_dir, &key)));
+            self.docs.insert(k, None);
+            return None;
+        };
+        let k = near_key.unwrap_or(if at.own { own_key } else { lib_key });
+        self.read.entry(at.path).or_insert((st, at.own, vec![])).2.push(k.clone());
+        self.docs.insert(k, Some(doc.clone()));
+        Some((doc, at.own))
     }
 
     /// Forget the subfiles changed or deleted on disk since they were read,
@@ -324,10 +337,10 @@ impl SubfileCache {
             .filter(|(p, (st, local, _))| (library || *local) && stamp(p) != *st)
             .map(|(p, _)| p.clone())
             .collect();
-        // A missing subfile that is now next to the part.
+        // A missing subfile that is now where the part looks for it.
         let mut found = 0;
-        self.missing.retain(|(k, local)| {
-            let now = local.as_ref().is_some_and(|p| p.is_file());
+        self.missing.retain(|(k, places)| {
+            let now = places.iter().any(|p| p.is_file());
             if now {
                 self.docs.remove(k);
                 found += 1;

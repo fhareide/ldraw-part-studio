@@ -13,6 +13,7 @@
 
 use super::*;
 use crate::viewport::Camera;
+use ldps_core::library::locate;
 use ldps_core::mesh::Focus;
 use ldps_core::model::{Kind, normalize_name};
 use std::collections::HashSet;
@@ -336,8 +337,36 @@ impl App {
         })
     }
 
+    /// The file the part at the top of this tab's tree refers to by `name`,
+    /// and whether it is a library file. One found nowhere may be open in a
+    /// tab from somewhere else.
+    pub(super) fn locate_subfile(&self, name: &str) -> Option<(PathBuf, bool)> {
+        let root = self.tabs.index_of(self.tabs.tree_id()).unwrap_or(self.tabs.active);
+        let base = base_dir(self.tab_path(root), None);
+        if let Some(l) = locate(self.library.as_deref(), base.as_deref(), name) {
+            return Some((l.path, !l.own));
+        }
+        let i = (0..self.tabs.list.len()).find(|&i| i != root && self.tab_ref_name(i).as_deref() == Some(name))?;
+        Some((self.tab_path(i)?.to_path_buf(), self.tabs.list[i].locked))
+    }
+
+    /// The name a part refers to an open file by (normalised): the one it was
+    /// opened with, or from its path, with the folder for `s/`, `48/` and `8/`.
+    pub(super) fn tab_ref_name(&self, i: usize) -> Option<String> {
+        if let Some(n) = &self.tabs.list[i].ref_name {
+            return Some(normalize_name(n));
+        }
+        let path = self.tab_path(i)?;
+        let file = normalize_name(&path.file_name()?.to_string_lossy());
+        let dir = path.parent().and_then(Path::file_name).map(|d| normalize_name(&d.to_string_lossy()));
+        Some(match dir.as_deref() {
+            Some(d @ ("s" | "48" | "8")) => format!("{d}/{file}"),
+            _ => file,
+        })
+    }
+
     /// The text of a subfile the current file refers to: an open tab first,
-    /// then the file next to the part, then the library.
+    /// then the file on disk.
     pub(super) fn subfile_document(&self, file: &str) -> Option<Document> {
         let name = normalize_name(file);
         if let Some(t) = self.tabs.list.iter().find(|t| t.ref_name.as_deref() == Some(name.as_str())) {
@@ -346,10 +375,10 @@ impl App {
                 None => self.doc.clone(),
             });
         }
-        let root = self.tabs.index_of(self.tabs.tree_id()).unwrap_or(self.tabs.active);
-        let local =
-            base_dir(self.tab_path(root), None).map(|d| d.join(name.replace('/', std::path::MAIN_SEPARATOR_STR))).filter(|p| p.is_file());
-        let path = local.or_else(|| self.library.as_ref().and_then(|l| l.resolve(&name)).map(Path::to_path_buf))?;
+        let (path, _) = self.locate_subfile(&name)?;
+        if let Some(i) = (0..self.tabs.list.len()).find(|&i| self.tab_path(i) == Some(path.as_path())) {
+            return Some(self.tabs.list[i].stash.as_ref().map_or_else(|| self.doc.clone(), |s| s.doc.clone()));
+        }
         read_ldraw(&path).ok().map(|(t, _)| Document::parse(&t))
     }
 
@@ -428,19 +457,9 @@ impl App {
             self.set_status(format!("{name} is inside this file: scroll to its 0 FILE line"));
             return;
         }
-        // Where the part looks for it: next to the part, then in the library.
-        let root_idx = self.tabs.index_of(tree).unwrap_or(self.tabs.active);
-        let root_dir = base_dir(self.tab_path(root_idx), None);
-        let local = root_dir.map(|d| d.join(name.replace('/', std::path::MAIN_SEPARATOR_STR))).filter(|p| p.is_file());
-        let (path, locked) = match local {
-            Some(p) => (p, false),
-            None => match self.library.as_ref().and_then(|l| l.resolve(&name)) {
-                Some(p) => (p.to_path_buf(), true),
-                None => {
-                    self.set_status(format!("{name} was not found next to the part or in the library"));
-                    return;
-                }
-            },
+        let Some((path, locked)) = self.locate_subfile(&name) else {
+            self.set_status(format!("{name} was not found next to the part or in a library"));
+            return;
         };
         // Already open (on its own or from this part): use that tab, shown
         // in the strip now that it was opened on purpose.
@@ -497,10 +516,7 @@ impl App {
     /// Open a subfile of this tree's part, drawn around the copy placed at `xf`.
     fn open_in_place(&mut self, name: &str, root_line: Option<u32>, xf: ldps_core::mesh::Affine) {
         let tree = self.tabs.tree_id();
-        let root_idx = self.tabs.index_of(tree).unwrap_or(self.tabs.active);
-        let local = base_dir(self.tab_path(root_idx), None)
-            .map(|d| d.join(name.replace('/', std::path::MAIN_SEPARATOR_STR)))
-            .filter(|p| p.is_file());
+        let local = self.locate_subfile(name).filter(|(_, locked)| !locked).map(|(p, _)| p);
         let found = (0..self.tabs.list.len()).find(|&i| {
             let t = &self.tabs.list[i];
             (t.root == Some(tree) && t.ref_name.as_deref() == Some(name))
@@ -524,7 +540,7 @@ impl App {
             return;
         }
         let Some(path) = local else {
-            self.set_status(format!("{name} is not open and not next to the part"));
+            self.set_status(format!("{name} is not open and not one of your own files"));
             return;
         };
         match read_ldraw(&path) {
@@ -567,6 +583,21 @@ impl App {
         }
         if let (Some(_), Some(n)) = (cur.root, &cur.ref_name) {
             open.insert(n.clone(), &self.doc);
+        }
+        // A file open on its own is drawn too when it is found nowhere on disk
+        // (not saved yet, or kept somewhere else).
+        let root_idx = self.tabs.index_of(tree).unwrap_or(self.tabs.active);
+        let tree_base = base_dir(self.tab_path(root_idx), None);
+        for (i, t) in self.tabs.list.iter().enumerate() {
+            if i != self.tabs.active
+                && i != root_idx
+                && t.root != Some(tree)
+                && let (Some(n), Some(s)) = (self.tab_ref_name(i), &t.stash)
+                && !open.contains_key(&n)
+                && locate(self.library.as_deref(), tree_base.as_deref(), &n).is_none()
+            {
+                open.insert(n, &s.doc);
+            }
         }
         let root = cur
             .root

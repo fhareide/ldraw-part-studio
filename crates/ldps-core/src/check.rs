@@ -4,7 +4,7 @@
 
 use crate::geometry::{QuadShape, V3, angle_deg, corner_angle, min_triangle_angle, quad_shape, quad_warp_deg, sub};
 use crate::header::{Header, check_header};
-use crate::library::Library;
+use crate::library::{Library, locate};
 use crate::model::{Colour, Document, Kind, Line, TextEdit, Vertex, format_kind, normalize_name};
 use crate::round::{Precision, round_line};
 use serde::Serialize;
@@ -250,20 +250,17 @@ pub fn check(doc: &Document, ctx: &Context, cfg: &CheckConfig) -> Vec<Issue> {
                 }
                 if own_name.as_deref() == Some(target.as_str()) {
                     out.push(issue(i, Severity::Error, "self-reference", "file references itself"));
-                } else if let Some(lib) = ctx.library {
-                    let local = || ctx.base_dir.is_some_and(|d| d.join(target.replace('/', std::path::MAIN_SEPARATOR_STR)).is_file());
-                    if lib.resolve(&r.file).is_none() && !embedded.contains(&target) && !local() {
-                        if ctx.open.contains(&target) {
-                            out.push(issue(i, Severity::Info, "unsaved-subfile", format!("'{}' is open but not saved yet (File > Save all)", r.file)));
-                        } else {
-                            out.push(issue(
-                                i,
-                                Severity::Error,
-                                "missing-file",
-                                format!("'{}' was not found next to the part or in the library", r.file),
-                            ));
-                        }
-                    }
+                } else if let Some(lib) = ctx.library
+                    && lib.resolve(&target).is_none()
+                    && !embedded.contains(&target)
+                    && locate(Some(lib), ctx.base_dir, &target).is_none()
+                {
+                    let (severity, code, message) = if ctx.open.contains(&target) {
+                        (Severity::Info, "unsaved-subfile", "is open, but not saved where this part finds it: next to the part, or in the p or parts folder of a library")
+                    } else {
+                        (Severity::Error, "missing-file", "was not found next to the part, in the library, or in the parts and p folders around the part")
+                    };
+                    out.push(issue(i, severity, code, format!("'{}' {message}", r.file)));
                 }
             }
             Kind::Line(v) => {

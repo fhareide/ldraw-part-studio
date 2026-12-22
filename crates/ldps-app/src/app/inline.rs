@@ -11,7 +11,7 @@
 //! showing the part with the subfile unfolded: the part "hosts" it. Then the
 //! part's lines are the other file in the view, and the block is this tab's.
 
-use super::tabs::{Tab, base_dir, read_ldraw, same_file};
+use super::tabs::{Tab, read_ldraw, same_file};
 use super::*;
 use ldps_core::model::{Kind, normalize_name};
 use std::ops::Range;
@@ -389,17 +389,9 @@ impl App {
         if self.doc.lines.iter().any(|l| matches!(l.kind.meta(), Some(("FILE", n)) if normalize_name(n) == name)) {
             return Err(format!("{name} is inside this file: scroll to its 0 FILE line"));
         }
-        let tree = self.tabs.tree_id();
-        let root_idx = self.tabs.index_of(tree).unwrap_or(self.tabs.active);
-        let local = base_dir(self.tab_path(root_idx), None)
-            .map(|d| d.join(name.replace('/', std::path::MAIN_SEPARATOR_STR)))
-            .filter(|p| p.is_file());
-        match local {
-            Some(p) => Ok((name, p, false)),
-            None => match self.library.as_ref().and_then(|l| l.resolve(&name)) {
-                Some(p) => Ok((name, p.to_path_buf(), true)),
-                None => Err(format!("{name} was not found next to the part or in the library")),
-            },
+        match self.locate_subfile(&name) {
+            Some((p, locked)) => Ok((name, p, locked)),
+            None => Err(format!("{name} was not found next to the part or in a library")),
         }
     }
 
@@ -558,6 +550,9 @@ impl App {
             }
         }
         if !saved.is_empty() {
+            // Now on disk: checked again, without the note that they are not.
+            self.cache.clear();
+            self.rebuild();
             let path = self.path.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
             self.set_status(format!("Saved {path} and {}", saved.join(", ")));
         }
