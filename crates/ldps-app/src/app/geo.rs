@@ -46,11 +46,14 @@ pub enum MeshInput {
     Verts(Vec<Vertex>),
 }
 
+const HEAD_OPTION: &str = "Conditional lines as on the plain head";
+const HEAD_HOVER: &str = "This file is a minifig head: conditional lines go only where the plain head folds, not on the folds of the print.";
+
 impl Default for GeoState {
     fn default() -> Self {
         GeoState {
             selection_only: false,
-            edger: EdgerOptions::default(),
+            edger: EdgerOptions { head: true, ..Default::default() },
             unify_tolerance: 0.001,
             rectifier: RectifierOptions::default(),
             slice_axis: 0,
@@ -90,6 +93,16 @@ impl App {
         let r = make(self, scope.as_ref());
         self.commit_edits(&r.edits, label);
         self.status = r.summary;
+    }
+
+    /// The file is a minifig head by its name (3626..., 28621...).
+    fn is_head(&self) -> bool {
+        ldps_core::head::is_head_name(&self.file_name())
+    }
+
+    /// The Edger's options for this file: the ones for heads only on a head.
+    pub(super) fn edger_options(&self) -> EdgerOptions {
+        EdgerOptions { head: self.geo.edger.head && self.is_head(), ..self.geo.edger }
     }
 
     /// What referenced subfiles draw, so the edger sees primitives as
@@ -183,9 +196,15 @@ impl App {
                 .on_hover_text("Faces folding by more than this get an edge line; softer folds get conditional lines.");
                 ui.checkbox(&mut self.geo.edger.conditional, "Conditional lines on softer folds");
                 ui.checkbox(&mut self.geo.edger.boundary, "Edge lines on open boundaries");
+                if self.is_head() {
+                    ui.checkbox(&mut self.geo.edger.head, HEAD_OPTION).on_hover_text(HEAD_HOVER);
+                    if ui.button("Add only the head's conditional lines").on_hover_text(HEAD_HOVER).clicked() {
+                        self.run_geo_now(crate::actions::Action::HeadLines);
+                    }
+                }
                 if ui.button("Add missing edges").clicked() {
                     let (lines, faces) = self.surroundings();
-                    let (opts, p) = (self.geo.edger, self.config.precision);
+                    let (opts, p) = (self.edger_options(), self.config.precision);
                     self.run_tool("Edger", |app, scope| {
                         tools::edger(&app.doc, scope, Surroundings { lines: &lines, faces: &faces }, opts, p)
                     });
@@ -309,6 +328,7 @@ impl App {
                     if !self.geo.last_open {
                         return;
                     }
+                    let head = self.is_head();
                     let g = &mut self.geo;
                     let deg = |ui: &mut egui::Ui, v: &mut f64, r: std::ops::RangeInclusive<f64>| {
                         ui.add(egui::DragValue::new(v).range(r).speed(0.1).suffix("°")).changed()
@@ -328,6 +348,11 @@ impl App {
                                 ui.label("");
                                 changed |= ui.checkbox(&mut g.edger.boundary, "Border lines").changed();
                                 ui.end_row();
+                                if head {
+                                    ui.label("");
+                                    changed |= ui.checkbox(&mut g.edger.head, HEAD_OPTION).on_hover_text(HEAD_HOVER).changed();
+                                    ui.end_row();
+                                }
                             }
                             Action::Unificator => {
                                 ui.label("Merge closer than");
@@ -439,8 +464,15 @@ impl App {
         match a {
             Action::Edger => {
                 let (lines, faces) = self.surroundings();
-                let (opts, p) = (self.geo.edger, self.config.precision);
+                let (opts, p) = (self.edger_options(), self.config.precision);
                 self.run_tool("Edger", |app, scope| tools::edger(&app.doc, scope, Surroundings { lines: &lines, faces: &faces }, opts, p));
+            }
+            Action::HeadLines => {
+                let (lines, faces) = self.surroundings();
+                let p = self.config.precision;
+                self.run_tool("Head lines", |app, scope| {
+                    ldps_core::head::head_lines(&app.doc, scope, Surroundings { lines: &lines, faces: &faces }, p)
+                });
             }
             Action::Unificator => {
                 let tol = self.geo.unify_tolerance;

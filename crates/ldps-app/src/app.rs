@@ -355,6 +355,7 @@ impl App {
         o.axes = s.show_axes;
         o.face_wires = s.show_face_wires;
         o.line_width = s.line_width;
+        o.cond_width = s.cond_width;
         self.tools.move_adjacent = s.move_adjacent;
         o.ortho_views = s.ortho_views;
         o.cond_own_colour = s.cond_own_colour;
@@ -1158,6 +1159,7 @@ impl App {
                 self.panes.prims.find.start = true;
             }
             Action::Edger
+            | Action::HeadLines
             | Action::Unificator
             | Action::Rectifier
             | Action::Slice

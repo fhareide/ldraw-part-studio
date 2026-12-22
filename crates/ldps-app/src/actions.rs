@@ -204,6 +204,7 @@ actions! {
     MirrorZ: "Mirror Z", "Geometry", None;
 
     Edger: "Add missing edges (Edger)", "Tools", None;
+    HeadLines: "Add missing conditional lines of a minifig head", "Tools", None;
     Unificator: "Merge close vertices (Unificator)", "Tools", None;
     Rectifier: "Join triangles into quads (Rectifier)", "Tools", None;
     Slice: "Slice along a plane", "Tools", None;

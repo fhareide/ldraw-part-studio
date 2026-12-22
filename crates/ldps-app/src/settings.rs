@@ -134,6 +134,7 @@ pub struct Settings {
     /// Width of the sidebar floating over the 3D view, in points.
     pub sidebar_width: f32,
     pub line_width: f32,
+    pub cond_width: f32,
     pub ortho_views: bool,
     pub cond_own_colour: bool,
     pub cond_colour: [u8; 3],
@@ -217,6 +218,7 @@ impl Default for Settings {
             sidebar_tab: 0,
             sidebar_width: 250.0,
             line_width: 1.5,
+            cond_width: 1.5,
             ortho_views: true,
             cond_own_colour: false,
             cond_colour: [70, 140, 255],

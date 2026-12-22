@@ -75,11 +75,14 @@ pub struct EdgerOptions {
     pub conditional: bool,
     /// Add edge lines where a face has no neighbour.
     pub boundary: bool,
+    /// On the surface of a minifig head, conditional lines only on the
+    /// folds of the plain head ([`crate::head`]), not on the print's.
+    pub head: bool,
 }
 
 impl Default for EdgerOptions {
     fn default() -> Self {
-        EdgerOptions { hard_deg: 50.0, flat_deg: 0.5, conditional: true, boundary: true }
+        EdgerOptions { hard_deg: 50.0, flat_deg: 0.5, conditional: true, boundary: true, head: false }
     }
 }
 
@@ -184,6 +187,8 @@ pub fn edger(doc: &Document, scope: Scope, around: Surroundings, opts: EdgerOpti
                 let fold = angle_deg(n1, n2);
                 if fold >= opts.hard_deg {
                     hard.push(format_kind("24", &Kind::Line([e.a, e.b])));
+                } else if opts.head && crate::head::on_head_surface(&[e.a, e.b, e.others[0], e.others[1]]) {
+                    // Below, from where the plain head has its folds.
                 } else if fold > opts.flat_deg && opts.conditional {
                     conds.push(format_kind("24", &Kind::Cond([e.a, e.b, e.others[0], e.others[1]])));
                 }
@@ -191,6 +196,9 @@ pub fn edger(doc: &Document, scope: Scope, around: Surroundings, opts: EdgerOpti
             // Three or more faces on one edge: always a visible edge.
             _ => hard.push(format_kind("24", &Kind::Line([e.a, e.b]))),
         }
+    }
+    if opts.head && opts.conditional {
+        conds.extend(crate::head::head_lines(doc, scope, around, p).edits.into_iter().flat_map(|e| e.insert));
     }
     let summary = format!("Edger: {} edge line(s) ({} on open boundaries), {} conditional line(s)", hard.len(), bounds, conds.len());
     let mut lines = hard;

@@ -256,7 +256,7 @@ struct Gpu {
     floor_key: (u64, bool),
 }
 
-/// Width in points of every line but the edge lines.
+/// Width in points that the edge and conditional lines scale from.
 pub const BASE_LINE_WIDTH: f32 = 1.5;
 
 pub struct ViewOptions {
@@ -291,8 +291,11 @@ pub struct ViewOptions {
     /// Show every conditional line, not only those LDraw would draw from here.
     pub all_conds: bool,
     /// Edge line (type 2) thickness in points (scaled for high-DPI
-    /// screens). Other lines keep [`BASE_LINE_WIDTH`].
+    /// screens).
     pub line_width: f32,
+    /// Conditional line (type 5) thickness, likewise. The outlines of faces
+    /// keep [`BASE_LINE_WIDTH`].
+    pub cond_width: f32,
     /// Set per frame by the select mode: wider edge or conditional lines,
     /// and every conditional line while picking them.
     pub edge_scale: f32,
@@ -331,6 +334,7 @@ impl Default for ViewOptions {
             face_wires: true,
             all_conds: false,
             line_width: 1.5,
+            cond_width: 1.5,
             edge_scale: 1.0,
             cond_scale: 1.0,
             force_all_conds: false,
@@ -1115,13 +1119,13 @@ impl Viewport {
             view_proj: vp.as_mat4().to_cols_array_2d(),
             eye: [eye.x as f32, eye.y as f32, eye.z as f32, 1.0],
             light: [light.x, light.y, light.z, 0.0],
-            // Edge thickness only widens type 2 lines: the shader scales its
-            // base width by `params.y` for them alone.
+            // The shader scales its base width by `params.y` for edge lines
+            // and by `params.w` for conditional lines.
             params: [
                 self.options.bfc as u32 as f32,
                 self.options.edge_scale * self.options.line_width / BASE_LINE_WIDTH,
                 self.options.lighting as u32 as f32,
-                self.options.cond_scale,
+                self.options.cond_scale * self.options.cond_width / BASE_LINE_WIDTH,
             ],
             highlight: [1.0, 0.62, 0.08, 0.55],
             view: [

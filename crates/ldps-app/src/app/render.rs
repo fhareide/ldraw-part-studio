@@ -369,6 +369,29 @@ mod tests {
     }
 
     #[test]
+    fn edge_and_conditional_lines_have_their_own_thickness() {
+        let Some(gpu) = gpu() else { return };
+        // Alone and apart: an edge line (dark) and a conditional line (blue).
+        let mut app = part_app("2 24 -20 0 0 -20 20 0\n5 24 20 0 0 20 20 0 30 0 5 30 20 5\n");
+        app.settings.cond_own_colour = true;
+        let shot = Shot { view: StdView::Front, dark: false, ..plain() };
+        let mut count = |edge: f32, cond: f32| {
+            app.settings.line_width = edge;
+            app.settings.cond_width = cond;
+            app.apply_view_settings();
+            let pic = app.picture(&gpu, &shot).unwrap();
+            let of = |f: fn(&[u8; 3]) -> bool| pic.image.pixels().filter(|p| f(&[p[0], p[1], p[2]])).count();
+            (of(|c| c.iter().all(|x| *x < 90)), of(|c| c[2] as i32 - c[0] as i32 > 90))
+        };
+        let (e, c) = count(1.5, 1.5);
+        assert!(e > 0 && c > 0, "{e} {c}");
+        let (e2, c2) = count(1.5, 6.0);
+        assert!(c2 > 2 * c && e2.abs_diff(e) * 10 <= e, "conditional only: {e} {c} to {e2} {c2}");
+        let (e3, c3) = count(6.0, 1.5);
+        assert!(e3 > 2 * e && c3.abs_diff(c) * 10 <= c, "edge only: {e} {c} to {e3} {c3}");
+    }
+
+    #[test]
     fn edges_behind_faces_stay_hidden() {
         let Some(gpu) = gpu() else { return };
         let n = 16;

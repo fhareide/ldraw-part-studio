@@ -82,7 +82,7 @@ impl App {
     }
 
     fn edges(&self) -> Option<EdgerOptions> {
-        self.geo.build.edges.then_some(self.geo.edger)
+        self.geo.build.edges.then_some(self.edger_options())
     }
 
     pub(super) fn run_construct(&mut self, a: Action) {

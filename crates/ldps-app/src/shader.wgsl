@@ -181,8 +181,8 @@ fn vs_line(v: LineIn, @builtin(vertex_index) vi: u32) -> LineOut {
     let end = ends[vi];
     let side = sides[vi];
     // Highlights are wider; face wires (kind 3) are hairlines.
-    // params.y and params.w widen edge and conditional lines in the select
-    // modes that pick them.
+    // params.y and params.w are the thickness of edge and conditional lines,
+    // also wider in the select modes that pick them.
     let kind_scale = select(select(1.0, u.params.w, v.kind == 1u), u.params.y, v.kind == 0u);
     let width = select(u.view.z * select(kind_scale, 1.8, v.kind == 2u), max(u.view.z * 0.5, 1.0), v.kind == 3u);
     var p = select(ca, cb, end > 0.5);

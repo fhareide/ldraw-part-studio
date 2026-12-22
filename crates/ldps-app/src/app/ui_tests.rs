@@ -974,6 +974,42 @@ fn add_conditional_line_off_a_fold_asks_for_control_points() {
     assert_eq!(h.body(), vec!["5 24 0 0 0 40 0 0 20 20 0 20 -20 0".to_string()]);
 }
 
+/// Two segments of a minifig head's front, one of them cut by its print into
+/// triangles that meet a little off its plane.
+const HEAD: &str = "4 16 -4.9751 4 -12.0107 0 4 -13 0 17 -13 -4.9751 17 -12.0107\n\
+    3 16 0 4 -13 4.9751 4 -12.0107 2.51 10 -12.62\n3 16 4.9751 4 -12.0107 4.9751 17 -12.0107 2.51 10 -12.62\n\
+    3 16 4.9751 17 -12.0107 0 17 -13 2.51 10 -12.62\n3 16 0 17 -13 0 4 -13 2.51 10 -12.62\n";
+
+#[test]
+fn edger_on_a_head_file_keeps_to_the_heads_own_folds() {
+    let mut h = Harness::new(HEAD);
+    h.app.geo.edger.flat_deg = 0.01;
+    h.app.geo.edger.boundary = false;
+    add(&mut h, Action::Edger);
+    assert_eq!(h.count("5"), 5, "any other part: every fold ({})", h.app.status);
+    h.app.undo();
+    h.app.path = Some("/none/3626bp99.dat".into());
+    add(&mut h, Action::Edger);
+    assert_eq!(h.count("5"), 1, "{}", h.app.status);
+    assert!(h.body().contains(&"5 24 0 4 -13 0 17 -13 -4.9751 4 -12.0107 4.9751 4 -12.0107".to_string()), "{:?}", h.body());
+    // Off in the adjust box: as on any other part.
+    h.app.geo.edger.head = false;
+    h.app.adjust_last_tool();
+    assert_eq!(h.count("5"), 5, "{}", h.app.status);
+}
+
+#[test]
+fn head_lines_alone_adds_no_edge_lines_and_undoes_in_one_step() {
+    let mut h = Harness::new(HEAD);
+    add(&mut h, Action::HeadLines);
+    assert_eq!((h.count("2"), h.count("5")), (0, 1), "{}", h.app.status);
+    add(&mut h, Action::HeadLines);
+    assert_eq!(h.count("5"), 1);
+    assert!(h.app.status.contains("none missing"), "{}", h.app.status);
+    h.app.undo();
+    assert_eq!(h.count("5"), 0);
+}
+
 #[test]
 fn new_faces_take_the_current_colour() {
     let mut h = Harness::new("");

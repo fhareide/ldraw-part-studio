@@ -241,7 +241,7 @@ impl App {
             ui.menu_button("View", |ui| self.view_menu(ui));
             ui.menu_button("Geometry", |ui| self.geometry_menu(ui));
             ui.menu_button("Tools", |ui| {
-                for a in [Edger, Unificator, Rectifier, Slice, Intersector, Isecalc] {
+                for a in [Edger, HeadLines, Unificator, Rectifier, Slice, Intersector, Isecalc] {
                     self.menu_item(ui, a);
                 }
                 ui.separator();

@@ -6,6 +6,7 @@
 //! - [`check`]: part checks with fixes expressed as text edits.
 //! - [`problems`]: grouping problems, quick fixes, problem info as text.
 //! - [`header`]: the official header.
+//! - [`head`]: the conditional lines of a minifig head.
 //! - [`clipboard`]: lines to and from the system clipboard.
 //! - [`tracker`]: the Parts Tracker's submission rules.
 //! - [`overlap`], [`tjunction`]: overlapping coplanar faces and T-junctions.
@@ -19,6 +20,7 @@ pub mod decimal;
 pub mod disk;
 pub mod edit;
 pub mod geometry;
+pub mod head;
 pub mod header;
 pub mod header_edit;
 pub mod import;

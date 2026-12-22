@@ -935,10 +935,17 @@ impl App {
             });
         });
         egui::CollapsingHeader::new("Display").default_open(true).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label("Edge thickness");
-                if ui.add(egui::Slider::new(&mut self.settings.line_width, 0.5..=6.0).suffix(" pt")).changed() {
-                    self.viewport.options.line_width = self.settings.line_width;
+            egui::Grid::new("sidebar-thickness").num_columns(2).spacing([8.0, 3.0]).show(ui, |ui| {
+                let (s, o) = (&mut self.settings, &mut self.viewport.options);
+                for (name, width, shown) in [
+                    ("Edge thickness", &mut s.line_width, &mut o.line_width),
+                    ("Conditional", &mut s.cond_width, &mut o.cond_width),
+                ] {
+                    let label = ui.label(name);
+                    if ui.add(egui::Slider::new(width, 0.5..=6.0).suffix(" pt")).labelled_by(label.id).changed() {
+                        *shown = *width;
+                    }
+                    ui.end_row();
                 }
             });
             for a in [ToggleFaceWires, ToggleVertexDots, ToggleAxes, ToggleStats] {

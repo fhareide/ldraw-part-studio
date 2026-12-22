@@ -65,6 +65,8 @@ impl From<Level> for Severity {
 enum ToolName {
     /// Add missing edge and conditional lines
     Edger,
+    /// Add the conditional lines a minifig head (3626, 28621) lacks
+    HeadLines,
     /// Merge near-identical vertices
     Unify,
     /// Join flat triangle pairs into quads
@@ -369,7 +371,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             let p = precision.get();
             let t0 = Instant::now();
             let result = match tool {
-                ToolName::Edger => {
+                ToolName::Edger | ToolName::HeadLines => {
                     // Edges inside referenced primitives already exist.
                     let library = open_library(&lib)?;
                     let colours = library.as_ref().map(|l| l.colours.clone()).unwrap_or_default();
@@ -386,8 +388,13 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                     .build(&doc);
                     let (lines, faces) = surroundings(&doc, &mesh);
                     let around = tools::Surroundings { lines: &lines, faces: &faces };
-                    let opts = tools::EdgerOptions { hard_deg: hard, boundary: !no_boundary, ..Default::default() };
-                    tools::edger(&doc, None, around, opts, p)
+                    if matches!(tool, ToolName::HeadLines) {
+                        ldps_core::head::head_lines(&doc, None, around, p)
+                    } else {
+                        let head = ldps_core::head::is_head_name(&file.to_string_lossy());
+                        let opts = tools::EdgerOptions { hard_deg: hard, boundary: !no_boundary, head, ..Default::default() };
+                        tools::edger(&doc, None, around, opts, p)
+                    }
                 }
                 ToolName::Unify => tools::unify(&doc, None, tolerance),
                 ToolName::Rectify => tools::rectify(&doc, None, Default::default()),

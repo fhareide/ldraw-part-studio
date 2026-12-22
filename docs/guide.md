@@ -111,8 +111,9 @@ cargo run --release -p ldps-app -- path/to/part.dat
 - **3D view:** faces, edge lines and conditional lines drawn as LDraw
   specifies: quads split on the 1-3 diagonal, BFC with mirrored matrices,
   INVERTNEXT and NOCLIP, uncertified faces two-sided, colours 16 and 24
-  inherited, and conditional lines tested on the GPU every frame. Lines have a
-  set width (Settings > 3D view), and conditional lines are drawn in their LDraw
+  inherited, and conditional lines tested on the GPU every frame. Edge and
+  conditional lines each have a thickness of their own (Settings > 3D view, or
+  Display in the sidebar's View tab), and conditional lines are drawn in their LDraw
   colour, like edge lines (Settings can give them a colour of their own). View menu:
   wireframe (Z: the sides of every face plus edge and conditional lines), every
   conditional line (Shift+C), BFC colours (B), smooth shading (curved where
@@ -516,6 +517,13 @@ only new points.
   and edge lines on open boundaries. Faces inside referenced primitives count
   as neighbours, and lines that already exist, including ones that cover several
   face edges at a T-junction, are not repeated.
+  In a **minifig head** (a file named 3626... or 28621...) the conditional
+  lines go only where the plain head folds, not on the folds of the print. The
+  option is in the Geometry window and the adjust-last-tool box.
+- **Conditional lines of a minifig head:** adds only those a head lacks, and no
+  edge lines, whatever the file is called. The head's top must be at the origin,
+  as in the library. Each line is as long as its fold, and lines the subfiles
+  draw already are not repeated.
 - **Unificator:** merges vertices closer than a tolerance onto the cleanest
   value of each group, and removes lines that collapse.
 - **Rectifier:** joins flat neighbouring triangles of the same colour into
@@ -655,6 +663,7 @@ target/release/ldps fix part.dat --code bowtie      # only some fixes (prints re
 target/release/ldps fix parts/ --header --write     # fix the header of every file in a folder
 target/release/ldps round part.dat --coords 3 --matrix 4 --write
 target/release/ldps tool edger part.dat --write      # add missing edge/conditional lines
+target/release/ldps tool head-lines 3626bp99.dat --write   # only the conditional lines a minifig head lacks
 target/release/ldps tool unify part.dat --tolerance 0.01
 target/release/ldps tool rectify part.dat --write
 target/release/ldps tool slice part.dat --plane x=10

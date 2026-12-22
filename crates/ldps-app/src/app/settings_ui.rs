@@ -52,6 +52,7 @@ const ITEMS: &[(Page, &str, &str)] = &[
     (Page::View3D, "BFC colours", "winding back face culling certify green red"),
     (Page::View3D, "Axes indicator", "xyz gizmo orientation"),
     (Page::View3D, "Edge thickness", "line width thick thin edges"),
+    (Page::View3D, "Conditional thickness", "line width thick thin conditional lines"),
     (Page::View3D, "Standard views are orthographic", "front top left iso ortho perspective snap"),
     (Page::View3D, "Conditional line colour", "condline optional line colour color"),
     (Page::View3D, "Vertex marker size", "dot point"),
@@ -324,8 +325,11 @@ fn page_view(ui: &mut Ui, d: &mut Settings, f: &str) {
         row(ui, f, "Edit in place", "A click on a subfile of your own (not a library file) edits it inside the part.", |ui| {
             ui.checkbox(&mut d.inline_edit, "");
         });
-        row(ui, f, "Edge thickness", "Edge lines (type 2). Other lines keep their width.", |ui| {
+        row(ui, f, "Edge thickness", "Edge lines (type 2).", |ui| {
             num(ui, &mut d.line_width, 0.5..=6.0, 0.02, " pt");
+        });
+        row(ui, f, "Conditional thickness", "Conditional lines (type 5).", |ui| {
+            num(ui, &mut d.cond_width, 0.5..=6.0, 0.02, " pt");
         });
         row(
             ui,
@@ -480,6 +484,7 @@ fn reset_page(page: Page, d: &mut Settings, km: &mut Keymap) {
             d.xray = def.xray;
             d.inline_edit = def.inline_edit;
             d.line_width = def.line_width;
+            d.cond_width = def.cond_width;
             d.ortho_views = def.ortho_views;
             d.cond_own_colour = def.cond_own_colour;
             d.cond_colour = def.cond_colour;
@@ -563,6 +568,7 @@ fn copy_page(page: Page, src: &Settings, dst: &mut Settings) {
             dst.xray = s.xray;
             dst.inline_edit = s.inline_edit;
             dst.line_width = s.line_width;
+            dst.cond_width = s.cond_width;
             dst.ortho_views = s.ortho_views;
             dst.cond_own_colour = s.cond_own_colour;
             dst.cond_colour = s.cond_colour;
