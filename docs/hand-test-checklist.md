@@ -254,3 +254,7 @@ the line says (a screenshot helps), and I fix it.
     libraries: their parts are found; a wrong path says why in red.
 92. Open each Settings page, in the dark and the light theme and in a narrow
     window: nothing sticks out at the right. Type "colour" in the search.
+93. Settings > Library and import > Unofficial parts: Download shows how far it
+    is; Cancel stops it. Afterwards the day is shown and a part only on the
+    Parts Tracker draws without Save or a restart. Update says it is already
+    the newest. Remove: the part is missing again.

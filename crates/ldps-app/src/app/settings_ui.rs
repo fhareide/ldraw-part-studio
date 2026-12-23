@@ -9,6 +9,7 @@
 //! [`copy_page`].
 
 use super::App;
+use super::unofficial::{self, Unofficial};
 use crate::actions::{Action, Keymap, shortcut_text};
 use crate::settings::{MouseScheme, Settings, Theme};
 use eframe::egui::{self, Align, Color32, FontFamily, FontId, Layout, Pos2, Rect, Response, RichText, Sense, Stroke, StrokeKind, TextStyle, Ui, pos2, vec2};
@@ -460,7 +461,43 @@ fn path_field(ui: &mut Ui, path: &mut String, hint: &str, zip: bool, after: impl
     });
 }
 
-fn library_page(r: &mut Rows, d: &mut Settings, probes: &mut Probes) {
+/// The Parts Tracker's parts: Download, or how far it is, or its day with
+/// Update and Remove. It works at once, not on Save.
+fn unofficial_row(r: &mut Rows, u: &mut Unofficial) {
+    let desc = "The Parts Tracker's parts that are not in the official library yet, about 70 MB from LDraw.org. Used at once, after the ones you add below.";
+    r.wide("Unofficial parts", desc, "extra tracker ldrawunf zip download update ldraw.org", |ui, k| {
+        ui.horizontal(|ui| {
+            ui.set_min_height(28.0);
+            ui.spacing_mut().item_spacing.x = 8.0;
+            if let Some((done, total)) = u.progress() {
+                let text = if total > 0.0 { format!("{done:.0} of {total:.0} MB") } else { "Asking LDraw.org...".into() };
+                let part = if total > 0.0 { done / total } else { 0.0 };
+                ui.add(egui::ProgressBar::new(part).desired_width(200.0).desired_height(8.0).fill(k.accent));
+                ui.label(RichText::new(text).color(k.weak));
+                if button(ui, "Cancel") {
+                    u.cancel();
+                }
+                return;
+            }
+            let day = unofficial::day();
+            if button(ui, if day.is_some() { "Update" } else { "Download" }) {
+                u.start(ui.ctx());
+            }
+            if let Some(day) = day {
+                if button(ui, "Remove") {
+                    u.remove();
+                }
+                let how = u.result.as_ref().and_then(|r| r.as_ref().ok()).map_or_else(|| "Parts".to_string(), |r| format!("{r}: parts"));
+                ui.label(RichText::new(format!("{how} from {day}")).small().color(k.ok));
+            }
+        });
+        if let Some(e @ Err(_)) = &u.result {
+            probe_line(ui, k, e);
+        }
+    });
+}
+
+fn library_page(r: &mut Rows, d: &mut Settings, probes: &mut Probes, u: &mut Unofficial) {
     r.section("LDraw library", |r| {
         let desc = "LDraw's official parts: the folder with parts and p, or complete.zip as it is. Empty finds it automatically.";
         r.wide("LDraw library", desc, "ldrawdir path location folder zip complete", |ui, k| {
@@ -469,8 +506,9 @@ fn library_page(r: &mut Rows, d: &mut Settings, probes: &mut Probes) {
         });
     });
     r.section("Additional libraries", |r| {
+        unofficial_row(r, u);
         const WORDS: &str = "extra other unofficial tracker ldrawunf own folder zip path";
-        let desc = "Searched after the library above, from the top down, such as the Parts Tracker's unofficial parts (ldrawunf.zip). One next to the library is found by itself.";
+        let desc = "Searched after the library above, from the top down: folders or zips, such as parts of your own. An ldrawunf.zip next to the library is found by itself.";
         r.wide("Additional libraries", desc, WORDS, |ui, _| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
@@ -686,6 +724,7 @@ pub struct SettingsUi {
     search: String,
     capture: Option<Action>,
     probes: Probes,
+    pub(super) unofficial: Unofficial,
     /// How far the page last drew past its room at the right.
     #[cfg(test)]
     overflow: f32,
@@ -703,6 +742,7 @@ impl Default for SettingsUi {
             search: String::new(),
             capture: None,
             probes: HashMap::new(),
+            unofficial: Unofficial::default(),
             #[cfg(test)]
             overflow: 0.0,
         }
@@ -727,6 +767,7 @@ impl SettingsUi {
         self.search.clear();
         self.capture = None;
         self.probes.clear();
+        self.unofficial.result = None;
     }
 
     pub fn open_at(&mut self, s: &Settings, km: &Keymap, page: Page) {
@@ -791,7 +832,7 @@ impl SettingsUi {
                     });
                 });
             }
-            Page::Library => library_page(r, d, &mut self.probes),
+            Page::Library => library_page(r, d, &mut self.probes, &mut self.unofficial),
             Page::NewParts => {
                 r.section("Author", |r| {
                     r.row("Author name", "Your real name, as in the header.", "header", 220.0, |ui, _| field(ui, &mut d.author_name, "Your Name", 220.0));

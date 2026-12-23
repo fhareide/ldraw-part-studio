@@ -95,6 +95,13 @@ fn open_zip(path: &Path) -> io::Result<Arc<Zip>> {
     Ok(z)
 }
 
+/// Let go of a zip, so it can be replaced or deleted.
+pub fn close(zip: &Path) {
+    if let Some(open) = OPEN.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        open.remove(zip);
+    }
+}
+
 /// The zip a path leads into, and the lower-case name in it (empty for the
 /// zip itself). None for a path outside any zip.
 pub fn split(path: &Path) -> Option<(PathBuf, String)> {

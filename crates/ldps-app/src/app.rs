@@ -14,6 +14,7 @@ mod obj_import;
 mod clipboard;
 mod bi_index;
 mod t2l;
+mod unofficial;
 pub mod update;
 mod construct;
 mod disk;
@@ -184,7 +185,7 @@ fn new_part(s: &Settings) -> String {
 }
 
 fn open_library(s: &Settings) -> Option<Arc<Library>> {
-    let others: Vec<PathBuf> = s.other_libraries.iter().map(|p| p.trim()).filter(|p| !p.is_empty()).map(PathBuf::from).collect();
+    let others: Vec<PathBuf> = s.other_libraries.iter().map(|p| p.trim()).filter(|p| !p.is_empty()).map(PathBuf::from).chain(unofficial::downloaded()).collect();
     Library::open_with(&open_library_root(s)?, &others).ok().map(Arc::new)
 }
 
@@ -417,12 +418,24 @@ impl App {
         self.config = config;
         self.main_colour = s.main_colour;
         if library_changed {
-            self.library = open_library(&s);
             self.library_from = from;
-            self.colours = self.library.as_ref().map(|l| l.colours.clone()).unwrap_or_default();
-            self.cache.clear();
+            self.open_library_again(&s);
         }
         if rebuild && !self.text.is_empty() {
+            self.rebuild();
+        }
+    }
+
+    fn open_library_again(&mut self, s: &Settings) {
+        self.library = open_library(s);
+        self.colours = self.library.as_ref().map(|l| l.colours.clone()).unwrap_or_default();
+        self.cache.clear();
+    }
+
+    /// A library's files changed under the same settings.
+    fn reload_library(&mut self) {
+        self.open_library_again(&self.settings.clone());
+        if !self.text.is_empty() {
             self.rebuild();
         }
     }
@@ -1588,6 +1601,7 @@ impl App {
         self.disk_frame(&ctx);
         self.import_dialog(&ctx);
         self.obj_import_dialog(&ctx);
+        self.unofficial_frame();
         self.settings_window(&ctx);
 
         let queued: Vec<Action> = std::mem::take(&mut self.queued);

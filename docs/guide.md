@@ -102,6 +102,11 @@ cargo run --release -p ldps-app -- path/to/part.dat
     or zips, such as the Parts Tracker's unofficial parts (`ldrawunf.zip`) or
     your own. An `unofficial` folder inside the library, and an `ldrawunf.zip`
     next to `complete.zip` or in the library's folder, are found by themselves.
+  - **Unofficial parts > Download** fetches the Parts Tracker's `ldrawunf.zip`
+    from LDraw.org (about 70 MB) into the settings folder and uses it at once,
+    after your additional libraries. **Update** downloads it again only if
+    LDraw.org has a newer one, and **Remove** deletes it. Part Studio never
+    looks for it by itself. The command line needs `--extra-library` for it.
   - An official part always wins over one with the same name in the others.
   - A file from a zip opens like any other library file; it can only be saved
     somewhere else.
