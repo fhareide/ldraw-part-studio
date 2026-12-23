@@ -4,7 +4,7 @@
 //! (Settings > General turns it off); Help > Check for updates asks at once.
 //! Nothing is sent but the request. A newer release is shown with its notes.
 //! **Update now** downloads this system's package, checks it against the size
-//! and SHA-256 GitHub gives, unpacks it in a hidden folder next to the app,
+//! and SHA-256 GitHub gives, unpacks it in a folder next to the app,
 //! tries it, and swaps it in under the app's own name. The version that was
 //! there is moved into that folder, as a running program can be moved but not
 //! overwritten, and deleted at the next start. When any of it fails, the app
@@ -30,7 +30,7 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// The program's name in the packages; one built from source is `ldps-app`.
 const PROGRAM: &str = if cfg!(windows) { "ldraw-part-studio.exe" } else { "ldraw-part-studio" };
 const CHECKER: &str = if cfg!(windows) { "ldps.exe" } else { "ldps" };
-/// The hidden folder next to the app: the new version before the swap, and
+/// The folder next to the app: the new version before the swap, and
 /// the old one after it.
 const STAGE: &str = ".ldraw-part-studio-update";
 const CHECK_EVERY: Duration = Duration::from_secs(24 * 3600);
@@ -142,9 +142,12 @@ fn unpack(package: &Path, dir: &Path, app: &Path) -> Result<Vec<(PathBuf, PathBu
         t2l::copy_app(package, &new)?;
         return Ok(vec![(new, app.to_path_buf())]);
     }
-    // Windows' own tar reads .zip; another one first in PATH may not.
-    let tar = std::env::var_os("SystemRoot").filter(|_| cfg!(windows)).map(|r| PathBuf::from(r).join("System32\\tar.exe"));
-    t2l::run(hidden(&mut Command::new(tar.unwrap_or_else(|| "tar".into()))).arg("-xf").arg(package).arg("-C").arg(dir))?;
+    // Windows' package is a .zip, read here rather than by starting another program.
+    if ldps_core::files::is_zip(package) {
+        ldps_core::files::unzip(package, dir).map_err(|e| format!("Could not unpack the download: {e}"))?;
+    } else {
+        t2l::run(Command::new("tar").arg("-xf").arg(package).arg("-C").arg(dir))?;
+    }
     let program = t2l::find_named(dir, PROGRAM).ok_or("The download holds no Part Studio program")?;
     let from = program.parent().unwrap_or(dir).to_path_buf();
     let mut out = vec![(program, app.to_path_buf())];
@@ -216,10 +219,6 @@ fn put_in_place(package: &Path, app: &Path, version: &str) -> Result<(), String>
 fn install(rel: &Release, app: &Path, done: &AtomicU64, cancel: &AtomicBool, ctx: &egui::Context) -> Result<(), String> {
     let stage = stage(app);
     std::fs::create_dir_all(&stage).map_err(|e| format!("Could not make {}: {e}", stage.display()))?;
-    #[cfg(windows)]
-    {
-        let _ = hidden(Command::new("attrib").arg("+h").arg(&stage)).output();
-    }
     let package = stage.join("package");
     let r = t2l::fetch(rel, &package, done, cancel, ctx).and_then(|()| put_in_place(&package, app, &rel.version));
     remove(&package);

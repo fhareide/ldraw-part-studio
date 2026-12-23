@@ -10,6 +10,10 @@ license.workspace = true
 name = "ldps"
 path = "src/main.rs"
 
+[build-dependencies]
+# The Windows icon, version and manifest (build.rs; MIT).
+winresource = "0.1"
+
 [dependencies]
 ldps-core.workspace = true
 serde.workspace = true
