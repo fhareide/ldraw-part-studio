@@ -206,7 +206,6 @@ impl App {
         let settings = Settings::load();
         let keymap: Keymap = std::fs::read_to_string(keymap_path()).ok().and_then(|t| ron::from_str(&t).ok()).unwrap_or_default();
         let library = open_library(&settings);
-        crate::numpad::install();
         settings_ui::install_fonts(&cc.egui_ctx);
         let dock = Dock::load(settings.workspace);
         let mut app = App::bare(settings, keymap, library, dock, cc.wgpu_render_state.clone());

@@ -45,7 +45,7 @@ fn main() -> eframe::Result {
         return Ok(());
     }
     let instance = if own { None } else { single::Instance::start().ok() };
-    let options = eframe::NativeOptions {
+    let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("LDraw Part Studio")
             .with_inner_size([1400.0, 860.0])
@@ -53,6 +53,7 @@ fn main() -> eframe::Result {
             .with_icon(logo_icon()),
         ..Default::default()
     };
+    numpad::watch(&mut options);
     let r = eframe::run_native("LDraw Part Studio", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, files, allow_agents, instance)))));
     // An update that is in place starts now that this window is gone.
     app::update::relaunch();

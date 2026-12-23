@@ -60,6 +60,12 @@ The app tells you when a newer version is out and updates itself when you click
 **Update now**. On macOS, move it to Applications first. (0.5.0 and older can't:
 download the next version by hand.)
 
+The releases after 0.6.0 are attested: `gh attestation verify <file> --repo
+fhareide/ldraw-part-studio` (GitHub's command line tool) shows that a download
+was built here, from this source. The Windows programs are not signed yet, so
+Windows or a virus scanner may warn about them; if yours does, please open an
+issue with the name it gives.
+
 You also need the [LDraw parts library](https://library.ldraw.org/updates?latest).
 The app looks for it in `Documents/LDraw` or `$LDRAWDIR`, as a folder or as the
 `complete.zip` you downloaded; you can set another place, and more libraries, in
