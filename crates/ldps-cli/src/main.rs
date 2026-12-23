@@ -398,7 +398,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                     if matches!(tool, ToolName::HeadLines) {
                         ldps_core::head::head_lines(&doc, None, around, p)
                     } else {
-                        let head = ldps_core::head::is_head_name(&file.to_string_lossy());
+                        let head = ldps_core::head::is_head_name(&file.to_string_lossy()) || ldps_core::head::is_head_shape(&doc);
                         let opts = tools::EdgerOptions { hard_deg: hard, boundary: !no_boundary, head, ..Default::default() };
                         tools::edger(&doc, None, around, opts, p)
                     }

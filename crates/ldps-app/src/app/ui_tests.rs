@@ -985,12 +985,14 @@ fn edger_on_a_head_file_keeps_to_the_heads_own_folds() {
     let mut h = Harness::new(HEAD);
     h.app.geo.edger.flat_deg = 0.01;
     h.app.geo.edger.boundary = false;
+    // By its shape in a file with no name yet (issue 11), or by its name.
+    for path in [None, Some("/none/3626bp99.dat".into())] {
+        h.app.path = path;
+        add(&mut h, Action::Edger);
+        assert_eq!(h.count("5"), 1, "{}", h.app.status);
+        h.app.undo();
+    }
     add(&mut h, Action::Edger);
-    assert_eq!(h.count("5"), 5, "any other part: every fold ({})", h.app.status);
-    h.app.undo();
-    h.app.path = Some("/none/3626bp99.dat".into());
-    add(&mut h, Action::Edger);
-    assert_eq!(h.count("5"), 1, "{}", h.app.status);
     assert!(h.body().contains(&"5 24 0 4 -13 0 17 -13 -4.9751 4 -12.0107 4.9751 4 -12.0107".to_string()), "{:?}", h.body());
     // Off in the adjust box: as on any other part.
     h.app.geo.edger.head = false;
@@ -2698,4 +2700,46 @@ fn a_standard_view_or_turning_it_off_ends_a_free_rotation_upright() {
     }
     h.app.viewport.orbit_by(0.3, 2.5);
     assert!(h.app.viewport.camera.pitch <= std::f64::consts::FRAC_PI_2, "the usual orbit stops");
+}
+
+/// Issue 12: the old point is gone after the edit, and so was the selection.
+#[test]
+fn typing_a_coordinate_in_the_item_tab_moves_the_vertex() {
+    let mut h = Harness::new(SQUARE);
+    let v = |x, y, z| Vertex::new(Dec::from_int(x), Dec::from_int(y), Dec::from_int(z));
+    h.app.sel.verts = vec![v(40, 40, 0)];
+    let ctx = egui::Context::default();
+    let frame = |h: &mut Harness, events: Vec<Event>| {
+        h.time += 0.02;
+        let raw = egui::RawInput { screen_rect: Some(h.rect), time: Some(h.time), events, ..Default::default() };
+        ctx.run_ui(raw, |ui| h.app.vertex_section(ui)).drop_without_applying_deltas();
+    };
+    let key = |key| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+    frame(&mut h, vec![]);
+    // Tab goes to the first field, X, with its text selected.
+    frame(&mut h, vec![key(Key::Tab)]);
+    frame(&mut h, vec![]);
+    frame(&mut h, vec![Event::Text("55".into())]);
+    frame(&mut h, vec![key(Key::Enter)]);
+    frame(&mut h, vec![]);
+    assert_eq!(h.body(), ["4 16 0 0 0 40 0 0 55 40 0 0 40 0"]);
+    assert_eq!(h.app.sel.verts, [v(55, 40, 0)], "still selected, to change the next one");
+}
+
+/// Issue 14.
+#[test]
+fn delete_removes_a_helper_vertex() {
+    let helper = "0 !LPE VERTEX 60 20 0";
+    let mut h = Harness::new(&format!("{SQUARE}{helper}\n"));
+    let p = h.at([60.0, 20.0, 0.0]);
+    h.key(Key::Num1);
+    h.click(p);
+    assert_eq!(h.app.sel.verts.len(), 1);
+    h.key(Key::Delete);
+    assert_eq!(h.body(), [SQUARE.trim()]);
+    // Selected in the text; and at a corner, it goes with what is there.
+    let mut h = Harness::new(&format!("{SQUARE}{helper}\n"));
+    h.app.sel.lines = [h.app.doc.lines.len() - 1].into();
+    h.app.delete_selection();
+    assert_eq!(h.body(), [SQUARE.trim()]);
 }

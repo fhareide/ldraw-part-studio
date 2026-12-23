@@ -556,9 +556,10 @@ only new points.
   and edge lines on open boundaries. Faces inside referenced primitives count
   as neighbours, and lines that already exist, including ones that cover several
   face edges at a T-junction, are not repeated.
-  In a **minifig head** (a file named 3626... or 28621...) the conditional
-  lines go only where the plain head folds, not on the folds of the print. The
-  option is in the Geometry window and the adjust-last-tool box.
+  In a **minifig head** (a file named 3626... or 28621..., or any file whose
+  faces lie on the plain head) the conditional lines go only where the plain
+  head folds, not on the folds of the print. The option is in the Geometry
+  window and the adjust-last-tool box.
 - **Conditional lines of a minifig head:** adds only those a head lacks, and no
   edge lines, whatever the file is called. The head's top must be at the origin,
   as in the library. Each line is as long as its fold, and lines the subfiles
@@ -804,7 +805,7 @@ does not run (subfiles, references, old forms) follow LDPE's severities. See
 | `recursive-reference` | error: a subfile leads back to this file | |
 | `empty-subfile` | warning: the subfile draws nothing | |
 | `flat-scaled` | warning: a subfile flat away from 0, scaled there unlike its other axes | scale 1, kept in place |
-| `flat-invertnext` | error: `BFC INVERTNEXT` on a flat subfile | -1 scale on the flat axis |
+| `flat-invertnext` | error: `BFC INVERTNEXT` on a flat subfile, also one that is empty on purpose (`1-16chrd.dat`) | -1 scale on the flat axis |
 | `invisible-condline` | error: control points on opposite sides in one plane | delete |
 | `bfc-certify-repeated` | warning | |
 | `precision` | error past 5 decimals with a header, else info | round |

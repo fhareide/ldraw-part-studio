@@ -11,6 +11,7 @@ use crate::model::{Document, Kind, TextEdit, Vertex, format_kind};
 use crate::round::Precision;
 use crate::tools::{Scope, Surroundings, ToolResult, insert_point, new_vertex};
 use std::f64::consts::PI;
+use std::sync::LazyLock;
 
 /// How far a face edge may be from a fold and still count as along it.
 const TOL: f64 = 0.02;
@@ -29,8 +30,38 @@ pub fn is_head_name(name: &str) -> bool {
     ["3626", "28621"].iter().any(|n| name.strip_prefix(n).is_some_and(|r| !r.starts_with(|c: char| c.is_ascii_digit())))
 }
 
+/// The file draws a printed head, going by its shape: nearly all of its own
+/// faces lie on the plain head, most of them on its round part. For files not
+/// named as a head yet (new, imported, or under a working name).
+pub fn is_head_shape(doc: &Document) -> bool {
+    // A sample is enough of a big file: this is asked while drawing the panels.
+    const SAMPLE: usize = 1000;
+    let faces: Vec<&[Vertex]> = doc.lines.iter().filter(|l| matches!(l.kind, Kind::Tri(_) | Kind::Quad(_))).map(|l| l.kind.vertices()).collect();
+    let sample = || faces.iter().step_by(faces.len().div_ceil(SAMPLE).max(1));
+    let n = sample().count();
+    let mut off = 0;
+    let mut round = 0;
+    for f in sample() {
+        if on_head_surface(f) {
+            round += f.iter().any(|p| (1.0..=20.0).contains(&p.f()[1])) as usize;
+        } else {
+            off += 1;
+            if off * 20 > n {
+                return false;
+            }
+        }
+    }
+    round * 2 > n
+}
+
+static RINGS: LazyLock<[(f64, f64); 10]> = LazyLock::new(plain_rings);
+
 /// Height and radius of the plain head's rings, from the top.
 fn rings() -> [(f64, f64); 10] {
+    *RINGS
+}
+
+fn plain_rings() -> [(f64, f64); 10] {
     std::array::from_fn(|i| {
         // A quarter torus of 4 steps at each end: 8 + 5 across, 4 high.
         let t = |k: usize| (k as f64 * PI / 8.0).sin_cos();
@@ -293,6 +324,20 @@ mod tests {
         for n in ["362626.dat", "973.dat", "untitled.dat", "286210.dat", "x3626.dat"] {
             assert!(!is_head_name(n), "{n}");
         }
+    }
+
+    #[test]
+    fn a_head_by_its_shape() {
+        let is = |t: &str| is_head_shape(&Document::parse(t));
+        assert!(is(&patch(4..5, 0..3, true)) && is(&patch(0..9, 0..16, false)));
+        // One stray face in many is no matter; a quarter of them is.
+        let stray = "3 16 0 0 0 100 0 0 0 0 100\n";
+        assert!(is(&(patch(0..9, 0..16, false) + stray)));
+        assert!(!is(&(patch(4..5, 0..3, false) + stray)));
+        // Nothing, a flat print at the height of the head's top, a box.
+        assert!(!is("") && !is("1 16 0 0 0 1 0 0 0 1 0 0 0 1 3626.dat\n"));
+        assert!(!is("4 16 -5 0 -5 5 0 -5 5 0 5 -5 0 5\n"));
+        assert!(!is("4 16 -13 4 -13 13 4 -13 13 17 -13 -13 17 -13\n4 16 -13 4 13 13 4 13 13 17 13 -13 17 13\n"));
     }
 
     #[test]

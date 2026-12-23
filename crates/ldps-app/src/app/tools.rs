@@ -451,7 +451,12 @@ impl App {
     }
 
     pub(super) fn delete_selection(&mut self) {
-        let lines = with_inverts(&self.doc, &self.target_lines());
+        let mut lines = with_inverts(&self.doc, &self.target_lines());
+        // Helper vertices are not geometry, but go with their point.
+        lines.extend((0..self.doc.lines.len()).filter(|i| match &self.doc.lines[*i].kind {
+            Kind::Helper([v]) => self.sel.lines.contains(i) || self.sel.verts.contains(v),
+            _ => false,
+        }));
         self.commit_edits(&delete_lines(&lines), "Delete");
         self.sel = Selection::default();
     }
@@ -489,8 +494,13 @@ impl App {
         let d = |x: f64| Dec::from_f64(x, places).unwrap_or(Dec::ZERO);
         let new = Vertex::new(d(to[0]), d(to[1]), d(to[2]));
         let edits = map_vertices(&self.doc, |v| (*v == from).then_some(new));
+        let before = self.version;
         self.commit_edits(&edits, "Set vertex");
-        self.sel.verts[0] = new;
+        // The old point is gone, and the selection with it; a refused edit
+        // leaves both.
+        if self.version != before {
+            self.sel.verts = vec![new];
+        }
     }
 
     fn start_grab(&mut self, pos: Pos2, kind: Xform, lock: Option<Lock>, by_drag: bool) {

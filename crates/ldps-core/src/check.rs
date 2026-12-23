@@ -943,6 +943,13 @@ mod tests {
         assert_eq!(issues.iter().map(|i| (i.code, i.severity)).collect::<Vec<_>>(), [("flat-invertnext", Severity::Error)]);
         assert_eq!(fixed(text, &issues[0]).trim_end(), "0 BFC CERTIFY CCW\n1 16 0 0 0 1 0 0 0 -1 0 0 0 1 disc.dat");
         assert!(codes("0 BFC CERTIFY CCW\n0 BFC INVERTNEXT\n1 16 0 0 0 1 0 0 0 1 0 0 0 1 solid.dat").is_empty());
+        // Also on a flat primitive that is empty on purpose (issue 15).
+        let text = "0 BFC CERTIFY CCW\n0 BFC INVERTNEXT\n1 16 -8.8202 7 8.8202 19.53 0 -.20248 0 1 0 .20248 0 -19.53 chord.dat\n";
+        let issues = run(text);
+        assert_eq!(issues.iter().map(|i| (i.code, i.severity)).collect::<Vec<_>>(), [("flat-invertnext", Severity::Error)]);
+        let text = fixed(text, &issues[0]);
+        assert_eq!(text.trim_end(), "0 BFC CERTIFY CCW\n1 16 -8.8202 7 8.8202 19.53 0 -0.20248 0 -1 0 0.20248 0 -19.53 chord.dat");
+        assert!(codes(&text).is_empty());
         // Flat away from 0: mirrored, then moved back.
         let text = "0 BFC CERTIFY CCW\n0 BFC INVERTNEXT\n1 16 0 0 0 1 0 0 0 1 0 0 0 1 raised.dat\n";
         let issues = run(text);

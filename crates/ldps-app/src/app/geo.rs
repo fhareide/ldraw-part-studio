@@ -95,9 +95,9 @@ impl App {
         self.status = r.summary;
     }
 
-    /// The file is a minifig head by its name (3626..., 28621...).
+    /// The file is a minifig head by its name (3626..., 28621...) or shape.
     fn is_head(&self) -> bool {
-        ldps_core::head::is_head_name(&self.file_name())
+        ldps_core::head::is_head_name(&self.file_name()) || ldps_core::head::is_head_shape(&self.doc)
     }
 
     /// The Edger's options for this file: the ones for heads only on a head.

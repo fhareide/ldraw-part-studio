@@ -227,6 +227,19 @@ impl<'a> Subfiles<'a> {
         let Some([lo, hi]) = bounds else {
             if !self.placeholder(&info, &mut vec![]) {
                 out.push(issue(Severity::Warning, "empty-subfile", format!("'{}' draws nothing", r.file)));
+            } else if let Some(inv) = invertnext {
+                // A chord too short to draw at this resolution, but there for
+                // tools that put a finer one in its place: flat on Y as the
+                // other chords are.
+                let fixed = flat_fix(r, 1, 0.0, |v| -v);
+                out.push(
+                    issue(
+                        Severity::Error,
+                        "flat-invertnext",
+                        format!("'{}' is flat on its Y axis (and empty): use a -1 scale there instead of BFC INVERTNEXT", r.file),
+                    )
+                    .with_fix("Use a -1 Y scale", vec![TextEdit::delete(inv), TextEdit::replace(i, format_kind(colour_raw, &Kind::Ref(fixed)))]),
+                );
             }
             return;
         };
