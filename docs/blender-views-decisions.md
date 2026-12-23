@@ -6,7 +6,8 @@
    - An "Emulate numpad" setting (off by default) makes the top row change
      the view instead, for laptops.
    - egui reports numpad digits as the same keys as the top row. On Windows
-     the app asks the system which key is down to tell them apart.
+     the app reads the key codes in its own window messages to tell them
+     apart, not with a keyboard hook, which virus scanners take for a key logger.
 2. **Mouse:** Blender's is the default.
    - Middle-drag orbits, Shift+middle pans, Ctrl+middle zooms.
    - Holding Alt while orbiting snaps to the nearest axis view.

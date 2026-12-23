@@ -95,6 +95,17 @@ fn open_zip(path: &Path) -> io::Result<Arc<Zip>> {
     Ok(z)
 }
 
+/// Is this file a zip, whatever its name?
+pub fn is_zip(path: &Path) -> bool {
+    let mut start = [0; 4];
+    File::open(path).and_then(|mut f| f.read_exact(&mut start)).is_ok() && start == *b"PK\x03\x04"
+}
+
+/// Unpack a whole zip into the folder `dir`. A file that would land outside it is an error.
+pub fn unzip(zip: &Path, dir: &Path) -> io::Result<()> {
+    ZipArchive::new(File::open(zip)?).and_then(|mut z| z.extract(dir)).map_err(io::Error::other)
+}
+
 /// The zip a path leads into, and the lower-case name in it (empty for the
 /// zip itself). None for a path outside any zip.
 pub fn split(path: &Path) -> Option<(PathBuf, String)> {
@@ -212,6 +223,22 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn a_zip_unpacks_and_stays_in_its_folder() {
+        let d = temp("unzip");
+        let (good, bad) = (d.join("package"), d.join("bad"));
+        make_zip(&good, &[("app/README.md", "Read me"), ("app/s/a.txt", "a")]);
+        make_zip(&bad, &[("../out.txt", "out")]);
+        assert!(is_zip(&good) && !is_zip(&d.join("none")));
+        unzip(&good, &d.join("new")).unwrap();
+        assert_eq!(std::fs::read_to_string(d.join("new/app/README.md")).unwrap(), "Read me");
+        assert_eq!(std::fs::read_to_string(d.join("new/app/s/a.txt")).unwrap(), "a");
+        assert!(!is_zip(&d.join("new/app/README.md")));
+        let _ = unzip(&bad, &d.join("in"));
+        assert!(!d.join("out.txt").exists());
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
