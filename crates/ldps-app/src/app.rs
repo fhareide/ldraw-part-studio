@@ -54,7 +54,7 @@ use crate::viewport::{StdView, Viewport};
 use eframe::egui;
 use ldps_core::check::apply_fixes;
 use ldps_core::colours::Colours;
-use ldps_core::library::find_library;
+use ldps_core::library::{find_library, library_file, library_root};
 use ldps_core::mesh::{Mesh, MeshBuilder, SubfileCache};
 use ldps_core::model::{Colour, Eol};
 use ldps_core::round::round_document;
@@ -124,6 +124,8 @@ pub struct App {
 
     // Library and checking
     library: Option<Arc<Library>>,
+    /// The settings the library was opened from.
+    library_from: (Option<PathBuf>, Vec<String>),
     colours: Colours,
     cache: SubfileCache,
     config: CheckConfig,
@@ -182,8 +184,17 @@ fn new_part(s: &Settings) -> String {
 }
 
 fn open_library(s: &Settings) -> Option<Arc<Library>> {
-    let root = if s.library_path.trim().is_empty() { find_library()? } else { PathBuf::from(s.library_path.trim()) };
-    Library::open(&root).ok().map(Arc::new)
+    let others: Vec<PathBuf> = s.other_libraries.iter().map(|p| p.trim()).filter(|p| !p.is_empty()).map(PathBuf::from).collect();
+    Library::open_with(&open_library_root(s)?, &others).ok().map(Arc::new)
+}
+
+/// Why there is no library, for the status line and the Library pane.
+fn no_library(s: &Settings) -> String {
+    let set = "set it in Settings > Library and import";
+    match open_library_root(s).map(|r| library_root(&r, true)) {
+        Some(Err(e)) => format!("No LDraw library: {e}; {set}"),
+        _ => format!("No LDraw library found: {set}"),
+    }
 }
 
 fn keymap_path() -> PathBuf {
@@ -196,11 +207,12 @@ impl App {
         let keymap: Keymap = std::fs::read_to_string(keymap_path()).ok().and_then(|t| ron::from_str(&t).ok()).unwrap_or_default();
         let library = open_library(&settings);
         crate::numpad::install();
+        settings_ui::install_fonts(&cc.egui_ctx);
         let dock = Dock::load(settings.workspace);
         let mut app = App::bare(settings, keymap, library, dock, cc.wgpu_render_state.clone());
         app.apply_settings(&cc.egui_ctx);
         let reopen = app.settings.reopen_last_file.then(|| app.settings.recent_files.first().cloned()).flatten();
-        match files.first().cloned().or(reopen.filter(|p| p.is_file())) {
+        match files.first().cloned().or(reopen.filter(|p| ldps_core::files::is_file(p))) {
             Some(p) => app.open(p),
             None => app.new_file(),
         }
@@ -216,8 +228,8 @@ impl App {
         let agents = app.settings.allow_agents || allow_agents;
         app.set_live(&cc.egui_ctx, agents);
         let lib = match &app.library {
-            Some(l) => format!("Library: {} ({} files)", l.root.display(), l.len()),
-            None => "No LDraw library found: set it in Settings > General".into(),
+            Some(l) => format!("Library: {} ({} files)", library_file(&l.root).display(), l.len()),
+            None => no_library(&app.settings),
         };
         app.set_status(lib);
         app.update_at_start(&cc.egui_ctx);
@@ -259,6 +271,7 @@ impl App {
             updates: Default::default(),
             version: 0,
             build_ms: 0.0,
+            library_from: (open_library_root(&settings), settings.other_libraries.clone()),
             library,
             colours,
             cache: SubfileCache::default(),
@@ -356,12 +369,14 @@ impl App {
         o.edges = s.show_edges;
         o.conds = s.show_conds;
         o.bfc = s.show_bfc;
+        o.bfc_back = s.show_bfc_back;
         o.axes = s.show_axes;
         o.face_wires = s.show_face_wires;
         o.line_width = s.line_width;
         o.cond_width = s.cond_width;
         self.tools.move_adjacent = s.move_adjacent;
         o.ortho_views = s.ortho_views;
+        o.free_orbit = s.free_orbit;
         o.cond_own_colour = s.cond_own_colour;
         o.cond_colour = s.cond_colour;
         o.edge_own_colour = s.edge_own_colour;
@@ -393,7 +408,9 @@ impl App {
             author: s.author_line(),
             ..self.config.clone()
         };
-        let library_changed = self.library.as_ref().map(|l| l.root.clone()) != open_library_root(&s);
+        // One that could not be read may be there by now.
+        let from = (open_library_root(&s), s.other_libraries.clone());
+        let library_changed = from != self.library_from || (self.library.is_none() && from.0.is_some());
         // Edit in place changes how the mesh is placed and drawn.
         let inline_changed = self.viewport.options.fade_context == s.inline_edit;
         let rebuild = config != self.config || s.main_colour != self.main_colour || library_changed || inline_changed;
@@ -401,6 +418,7 @@ impl App {
         self.main_colour = s.main_colour;
         if library_changed {
             self.library = open_library(&s);
+            self.library_from = from;
             self.colours = self.library.as_ref().map(|l| l.colours.clone()).unwrap_or_default();
             self.cache.clear();
         }
@@ -458,7 +476,8 @@ impl App {
     /// Save; returns whether the file was written.
     fn save(&mut self, save_as: bool) -> bool {
         let path = match (&self.path, save_as) {
-            (Some(p), false) => Some(p.clone()),
+            // A file inside a zip can only be saved somewhere else.
+            (Some(p), false) if ldps_core::files::split(p).is_none() => Some(p.clone()),
             _ => rfd::FileDialog::new().add_filter("LDraw", &["dat", "ldr", "mpd"]).set_file_name(self.file_name()).save_file(),
         };
         path.is_some_and(|p| self.save_to(p))
@@ -817,6 +836,8 @@ impl App {
             Action::ToggleEdges => o.edges,
             Action::ToggleConds => o.conds,
             Action::ToggleBfc => o.bfc,
+            Action::ToggleBfcBack => o.bfc_back && !o.bfc,
+            Action::ToggleFreeOrbit => o.free_orbit,
             Action::ToggleAxes => o.axes,
             Action::ToggleFloor => o.floor,
             Action::ToggleFaces => !o.faces,
@@ -932,6 +953,10 @@ impl App {
             Action::HideOthers => self.hide_selection(true),
             Action::ShowAll => self.show_all(),
             Action::ToggleComment => self.toggle_comment(),
+            Action::InsertReference => {
+                self.dock.show(Pane::Text);
+                self.insert_new_line(textbar::Insert::Reference);
+            }
             Action::FindText => {
                 self.dock.show(Pane::Text);
                 self.open_find(false);
@@ -1083,9 +1108,16 @@ impl App {
                 self.settings.show_conds ^= true;
                 self.viewport.options.conds = self.settings.show_conds;
             }
+            // The two BFC views replace each other.
             Action::ToggleBfc => {
                 self.settings.show_bfc ^= true;
-                self.viewport.options.bfc = self.settings.show_bfc;
+                self.settings.show_bfc_back = false;
+                self.apply_view_settings();
+            }
+            Action::ToggleBfcBack => {
+                self.settings.show_bfc_back = !self.settings.show_bfc_back || self.settings.show_bfc;
+                self.settings.show_bfc = false;
+                self.apply_view_settings();
             }
             Action::ToggleAxes => {
                 self.settings.show_axes ^= true;
@@ -1097,6 +1129,14 @@ impl App {
             }
             Action::ToggleFaces => self.viewport.options.faces ^= true,
             Action::ToggleOrtho => self.viewport.toggle_ortho(),
+            Action::ToggleFreeOrbit => {
+                self.settings.free_orbit ^= true;
+                self.apply_view_settings();
+                if !self.settings.free_orbit {
+                    self.viewport.camera.up = None; // upright again
+                }
+                self.save_settings();
+            }
             Action::ToggleMoveAdjacent => {
                 self.tools.move_adjacent ^= true;
                 self.settings.move_adjacent = self.tools.move_adjacent;

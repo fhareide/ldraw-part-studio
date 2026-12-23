@@ -545,7 +545,7 @@ impl App {
         use Action::*;
         let groups: [(&str, &[Action]); 5] = [
             ("Lines", &[ToggleEdges, ToggleConds, ToggleAllConds]),
-            ("Faces", &[ToggleFaceWires, ToggleBfc]),
+            ("Faces", &[ToggleFaceWires, ToggleBfc, ToggleBfcBack]),
             ("Vertices", &[ToggleVertexDots]),
             ("Guides", &[ToggleFloor, ToggleAxes]),
             ("Context", &[ToggleContext, ToggleStats]),
@@ -591,6 +591,7 @@ impl App {
             }
         });
         self.menu_item(ui, ToggleOrtho);
+        self.menu_item(ui, ToggleFreeOrbit);
         self.menu_item(ui, ToggleSidebar);
         ui.separator();
         ui.label(RichText::new("SHADING").small().weak());

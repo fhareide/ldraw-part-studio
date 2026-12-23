@@ -124,7 +124,7 @@ pub(super) fn base_dir(path: Option<&Path>, ref_name: Option<&str>) -> Option<Pa
 
 /// Read an LDraw file as editor text (with `\n`) and its line ending.
 pub(super) fn read_ldraw(path: &Path) -> std::io::Result<(String, Eol)> {
-    let doc = Document::from_bytes(&std::fs::read(path)?);
+    let doc = Document::from_bytes(&ldps_core::files::read(path)?);
     let text = doc.lines.iter().map(|l| l.raw.as_str()).collect::<Vec<_>>().join("\n") + if doc.final_newline { "\n" } else { "" };
     Ok((text, doc.eol))
 }

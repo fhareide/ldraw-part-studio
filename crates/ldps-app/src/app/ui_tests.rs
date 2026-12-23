@@ -2561,3 +2561,141 @@ fn saving_a_new_subfile_with_its_part_clears_the_note() {
     assert!(path.is_file(), "{}", app.status);
     assert_eq!(not_found(&app), NONE_MISSING);
 }
+
+// ------------------------------------------------------------ text editor
+
+/// The text pane alone, in a window of 600 x 300.
+struct TextPane {
+    app: App,
+    ctx: egui::Context,
+}
+
+impl TextPane {
+    /// `n` lines: "0 line 0", "0 line 1", ...
+    fn new(n: usize) -> TextPane {
+        let mut app = App::bare(Settings::default(), Keymap::default(), None, Dock::default(), None);
+        app.set_text((0..n).map(|i| format!("0 line {i}\n")).collect(), true);
+        let mut t = TextPane { app, ctx: egui::Context::default() };
+        t.frame(vec![], Modifiers::NONE);
+        t.frame(vec![], Modifiers::NONE);
+        t
+    }
+
+    fn frame(&mut self, events: Vec<Event>, mods: Modifiers) {
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(600.0, 300.0));
+        let events = std::iter::once(Event::ModifiersChanged(mods)).chain(events).collect();
+        let raw = egui::RawInput { screen_rect: Some(rect), events, ..Default::default() };
+        let app = &mut self.app;
+        self.ctx.run_ui(raw, |ui| app.editor(ui)).drop_without_applying_deltas();
+    }
+
+    /// The middle of the line number of an editor row.
+    fn number(&self, row: usize) -> Pos2 {
+        let (galley, at, _) = self.app.agent.text.as_ref().unwrap();
+        pos2(at.x - 12.0, at.y + galley.rows[row].rect().center().y)
+    }
+
+    fn drag(&mut self, from: usize, to: usize, mods: Modifiers) {
+        let (a, b) = (self.number(from), self.number(to));
+        let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: mods };
+        self.frame(vec![Event::PointerMoved(a)], mods);
+        self.frame(vec![button(a, true)], mods);
+        self.frame(vec![Event::PointerMoved(b)], mods);
+        self.frame(vec![button(b, false)], mods);
+        self.frame(vec![], Modifiers::NONE);
+    }
+
+    fn key(&mut self, key: Key, mods: Modifiers) {
+        self.frame(vec![Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: mods }], mods);
+        // egui scrolls over the next frames.
+        for _ in 0..3 {
+            self.frame(vec![], Modifiers::NONE);
+        }
+    }
+
+    fn selected(&self) -> Vec<usize> {
+        self.app.sel.lines.iter().copied().collect()
+    }
+
+    fn top_row(&self) -> usize {
+        let (galley, at, clip) = self.app.agent.text.as_ref().unwrap();
+        panes::row_at_y(galley, clip.top() - at.y)
+    }
+}
+
+#[test]
+fn the_margin_selects_whole_lines() {
+    let mut t = TextPane::new(9);
+    t.drag(2, 2, Modifiers::NONE);
+    assert_eq!(t.selected(), [2]);
+    t.drag(2, 5, Modifiers::NONE);
+    assert_eq!(t.selected(), [2, 3, 4, 5]);
+    t.drag(6, 4, Modifiers::NONE);
+    assert_eq!(t.selected(), [4, 5, 6], "upwards");
+    t.drag(7, 7, Modifiers::SHIFT);
+    assert_eq!(t.selected(), [6, 7], "Shift+click: from where the last one started");
+    // The editor has the keyboard, and the lines go without leaving a gap.
+    t.key(Key::Delete, Modifiers::NONE);
+    assert_eq!(t.app.text, "0 line 0\n0 line 1\n0 line 2\n0 line 3\n0 line 4\n0 line 5\n0 line 8\n");
+}
+
+#[test]
+fn page_keys_move_through_the_text() {
+    let mut t = TextPane::new(200);
+    // The mouse over the text and the keyboard nowhere: it only scrolls.
+    t.frame(vec![Event::PointerMoved(pos2(300.0, 200.0))], Modifiers::NONE);
+    t.key(Key::PageDown, Modifiers::NONE);
+    let page = t.top_row();
+    assert!((3..40).contains(&page), "{page}");
+    assert_eq!(t.selected(), [0usize; 0]);
+    t.key(Key::PageUp, Modifiers::NONE);
+    assert_eq!(t.top_row(), 0);
+    // With the caret in the text it goes along; Shift selects.
+    t.drag(1, 1, Modifiers::NONE);
+    t.key(Key::PageDown, Modifiers::NONE);
+    assert_eq!((t.selected(), t.top_row()), (vec![1 + page], page));
+    t.key(Key::PageDown, Modifiers::SHIFT);
+    assert_eq!(t.selected(), (1 + page..1 + 2 * page).collect::<Vec<_>>(), "up to the caret, at the start of a line");
+    for _ in 0..80 {
+        t.key(Key::PageDown, Modifiers::NONE);
+    }
+    assert_eq!(t.selected(), [200], "the last line");
+}
+
+#[test]
+fn ctrl_r_inserts_a_subfile_reference() {
+    let mut h = Harness::new(SQUARE);
+    h.app.cursor_line = h.app.doc.lines.len() - 1;
+    h.key_with(Key::R, Modifiers::COMMAND);
+    assert_eq!(h.body(), [SQUARE.trim(), "1 16 0 0 0 1 0 0 0 1 0 0 0 1 "]);
+    assert_eq!(h.app.jump.map(|j| j.2), Some(true), "the text gets the keyboard, to type the name");
+}
+
+#[test]
+fn the_two_bfc_views_replace_each_other() {
+    let mut h = Harness::new(SQUARE);
+    let views = |h: &Harness| (h.app.viewport.options.bfc, h.app.viewport.options.bfc_back);
+    h.key_with(Key::B, Modifiers::SHIFT);
+    assert_eq!(views(&h), (false, true));
+    h.key(Key::B);
+    assert_eq!(views(&h), (true, false));
+    h.key_with(Key::B, Modifiers::SHIFT);
+    assert_eq!(views(&h), (false, true));
+    h.key_with(Key::B, Modifiers::SHIFT);
+    assert_eq!(views(&h), (false, false));
+}
+
+#[test]
+fn a_standard_view_or_turning_it_off_ends_a_free_rotation_upright() {
+    let mut h = Harness::new(SQUARE);
+    h.app.run(&h.ctx.clone(), Action::ToggleFreeOrbit);
+    for off in [Action::ViewFront, Action::ToggleFreeOrbit] {
+        h.app.viewport.orbit_by(0.3, 2.5);
+        assert!(h.app.viewport.camera.up_hint().y > 0.5, "upside down");
+        h.app.run(&h.ctx.clone(), off);
+        assert_eq!(h.app.viewport.camera.up, None, "{off:?}");
+        assert!(h.app.viewport.camera.up_hint().y < 0.0);
+    }
+    h.app.viewport.orbit_by(0.3, 2.5);
+    assert!(h.app.viewport.camera.pitch <= std::f64::consts::FRAC_PI_2, "the usual orbit stops");
+}

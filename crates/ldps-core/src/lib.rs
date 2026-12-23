@@ -10,6 +10,7 @@
 //! - [`clipboard`]: lines to and from the system clipboard.
 //! - [`tracker`]: the Parts Tracker's submission rules.
 //! - [`overlap`], [`tjunction`]: overlapping coplanar faces and T-junctions.
+//! - [`files`]: files in folders and inside zips.
 //! - [`library`], [`colours`]: the parts library on disk and LDConfig colours.
 
 pub mod check;
@@ -19,6 +20,7 @@ pub mod construct;
 pub mod decimal;
 pub mod disk;
 pub mod edit;
+pub mod files;
 pub mod geometry;
 pub mod head;
 pub mod header;

@@ -481,7 +481,7 @@ mod tests {
         let started = std::time::Instant::now();
         for dir in ["parts", "p"] {
             for f in crate::library::ldraw_files(&root.join(dir)) {
-                let Ok(bytes) = std::fs::read(&f) else { continue };
+                let Ok(bytes) = crate::files::read(&f) else { continue };
                 let doc = Document::from_bytes(&bytes);
                 let found = find(&doc, None, Around::default(), TOptions { all: true, ..Default::default() }, 4);
                 files += 1;

@@ -71,8 +71,8 @@ the line says (a screenshot helps), and I fix it.
 ## Blender views
 33. Numpad 1, 3, 7: front, right, top, all orthographic. Ctrl+Numpad 1: the
     back. Numpad 9: the other side. The select mode does not change.
-34. Top-row 1, 2, 3 still pick the select modes. Turn on Settings > 3D view >
-    Emulate numpad: now they change the view instead.
+34. Top-row 1, 2, 3 still pick the select modes. Turn on Settings > Mouse and
+    picking > Emulate numpad: now they change the view instead.
 35. Numpad 8 and 2 tilt, 4 and 6 turn, 15° a press; the view goes back to
     perspective. Numpad 5 toggles. Numpad + and - zoom. Numpad . frames the
     selection; Home frames everything.
@@ -244,7 +244,13 @@ the line says (a screenshot helps), and I fix it.
     part's lines do not switch. Press Tab: back to the part, still unfolded.
 89. Unfold a subfile, or edit one in place: no new tab appears. Ctrl+click it:
     its tab appears. Close the part: the hidden subfile tab goes with it.
-90. Settings > Agents: tick "Let AI agents reach this window": the status bar
+90. Settings > AI agents: tick "Let AI agents reach this window": the status bar
     says "Agents allowed". Copy the command, run it in a terminal, start Claude
     Code and ask it to look at the window: "Agent connected"; its clicks show
     in the window. Untick: it is shut out.
+91. Settings > Library and import: choose LDraw's `complete.zip`: a green line
+    says it was found; Save: parts draw as before. Choose the folder it is in:
+    the same. Add a folder of your own and `ldrawunf.zip` under Additional
+    libraries: their parts are found; a wrong path says why in red.
+92. Open each Settings page, in the dark and the light theme and in a narrow
+    window: nothing sticks out at the right. Type "colour" in the search.

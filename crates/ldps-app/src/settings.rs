@@ -64,6 +64,8 @@ pub struct Settings {
     // General
     /// LDraw library folder; empty means find it automatically.
     pub library_path: String,
+    /// Libraries searched after the main one, in this order: folders or zips.
+    pub other_libraries: Vec<String>,
     pub author_name: String,
     pub author_user: String,
     /// Read under its old name too, so saved settings keep it.
@@ -112,6 +114,8 @@ pub struct Settings {
     pub show_edges: bool,
     pub show_conds: bool,
     pub show_bfc: bool,
+    /// Back faces red and front faces in their own colours (not with `show_bfc`).
+    pub show_bfc_back: bool,
     pub show_axes: bool,
     /// Thin outlines of every face over the shaded view.
     pub show_face_wires: bool,
@@ -136,6 +140,9 @@ pub struct Settings {
     pub line_width: f32,
     pub cond_width: f32,
     pub ortho_views: bool,
+    /// Dragging turns the view any way, also upside down and tilted, instead
+    /// of stopping at straight up and straight down.
+    pub free_orbit: bool,
     pub cond_own_colour: bool,
     pub cond_colour: [u8; 3],
     /// Draw edge lines (type 2) in `edge_colour` rather than their LDraw edge colour.
@@ -182,6 +189,7 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             library_path: String::new(),
+            other_libraries: vec![],
             author_name: String::new(),
             author_user: String::new(),
             default_license: "Licensed under CC BY 4.0 : see CAreadme.txt".into(),
@@ -210,6 +218,7 @@ impl Default for Settings {
             show_edges: true,
             show_conds: true,
             show_bfc: false,
+            show_bfc_back: false,
             show_axes: true,
             show_face_wires: true,
             show_vertex_dots: false,
@@ -225,6 +234,7 @@ impl Default for Settings {
             line_width: 1.5,
             cond_width: 1.5,
             ortho_views: true,
+            free_orbit: false,
             cond_own_colour: false,
             cond_colour: [70, 140, 255],
             edge_own_colour: true,

@@ -189,7 +189,7 @@ fn spawn(setting: &str, args: Vec<String>, ctx: &egui::Context) -> Receiver<Resu
     let ctx = ctx.clone();
     std::thread::spawn(move || {
         let r = (|| {
-            let cmd = cmd.ok_or("tex2ldraw was not found. Set its command in Settings > General > Import from LEGO instructions.")?;
+            let cmd = cmd.ok_or("tex2ldraw was not found. Set its command in Settings > Library and import.")?;
             let mut c = std::process::Command::new(&cmd.argv[0]);
             c.args(&cmd.argv[1..]).args(&args).stdin(std::process::Stdio::null());
             if let Some(d) = &cmd.cwd {
@@ -704,7 +704,7 @@ impl App {
         ui.add_space(6.0);
         ui.label(
             egui::RichText::new(
-                "Installed it already? Put it in Applications (macOS) or set its command in Settings > General > Import from LEGO instructions.",
+                "Installed it already? Put it in Applications (macOS) or set its command in Settings > Library and import.",
             )
             .small()
             .weak(),

@@ -2,7 +2,7 @@ struct Uniforms {
     view_proj: mat4x4<f32>,
     eye: vec4<f32>,
     light: vec4<f32>,
-    // x: BFC view (1 = on), y: unused, z: lighting (1 = on)
+    // x: BFC view (1 = all its colours, 2 = back faces red, front faces as they are), y: unused, z: lighting (1 = on)
     params: vec4<f32>,
     highlight: vec4<f32>,
     // x, y: view size in pixels, z: line width in pixels, w: show every conditional line
@@ -63,7 +63,11 @@ fn fs_tri(i: TriOut) -> @location(0) vec4<f32> {
         // BFC colours keep the face's own alpha: a dimmed or X-ray face
         // stays see-through, as it is drawn without writing depth.
         if ((i.flags & 1u) == 1u) {
-            base = vec4<f32>(select(vec3<f32>(0.85, 0.2, 0.2), vec3<f32>(0.25, 0.75, 0.3), front), i.color.a);
+            if (!front) {
+                base = vec4<f32>(0.85, 0.2, 0.2, i.color.a);
+            } else if (u.params.x < 1.5) {
+                base = vec4<f32>(0.25, 0.75, 0.3, i.color.a);
+            }
         } else {
             base = vec4<f32>(0.35, 0.45, 0.85, i.color.a);
         }

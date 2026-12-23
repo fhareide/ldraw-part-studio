@@ -61,8 +61,9 @@ The app tells you when a newer version is out and updates itself when you click
 download the next version by hand.)
 
 You also need the [LDraw parts library](https://library.ldraw.org/updates?latest).
-The app looks for it in `Documents/LDraw` or `$LDRAWDIR`; you can set another
-folder in Settings.
+The app looks for it in `Documents/LDraw` or `$LDRAWDIR`, as a folder or as the
+`complete.zip` you downloaded; you can set another place, and more libraries, in
+Settings.
 
 To build it yourself, install Rust, then run:
 
@@ -86,7 +87,9 @@ specification and the Parts Tracker documents.
 
 ## License and trademarks
 
-MIT; see [LICENSE](LICENSE).
+MIT; see [LICENSE](LICENSE). The Settings window's fonts have licenses of their
+own: [Inter](crates/ldps-app/assets/fonts/Inter-LICENSE.txt) (OFL) and
+[Phosphor](crates/ldps-app/assets/fonts/Phosphor-LICENSE.txt) (MIT).
 
 LDraw is a trademark of the Estate of James Jessiman. LEGO® is a trademark of
 the LEGO Group, which does not sponsor, authorize or endorse this software.

@@ -18,6 +18,8 @@ pub struct Shot {
     pub ortho: bool,
     pub dark: bool,
     pub bfc: Option<bool>,
+    /// Back faces red, front faces in their own colours.
+    pub bfc_back: Option<bool>,
     pub xray: Option<bool>,
     pub lighting: Option<bool>,
     pub edges: Option<bool>,
@@ -38,6 +40,7 @@ impl Default for Shot {
             ortho: false,
             dark: true,
             bfc: None,
+            bfc_back: None,
             xray: None,
             lighting: None,
             edges: None,
@@ -106,6 +109,7 @@ impl App {
             }
         };
         set(&mut o.bfc, shot.bfc);
+        set(&mut o.bfc_back, shot.bfc_back);
         set(&mut o.xray, shot.xray);
         set(&mut o.lighting, shot.lighting);
         set(&mut o.edges, shot.edges);
@@ -155,6 +159,7 @@ ldps-app render FILE [options]   Draw FILE's 3D view to a PNG, as the app shows 
   --ortho            orthographic instead of perspective
   --light            light theme background
   --bfc / --no-bfc   BFC colours (green front, red back)
+  --bfc-back         Red back faces, front faces in their own colours
   --xray             see-through faces
   --flat             no lighting
   --no-edges         hide edge lines
@@ -194,6 +199,7 @@ pub fn run(args: &[String]) -> Result<std::path::PathBuf, String> {
             "--light" => shot.dark = false,
             "--bfc" => shot.bfc = Some(true),
             "--no-bfc" => shot.bfc = Some(false),
+            "--bfc-back" => shot.bfc_back = Some(true),
             "--xray" => shot.xray = Some(true),
             "--flat" => shot.lighting = Some(false),
             "--no-edges" => shot.edges = Some(false),

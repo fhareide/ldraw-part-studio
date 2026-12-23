@@ -7,7 +7,7 @@ use eframe::egui;
 use egui::text::{CCursor, CCursorRange};
 use egui::{Color32, FontId, RichText};
 use ldps_core::Severity;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -46,7 +46,8 @@ pub struct PaneState {
     lib_kind: Option<LibKind>,
     /// Filled in the background the first time the panel is shown.
     lib_entries: Option<Arc<Mutex<Option<Vec<LibEntry>>>>>,
-    lib_root: Option<PathBuf>,
+    /// The library the list is of.
+    lib_of: Option<Arc<ldps_core::Library>>,
     lib_selected: Option<String>,
     lib_filtered: Vec<usize>,
     lib_filter_key: Option<(String, Option<LibKind>, usize)>,
@@ -59,6 +60,12 @@ pub struct PaneState {
     /// With subfiles unfolded: the editor row the text cursor is on, and
     /// the segment of the text it is in.
     pub(super) inline_cursor: (usize, Option<usize>),
+    /// The rows last selected in the text's margin: where it started, and to.
+    margin_rows: Option<(usize, usize)>,
+    /// The margin just moved the cursor: it counts as a click in the text.
+    margin_moved: bool,
+    /// The mouse went down in the margin and is still held.
+    margin_held: bool,
     /// The colour picker opened from a colour number in the text.
     pub(super) colour_pop: Option<ColourPop>,
     pub prims: super::prims::PrimState,
@@ -124,11 +131,9 @@ fn kind_of(root: &Path, path: &Path) -> LibKind {
 
 /// The first line of a file, without the `0 `.
 fn title_of(path: &Path) -> String {
-    use std::io::{BufRead, BufReader};
-    let Ok(f) = std::fs::File::open(path) else { return String::new() };
-    let mut line = Vec::new();
-    let _ = BufReader::new(f).read_until(b'\n', &mut line);
-    let line = line.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&line);
+    let Ok(start) = ldps_core::files::read_start(path, 300) else { return String::new() };
+    let line = start.split(|b| *b == b'\n').next().unwrap_or_default();
+    let line = line.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(line);
     let s = String::from_utf8_lossy(line);
     s.trim().strip_prefix("0 ").unwrap_or(s.trim()).trim().to_string()
 }
@@ -388,12 +393,31 @@ impl App {
         // With subfiles to unfold, room for four digits from the start, so
         // the text does not jump sideways when a long one opens.
         let digits = line_count.to_string().len().max(if has_refs { 4 } else { 1 });
-        let gutter_w = fold_w + if numbers { 12.0 + digit * digits as f32 } else { 0.0 };
+        let gutter_w = fold_w + if numbers { 12.0 + digit * digits as f32 } else { 10.0 };
         let mut buf = view.as_ref().map(|v| v.text.clone());
         let mut changed = false;
         let mut cursor = None;
         // The mouse is down on the text (a click there, not keys, moved the cursor).
         let mut pressed = false;
+        // Page Up and Page Down: the caret moves with the text; with the
+        // keyboard nowhere and the mouse over the text, it only scrolls.
+        let caret = ui.ctx().memory(|m| m.has_focus(id));
+        let mut page = 0;
+        let mut page_select = false;
+        if caret || (ui.rect_contains_pointer(ui.max_rect()) && !ui.ctx().egui_wants_keyboard_input()) {
+            ui.input_mut(|i| {
+                i.events.retain(|e| match e {
+                    egui::Event::Key { key: key @ (egui::Key::PageUp | egui::Key::PageDown), pressed: true, modifiers, .. }
+                        if !modifiers.command && !modifiers.alt =>
+                    {
+                        page += if *key == egui::Key::PageDown { 1 } else { -1 };
+                        page_select = modifiers.shift;
+                        false
+                    }
+                    _ => true,
+                })
+            });
+        }
         let mut fold_line = None;
         let mut context_line = None;
         let mut open_line: Option<(Option<u64>, usize)> = None;
@@ -442,6 +466,10 @@ impl App {
                     Some(b) => b,
                     None => &mut self.text,
                 };
+                // Letting go in the margin counts as a click outside the text,
+                // which would take its keyboard and its selection.
+                let surrender = |on| ui.ctx().memory_mut(|m| std::mem::replace(&mut m.options.input_options.surrender_focus_on, on));
+                let usual = self.panes.margin_held.then(|| surrender(egui::SurrenderFocusOn::Never));
                 let out = egui::TextEdit::multiline(target)
                     .id(id)
                     .code_editor()
@@ -451,9 +479,12 @@ impl App {
                     .layouter(&mut layouter)
                     .interactive(!locked)
                     .show(ui);
+                if let Some(on) = usual {
+                    ui.ctx().memory_mut(|m| m.options.input_options.surrender_focus_on = on);
+                }
                 changed = out.response.changed();
                 cursor = out.cursor_range;
-                pressed = out.response.contains_pointer() && ui.input(|i| i.pointer.any_down() || i.pointer.any_released());
+                pressed = std::mem::take(&mut self.panes.margin_moved) || out.response.contains_pointer() && ui.input(|i| i.pointer.any_down() || i.pointer.any_released());
                 // Where the text is, for an agent's clicks on a line.
                 self.agent.text = Some((out.galley.clone(), out.galley_pos, ui.clip_rect()));
                 let shown: &str = buf.as_deref().unwrap_or(&self.text);
@@ -480,6 +511,63 @@ impl App {
                             colour_click = Some((row, text, at));
                         }
                     }
+                }
+                let last_row = out.galley.rows.len().saturating_sub(1);
+                // The margin with the line numbers: a click selects the line, a
+                // drag several, Shift+click up to there.
+                let margin = egui::Rect::from_x_y_ranges(gutter.left() + fold_w..=gutter.right(), out.response.rect.y_range());
+                let r = ui.interact(margin, id.with("margin"), egui::Sense::click_and_drag());
+                let (down, hit, shift) = ui.input(|i| (i.pointer.primary_down(), i.pointer.primary_pressed(), i.modifiers.shift));
+                if r.is_pointer_button_down_on() && down && let Some(pos) = pointer {
+                    let row = row_at_y(&out.galley, pos.y - out.galley_pos.y).min(last_row);
+                    let from = match self.panes.margin_rows {
+                        Some((from, _)) if !hit || shift => from.min(last_row),
+                        _ => row,
+                    };
+                    if hit || self.panes.margin_rows != Some((from, row)) {
+                        self.panes.margin_rows = Some((from, row));
+                        let (start, _) = line_char_range(shown, from.min(row));
+                        let (_, end) = line_char_range(shown, from.max(row));
+                        // With the last line's newline, so deleting leaves no empty line.
+                        let end = end + (from.max(row) < last_row) as usize;
+                        self.text_select = Some((end, start));
+                        self.panes.margin_moved = true;
+                        ui.ctx().memory_mut(|m| m.request_focus(id));
+                    }
+                    // Dragged past the top or bottom: the text follows.
+                    if !ui.clip_rect().y_range().contains(pos.y)
+                        && let Some(g) = out.galley.rows.get(row)
+                    {
+                        ui.scroll_to_rect(g.rect().translate(out.galley_pos.to_vec2()), None);
+                    }
+                    ui.ctx().request_repaint();
+                }
+                self.panes.margin_held = r.is_pointer_button_down_on() && down;
+                if page != 0 {
+                    let clip = ui.clip_rect();
+                    let row_h = out.galley.rows.first().map_or(size, |r| r.rect().height()).max(1.0);
+                    let rows = page * ((clip.height() / row_h) as isize - 1).max(1);
+                    let mut scroll = true;
+                    if caret && let Some(range) = cursor {
+                        let at = range.primary.index.0;
+                        let row = line_of_char(shown, at);
+                        let to = row.saturating_add_signed(rows).min(last_row);
+                        let (start, end) = line_char_range(shown, to);
+                        let new = (start + at - line_char_range(shown, row).0).min(end);
+                        self.text_select = Some((if page_select { range.secondary.index.0 } else { new }, new));
+                        // A caret out of sight: go where it is now.
+                        let y = |r: usize| out.galley.rows.get(r).map(|g| g.rect().translate(out.galley_pos.to_vec2()));
+                        if let (Some(from), Some(to)) = (y(row), y(to))
+                            && !clip.y_range().contains(from.center().y)
+                        {
+                            ui.scroll_to_rect_animation(to, Some(egui::Align::Center), egui::style::ScrollAnimation::none());
+                            scroll = false;
+                        }
+                    }
+                    if scroll {
+                        ui.scroll_with_delta_animation(egui::vec2(0.0, -(rows as f32) * row_h), egui::style::ScrollAnimation::none());
+                    }
+                    ui.ctx().request_repaint();
                 }
                 // The file a row shows (None: this tab's) and its line there.
                 let row_line = |r: usize| view.as_ref().map_or((None, r), |v| v.line_of_row(r));
@@ -767,16 +855,17 @@ impl App {
             if self.last_cursor != Some(key) {
                 self.last_cursor = Some(key);
                 let shown: &str = buf.as_deref().unwrap_or(&self.text);
-                let a = line_of_char(shown, key.0);
-                let b = line_of_char(shown, key.1);
+                let (a, b) = (line_of_char(shown, key.0), line_of_char(shown, key.1));
+                // A selection that ends where a line starts has nothing of it.
+                let starts_line = |at: usize| at > 0 && shown.chars().nth(at - 1) == Some('\n');
+                let rows = a.min(b)..=a.max(b) - (a != b && starts_line(key.0.max(key.1))) as usize;
                 match &view {
                     None => {
                         self.cursor_line = a;
-                        self.sel.lines = (a.min(b)..=a.max(b)).collect();
+                        self.sel.lines = rows.collect();
                     }
                     Some(v) => {
                         self.panes.inline_cursor = (a, v.segs.iter().position(|s| a >= s.first_row && a < s.first_row + s.rows));
-                        let rows = a.min(b)..=a.max(b);
                         match v.line_of_row(a) {
                             // Editing a subfile in place, a click on a line of
                             // the part: back to the part (as a click on its
@@ -1026,14 +1115,14 @@ impl App {
 
     fn library_pane(&mut self, ui: &mut egui::Ui) {
         let Some(lib) = self.library.clone() else {
-            ui.label("No LDraw library. Choose its folder in Settings > General.");
+            ui.label(super::no_library(&self.settings));
             if ui.button("Open settings").clicked() {
-                self.queue(crate::actions::Action::Settings);
+                self.settings_ui.open_at(&self.settings, &self.keymap, super::settings_ui::Page::Library);
             }
             return;
         };
-        if self.panes.lib_root.as_deref() != Some(lib.root.as_path()) {
-            self.panes.lib_root = Some(lib.root.clone());
+        if !self.panes.lib_of.as_ref().is_some_and(|l| Arc::ptr_eq(l, &lib)) {
+            self.panes.lib_of = Some(lib.clone());
             self.panes.lib_filter_key = None;
             let slot = Arc::new(Mutex::new(None));
             self.panes.lib_entries = Some(slot.clone());
@@ -1043,7 +1132,7 @@ impl App {
                     .entries()
                     .map(|(name, path)| {
                         let title = title_of(path);
-                        let kind = kind_of(&lib.root, path);
+                        let kind = kind_of(lib.source_of(path).map_or(&lib.root, |s| &s.root), path);
                         let key = format!("{} {}", name.to_lowercase(), title.to_lowercase());
                         LibEntry { name: name.to_string(), title, kind, key }
                     })

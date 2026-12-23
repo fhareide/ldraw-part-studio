@@ -111,6 +111,9 @@ pub struct Camera {
     pub ortho: bool,
     /// Ortho came from picking a standard view: orbiting goes back to perspective.
     pub ortho_from_view: bool,
+    /// Which way is up on screen after free rotation (square to the view);
+    /// None: upright, from `yaw` and `pitch`.
+    pub up: Option<DVec3>,
 }
 
 impl Default for Camera {
@@ -123,6 +126,7 @@ impl Default for Camera {
             fov_y: 30f64.to_radians(),
             ortho: false,
             ortho_from_view: false,
+            up: None,
         }
     }
 }
@@ -130,15 +134,40 @@ impl Default for Camera {
 impl Camera {
     /// LDraw: -Y is up, the front of a part faces -Z.
     pub fn eye(&self) -> DVec3 {
-        let dir = DVec3::new(self.pitch.cos() * self.yaw.sin(), -self.pitch.sin(), -self.pitch.cos() * self.yaw.cos());
-        self.target + dir * self.distance
+        self.target + self.dir() * self.distance
+    }
+
+    /// From the target towards the eye.
+    fn dir(&self) -> DVec3 {
+        DVec3::new(self.pitch.cos() * self.yaw.sin(), -self.pitch.sin(), -self.pitch.cos() * self.yaw.cos())
+    }
+
+    /// Free rotation: turn about the screen's own axes, the eye moving to the
+    /// right and up on screen by these angles (radians).
+    fn turn(&mut self, right: f64, up: f64) {
+        let dir = self.dir();
+        let hint = self.up_hint();
+        let u = (hint - dir * hint.dot(dir)).normalize();
+        let way = u.cross(dir) * right + u * up;
+        let Some(t) = way.try_normalize() else { return };
+        let (sin, cos) = way.length().sin_cos();
+        let new = (dir * cos + t * sin).normalize();
+        let turned = u + ((t * cos - dir * sin) - t) * u.dot(t);
+        self.up = Some((turned - new * turned.dot(new)).normalize());
+        self.pitch = (-new.y).clamp(-1.0, 1.0).asin();
+        // Straight up or down every yaw is the same place.
+        if new.x.hypot(new.z) > 1e-9 {
+            self.yaw = new.x.atan2(-new.z);
+        }
     }
 
     /// Which way is up on screen (before it is made square to the view).
     /// Looking straight down (or up) it is the way the camera faced before it
     /// tilted: away from the viewer, level with the ground; otherwise -Y.
     pub fn up_hint(&self) -> DVec3 {
-        if std::f64::consts::FRAC_PI_2 - self.pitch.abs() < 1e-3 {
+        if let Some(up) = self.up {
+            up
+        } else if std::f64::consts::FRAC_PI_2 - self.pitch.abs() < 1e-3 {
             DVec3::new(-self.yaw.sin(), 0.0, self.yaw.cos()) * self.pitch.signum()
         } else {
             DVec3::NEG_Y
@@ -261,6 +290,8 @@ pub const BASE_LINE_WIDTH: f32 = 1.5;
 
 pub struct ViewOptions {
     pub bfc: bool,
+    /// Only back faces red; the others keep their colours (`bfc` goes first).
+    pub bfc_back: bool,
     pub edges: bool,
     pub conds: bool,
     pub lighting: bool,
@@ -269,6 +300,8 @@ pub struct ViewOptions {
     pub faces: bool,
     /// Standard views (front, top, ...) are orthographic.
     pub ortho_views: bool,
+    /// Orbiting turns the view about the screen's own axes, without a stop.
+    pub free_orbit: bool,
     /// Draw conditional lines in `cond_colour` instead of their LDraw colour,
     /// to tell them from edge lines.
     pub cond_own_colour: bool,
@@ -317,11 +350,13 @@ impl Default for ViewOptions {
     fn default() -> Self {
         ViewOptions {
             bfc: false,
+            bfc_back: false,
             edges: true,
             conds: true,
             lighting: true,
             faces: true,
             ortho_views: true,
+            free_orbit: false,
             cond_own_colour: false,
             cond_colour: [70, 140, 255],
             edge_own_colour: true,
@@ -400,8 +435,8 @@ pub struct Viewport {
     radius: f64,
     framed: bool,
     /// While orbiting: where the drag has taken the camera, before any Alt
-    /// snap to an axis view (yaw, pitch).
-    orbit_raw: Option<(f64, f64)>,
+    /// snap to an axis view (only its angles and up count).
+    orbit_raw: Option<Camera>,
 }
 
 /// The view this frame, for the app to handle clicks, drags and overlays.
@@ -781,6 +816,7 @@ impl Viewport {
         let (yaw, pitch) = v.angles();
         self.camera.yaw = yaw.to_radians();
         self.camera.pitch = pitch.to_radians();
+        self.camera.up = None;
         if self.options.ortho_views && !self.camera.ortho {
             self.camera.ortho = true;
             self.camera.ortho_from_view = true;
@@ -790,9 +826,14 @@ impl Viewport {
     /// Turn round the target by these angles (radians): yaw to the right,
     /// pitch upwards. Leaves an axis view's automatic orthographic.
     pub fn orbit_by(&mut self, yaw: f64, pitch: f64) {
-        let half = std::f64::consts::FRAC_PI_2;
-        self.camera.yaw += yaw;
-        self.camera.pitch = (self.camera.pitch + pitch).clamp(-half, half);
+        if self.options.free_orbit {
+            self.camera.turn(yaw, pitch);
+        } else {
+            let half = std::f64::consts::FRAC_PI_2;
+            self.camera.yaw += yaw;
+            self.camera.pitch = (self.camera.pitch + pitch).clamp(-half, half);
+            self.camera.up = None;
+        }
         self.camera.leave_view_ortho();
     }
 
@@ -1043,15 +1084,22 @@ impl Viewport {
         let zoom = !pan && response.dragged_by(orbit_button) && ctrl;
         let orbit = !pan && !zoom && (response.dragged_by(orbit_button) || alt_left);
         if orbit {
-            let (yaw, pitch) = self.orbit_raw.get_or_insert((self.camera.yaw, self.camera.pitch));
-            *yaw -= d.x as f64 * 0.01;
-            *pitch = (*pitch + d.y as f64 * 0.01).clamp(-1.55, 1.55);
-            let raw = (*yaw, *pitch);
+            let raw = self.orbit_raw.get_or_insert(self.camera);
+            let (dx, dy) = (d.x as f64 * 0.01, d.y as f64 * 0.01);
+            if self.options.free_orbit {
+                raw.turn(-dx, dy);
+            } else {
+                raw.yaw -= dx;
+                raw.pitch = (raw.pitch + dy).clamp(-1.55, 1.55);
+                raw.up = None;
+            }
+            let raw = *raw;
             if alt && !alt_left {
                 // Snap to the nearest axis view, orthographic like one.
-                let (y, p) = snap_to_axis_view(raw.0, raw.1);
+                let (y, p) = snap_to_axis_view(raw.yaw, raw.pitch);
                 self.camera.yaw = y;
                 self.camera.pitch = p;
+                self.camera.up = None;
                 if self.options.ortho_views && !self.camera.ortho {
                     self.camera.ortho = true;
                     self.camera.ortho_from_view = true;
@@ -1060,7 +1108,7 @@ impl Viewport {
                 if d != egui::Vec2::ZERO {
                     self.camera.leave_view_ortho();
                 }
-                (self.camera.yaw, self.camera.pitch) = raw;
+                (self.camera.yaw, self.camera.pitch, self.camera.up) = (raw.yaw, raw.pitch, raw.up);
             }
         } else {
             self.orbit_raw = None;
@@ -1122,7 +1170,7 @@ impl Viewport {
             // The shader scales its base width by `params.y` for edge lines
             // and by `params.w` for conditional lines.
             params: [
-                self.options.bfc as u32 as f32,
+                if self.options.bfc { 1.0 } else if self.options.bfc_back { 2.0 } else { 0.0 },
                 self.options.edge_scale * self.options.line_width / BASE_LINE_WIDTH,
                 self.options.lighting as u32 as f32,
                 self.options.cond_scale * self.options.cond_width / BASE_LINE_WIDTH,
@@ -1270,5 +1318,36 @@ mod camera_tests {
         v.camera.ortho_from_view = true;
         v.toggle_ortho();
         assert!(!v.camera.ortho && !v.camera.ortho_from_view);
+    }
+
+    #[test]
+    fn free_rotation_has_no_stop_and_starts_as_the_usual_one() {
+        // A small step from upright goes where the usual orbit goes.
+        let start = Camera { yaw: 0.0, pitch: 0.0, ..Default::default() };
+        let (mut a, mut b) = (start, start);
+        a.turn(0.2, 0.0);
+        b.yaw += 0.2;
+        assert!((a.eye() - b.eye()).length() < 1e-6);
+        let (mut a, mut b) = (Camera::default(), Camera::default());
+        a.turn(0.0, 0.2);
+        b.pitch += 0.2;
+        assert!((a.eye() - b.eye()).length() < 1e-6);
+        // Over the top and all the way round, in steps, back to the start.
+        let start = Camera::default();
+        for (x, y) in [(0.0, 1.0), (1.0, 0.0), (0.6, -0.8)] {
+            let mut c = start;
+            let mut upside_down = false;
+            for _ in 0..360 {
+                let before = c;
+                c.turn(x * 1f64.to_radians(), y * 1f64.to_radians());
+                let up = c.up.unwrap();
+                assert!((up.length() - 1.0).abs() < 1e-9 && up.dot(c.dir()).abs() < 1e-9);
+                assert!(up.dot(before.up_hint()) > 0.8 || before.up.is_none(), "no jump");
+                assert!(((c.eye() - before.eye()).length() / c.distance - 1f64.to_radians()).abs() < 1e-4, "even steps");
+                upside_down |= up.y > 0.5;
+            }
+            assert!((c.eye() - start.eye()).length() < 1e-6, "{x} {y}");
+            assert!(upside_down || x != 0.0);
+        }
     }
 }

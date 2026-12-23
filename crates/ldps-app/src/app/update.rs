@@ -339,7 +339,7 @@ impl App {
         let Step::Ready(_, app) = &self.updates.step else { return };
         let mut args: Vec<OsString> = std::env::args_os().skip(1).filter(|a| a.to_string_lossy().starts_with("--")).collect();
         let n = self.tabs.list.len();
-        args.extend((0..n).filter_map(|i| self.tab_path(i)).filter(|p| p.is_file()).map(|p| p.as_os_str().to_owned()));
+        args.extend((0..n).filter_map(|i| self.tab_path(i)).filter(|p| ldps_core::files::is_file(p)).map(|p| p.as_os_str().to_owned()));
         *RELAUNCH.lock().unwrap() = Some((app.clone(), args));
     }
 

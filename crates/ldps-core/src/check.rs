@@ -647,7 +647,7 @@ mod tests {
         let mut found: std::collections::BTreeMap<&str, Vec<String>> = Default::default();
         let files: Vec<_> = ldraw_files(&root.join("parts")).into_iter().chain(ldraw_files(&root.join("p"))).collect();
         for path in &files {
-            let doc = Document::from_bytes(&std::fs::read(path).unwrap());
+            let doc = Document::from_bytes(&crate::files::read(path).unwrap());
             let name = path.to_string_lossy();
             let ctx = Context { file_name: Some(&name), base_dir: path.parent(), library: Some(&lib), open: &[] };
             for i in check(&doc, &ctx, &CheckConfig::default()).into_iter().filter(|i| CODES.contains(&i.code)) {

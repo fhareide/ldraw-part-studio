@@ -315,7 +315,7 @@ mod tests {
         let mut worst: Vec<(usize, String)> = vec![];
         for dir in ["parts", "p"] {
             for f in crate::library::ldraw_files(&root.join(dir)) {
-                let Ok(bytes) = std::fs::read(&f) else { continue };
+                let Ok(bytes) = crate::files::read(&f) else { continue };
                 let doc = Document::from_bytes(&bytes);
                 let n = find(&doc, &cfg).len();
                 files += 1;

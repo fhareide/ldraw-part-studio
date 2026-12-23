@@ -210,7 +210,7 @@ fn tracker_paths(name: &str) -> Vec<String> {
 /// Is the library's copy of `name` an official one? An unofficial copy is
 /// fetched again: the tracker's is the one under review.
 fn official(lib: Option<&Library>, name: &str) -> bool {
-    lib.and_then(|l| l.resolve(name)).is_some_and(|p| !p.components().any(|c| c.as_os_str().eq_ignore_ascii_case("unofficial")))
+    lib.is_some_and(|l| l.is_official(name))
 }
 
 /// Fetch a part and the unofficial files it uses into `dir`. The part's path.

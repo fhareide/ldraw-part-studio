@@ -15,7 +15,11 @@ pub struct FileStamp {
 }
 
 /// The file's stamp now, or `None` if it is not there (deleted or renamed).
+/// A file inside a zip has the zip's.
 pub fn stamp(path: &Path) -> Option<FileStamp> {
+    if let Some((zip, name)) = crate::files::split(path).filter(|(_, n)| !n.is_empty()) {
+        return if crate::files::is_file(path) && !name.is_empty() { stamp(&zip) } else { None };
+    }
     let m = std::fs::metadata(path).ok().filter(|m| m.is_file())?;
     Some(FileStamp { modified: m.modified().ok(), len: m.len() })
 }

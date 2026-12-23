@@ -585,7 +585,7 @@ impl App {
 
     fn agent_open(&mut self, file: &str) -> Result<Value, String> {
         let p = PathBuf::from(file);
-        if !p.is_file() {
+        if !ldps_core::files::is_file(&p) {
             return Err(format!("no file {file}"));
         }
         self.open_in_tab(p);

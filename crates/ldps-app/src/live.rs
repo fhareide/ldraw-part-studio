@@ -309,7 +309,7 @@ pub struct Client {
 }
 
 pub const CLOSED: &str =
-    "LDraw Part Studio is not open with agents allowed. Open it and turn on Settings > Agents (or start it with --allow-agents).";
+    "LDraw Part Studio is not open with agents allowed. Open it and turn on Settings > AI agents (or start it with --allow-agents).";
 
 impl Client {
     pub fn connect() -> Result<Self, String> {

@@ -2,7 +2,8 @@
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use ldps_core::check::apply_fixes;
-use ldps_core::library::{find_library, ldraw_files};
+use ldps_core::files;
+use ldps_core::library::{find_library, ldraw_files, library_root};
 use ldps_core::round::round_document;
 use ldps_core::{CheckConfig, Context, Document, Issue, Library, Precision, Severity, check};
 use rayon::prelude::*;
@@ -20,9 +21,12 @@ struct Cli {
 
 #[derive(Args, Clone)]
 struct LibArgs {
-    /// LDraw library folder (default: $LDRAWDIR or a standard location)
+    /// LDraw library, a folder or complete.zip (default: $LDRAWDIR or a standard location)
     #[arg(long, global = true)]
     library: Option<PathBuf>,
+    /// Another library after it, a folder or a zip (give it again for more)
+    #[arg(long, global = true)]
+    extra_library: Vec<PathBuf>,
     /// Do not use a library (no missing-file or colour checks)
     #[arg(long, global = true)]
     no_library: bool,
@@ -189,11 +193,14 @@ fn open_library(args: &LibArgs) -> Result<Option<Library>, String> {
         eprintln!("note: no LDraw library found; use --library to enable missing-file and colour checks");
         return Ok(None);
     };
-    Library::open(&root).map(Some).map_err(|e| e.to_string())
+    for o in &args.extra_library {
+        library_root(o, false).map_err(|e| e.to_string())?;
+    }
+    Library::open_with(&root, &args.extra_library).map(Some).map_err(|e| e.to_string())
 }
 
 fn read_doc(path: &Path) -> Result<Document, String> {
-    std::fs::read(path).map(|b| Document::from_bytes(&b)).map_err(|e| format!("{}: {e}", path.display()))
+    files::read(path).map(|b| Document::from_bytes(&b)).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 fn check_file(path: &Path, lib: Option<&Library>, cfg: &CheckConfig) -> Result<(Document, Vec<Issue>), String> {
@@ -335,7 +342,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             use ldps_core::primfind;
             let library = open_library(&lib)?.ok_or("finding primitives needs a library")?;
             let mut doc = read_doc(&file)?;
-            let load = |n: &str| library.resolve(n).and_then(|p| std::fs::read(p).ok()).map(|b| std::sync::Arc::new(Document::from_bytes(&b)));
+            let load = |n: &str| library.resolve(n).and_then(|p| files::read(p).ok()).map(|b| std::sync::Arc::new(Document::from_bytes(&b)));
             let opts = primfind::FindOptions { tolerance, odd_counts: !no_odd, studs: !no_studs };
             let t0 = Instant::now();
             let finds = primfind::find(&doc, None, opts, &load);
@@ -432,7 +439,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             let results: Vec<(PathBuf, Checked)> = files
                 .par_iter()
                 .map(|p| {
-                    let r = std::fs::read(p).map_err(|e| e.to_string()).map(|bytes| {
+                    let r = files::read(p).map_err(|e| e.to_string()).map(|bytes| {
                         let lines = bytecount_lines(&bytes);
                         let name = p.to_string_lossy();
                         let doc = Document::from_bytes(&bytes);

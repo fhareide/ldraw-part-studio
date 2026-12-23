@@ -70,7 +70,7 @@ impl App {
         let f = &mut self.panes.prims.find;
         f.error = None;
         let Some(lib) = self.library.clone() else {
-            f.error = Some("No LDraw library: set it in Settings > General".into());
+            f.error = Some(super::no_library(&self.settings));
             return;
         };
         let doc = self.doc.clone();
@@ -80,7 +80,7 @@ impl App {
         let (tx, rx) = channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let load = |n: &str| lib.resolve(n).and_then(|p| std::fs::read(p).ok()).map(|b| Arc::new(Document::from_bytes(&b)));
+            let load = |n: &str| lib.resolve(n).and_then(|p| ldps_core::files::read(p).ok()).map(|b| Arc::new(Document::from_bytes(&b)));
             let finds = primfind::find(&doc, scope.as_ref(), opts, &load);
             let _ = tx.send(finds);
             ctx.request_repaint();

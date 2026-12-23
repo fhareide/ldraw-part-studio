@@ -313,7 +313,7 @@ impl SubfileCache {
         }
         let read = locate(lib, base_dir, &key).and_then(|l| {
             let st = stamp(&l.path);
-            Some((Arc::new(Document::from_bytes(&std::fs::read(&l.path).ok()?)), st, l))
+            Some((Arc::new(Document::from_bytes(&crate::files::read(&l.path).ok()?)), st, l))
         });
         let Some((doc, st, at)) = read else {
             let k = near_key.unwrap_or(own_key);

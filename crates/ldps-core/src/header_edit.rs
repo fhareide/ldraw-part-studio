@@ -710,7 +710,7 @@ mod library_tests {
         files.extend(ldraw_files(&root.join("p")));
         let (mut tidied, mut bad) = (0, vec![]);
         for path in files.iter().step_by(files.len() / 2000 + 1) {
-            let Ok(text) = std::fs::read_to_string(path) else { continue };
+            let Ok(text) = crate::files::read_to_string(path) else { continue };
             let doc = Document::parse(&text);
             let (fields, _) = HeaderFields::read(&doc);
             if !set_edits(&doc, &fields).is_empty() {

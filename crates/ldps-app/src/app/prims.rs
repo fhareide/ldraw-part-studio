@@ -201,7 +201,7 @@ impl App {
         let lib = self.library.clone();
         p.result = Some(match lib {
             Some(l) => suggest(&p.shape, |n| l.resolve(n).is_some()),
-            None => Err("No LDraw library: set it in Settings > General".into()),
+            None => Err("No LDraw library: set it in Settings > Library and import".into()),
         });
     }
 

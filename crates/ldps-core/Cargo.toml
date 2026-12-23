@@ -1,4 +1,4 @@
-﻿[package]
+[package]
 name = "ldps-core"
 description = "LDraw Part Studio core: lossless LDraw parsing, exact rounding and part checks"
 version.workspace = true
@@ -9,3 +9,4 @@ license.workspace = true
 [dependencies]
 serde.workspace = true
 rustc-hash.workspace = true
+zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }

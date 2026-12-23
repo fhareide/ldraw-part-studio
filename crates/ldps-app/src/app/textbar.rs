@@ -174,7 +174,11 @@ impl App {
                     (Insert::Reference, "Subfile reference"),
                     (Insert::Mirrored, "Subfile reference, mirrored on X"),
                 ] {
-                    if ui.button(label).clicked() {
+                    let mut button = egui::Button::new(label);
+                    if matches!(what, Insert::Reference) {
+                        button = button.shortcut_text(self.keymap.text(Action::InsertReference));
+                    }
+                    if ui.add(button).clicked() {
                         insert = Some(what);
                         ui.close();
                     }

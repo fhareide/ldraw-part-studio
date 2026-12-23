@@ -194,7 +194,7 @@ impl App {
 
                 label(ui, "Author", "Real name, then [user name] on the Parts Tracker");
                 ui.horizontal(|ui| {
-                    if ui.small_button("Me").on_hover_text(format!("Use '{me}' (set it in Settings > General)")).clicked() {
+                    if ui.small_button("Me").on_hover_text(format!("Use '{me}' (set it in Settings > New parts)")).clicked() {
                         st.fields.author = me.clone();
                     }
                     wide(ui, &mut st.fields.author, "Real Name [username]");
@@ -269,7 +269,7 @@ impl App {
 
                 label(ui, "License", "!LICENSE");
                 ui.horizontal(|ui| {
-                    if ui.small_button("Default").on_hover_text(format!("Use '{license}' (set it in Settings > General)")).clicked() {
+                    if ui.small_button("Default").on_hover_text(format!("Use '{license}' (set it in Settings > New parts)")).clicked() {
                         st.fields.license = license.clone();
                     }
                     let shown = if st.fields.license.is_empty() { "(none)".to_string() } else { st.fields.license.clone() };

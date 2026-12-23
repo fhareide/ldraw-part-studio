@@ -870,7 +870,7 @@ mod generate_tests {
                     for n in 1..=res.segments() {
                         let Ok((name, text)) = generate(family, n, res, k, "x", "x") else { continue };
                         let Some(path) = lib.resolve(&name) else { continue };
-                        let Ok(official) = std::fs::read_to_string(path) else { continue };
+                        let Ok(official) = crate::files::read_to_string(path) else { continue };
                         if official.lines().any(|l| l.starts_with("1 ")) {
                             continue; // built from other primitives
                         }

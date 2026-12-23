@@ -28,7 +28,7 @@ macro_rules! actions {
                     Action::Measure | Action::FindTJunctions => false,
                     Action::New | Action::ImportObj | Action::ImportLego | Action::PrintInTex2ldraw => true,
                     Action::Undo | Action::Redo | Action::Cut | Action::Paste | Action::Delete | Action::Duplicate => true,
-                    Action::ToggleComment | Action::ReplaceText | Action::MoveLinesUp | Action::MoveLinesDown => true,
+                    Action::ToggleComment | Action::ReplaceText | Action::MoveLinesUp | Action::MoveLinesDown | Action::InsertReference => true,
                     Action::ToggleMoveAdjacent | Action::ToggleSnap => true,
                     _ => matches!(self.group(), "Geometry" | "Add" | "Merge" | "Snap" | "Tools"),
                 }
@@ -87,6 +87,7 @@ actions! {
     ToggleComment: "Comment out / back in", "Edit", k(CMD, Key::Slash);
     FindText: "Find in the text", "Edit", k(CMD, Key::F);
     ReplaceText: "Replace in the text", "Edit", k(CMD, Key::H);
+    InsertReference: "Insert subfile reference", "Edit", k(CMD, Key::R);
     MoveLinesUp: "Move lines up", "Edit", k(ALT, Key::ArrowUp);
     MoveLinesDown: "Move lines down", "Edit", k(ALT, Key::ArrowDown);
     ToggleMoveAdjacent: "Move adjacent data", "Edit", None;
@@ -137,10 +138,12 @@ actions! {
     ToggleEdges: "Edge lines", "View", None;
     ToggleConds: "Conditional lines", "View", None;
     ToggleBfc: "BFC colours", "View", k(NONE, Key::B);
+    ToggleBfcBack: "Red back faces (BFC)", "View", k(SHIFT, Key::B);
     ToggleAxes: "Axes indicator", "View", None;
     ToggleFloor: "Floor grid", "View", None;
     ToggleFaces: "Toggle wireframe", "View", k(NONE, Key::Z);
     ToggleOrtho: "Orthographic", "View", k(NONE, Key::O);
+    ToggleFreeOrbit: "Free rotation", "View", None;
     ToggleFaceWires: "Wires on faces", "View", k(SHIFT, Key::W);
     ToggleVertexDots: "Dots on all vertices", "View", k(NONE, Key::V);
     ToggleStats: "Statistics", "View", None;
@@ -233,7 +236,7 @@ actions! {
     ModeReview: "Review mode: the Parts Tracker's focus parts", "Window", k(Modifiers { alt: true, ..Modifiers::COMMAND }, Key::Num2);
     ResetLayout: "Reset layout", "Window", None;
     FocusText: "Go to text editor", "Window", k(CMD, Key::E);
-    FocusView: "Go to 3D view", "Window", k(CMD, Key::R);
+    FocusView: "Go to 3D view", "Window", k(CMD_SHIFT, Key::R);
 
     Shortcuts: "Keyboard shortcuts", "Help", k(NONE, Key::F12);
     LdrawSpec: "LDraw file format specification", "Help", None;

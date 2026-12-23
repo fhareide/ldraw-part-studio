@@ -54,12 +54,15 @@ cargo run --release -p ldps-app -- path/to/part.dat
   works like Blender's:
   - middle-drag orbits, Shift+middle pans and Ctrl+middle zooms;
   - holding Alt while orbiting snaps to the nearest axis view;
+  - orbiting stops at straight up and straight down. **Free rotation** (view
+    menu, or Settings > Mouse and picking) turns the view any way, also upside down and
+    tilted; a standard view puts it upright again;
   - the wheel zooms towards the mouse.
 
   The sidebar (T, or the tabs on the right edge) floats over the view as in
   Blender; drag its left edge to change its width.
 
-  Settings > 3D view can switch to right-drag orbiting. Then Alt+left-drag also
+  Settings > Mouse and picking can switch to right-drag orbiting. Then Alt+left-drag also
   orbits and middle-drag pans. Help > Keyboard shortcuts lists everything.
 - **Numpad views, as in Blender:**
   - 1, 3 and 7 show the front, right and top; with Ctrl, the back, left and
@@ -67,8 +70,8 @@ cargo run --release -p ldps-app -- path/to/part.dat
   - 2, 4, 6 and 8 orbit 15°; with Ctrl they pan.
   - 5 switches perspective and orthographic; + and - zoom.
   - Numpad . frames the selection and Home frames everything.
-  - The top-row digits stay the select modes. Settings > 3D view > Emulate
-    numpad makes them change the view instead, for keyboards without a numpad.
+  - The top-row digits stay the select modes. Settings > Mouse and picking >
+    Emulate numpad makes them change the view instead, for keyboards without a numpad.
     On Windows the app tells the numpad from the top row; elsewhere, use
     Emulate numpad.
 
@@ -84,11 +87,24 @@ cargo run --release -p ldps-app -- path/to/part.dat
   menu bar opens the command palette (Ctrl+Shift+P). Every command has one
   entry point, so menus, the palette and shortcuts all do the same thing.
   Panels keep their own commands in a ⋯ menu.
-- **Settings (Ctrl+,):** library folder, author and license for new parts,
-  autosave, theme, interface scale (Ctrl+Plus / Ctrl+Minus / Ctrl+0), accent
-  colour, editor font, mouse scheme, display options, background colours,
-  precision and check angles, tool defaults, and every keyboard shortcut.
-  Searchable; changes apply on Save.
+- **Settings (Ctrl+,):** pages in three groups. App: General (start-up,
+  autosave), Appearance (theme, interface scale, also with Ctrl+Plus /
+  Ctrl+Minus / Ctrl+0, accent colour), Keyboard (every shortcut) and AI agents.
+  Parts: Library and import, New parts (author and license), Precision and
+  checks. Editing: Text editor, 3D view, Mouse and picking, Geometry tools.
+  **Find a setting** searches all pages. A dot marks the pages you changed;
+  changes apply on Save, and **Reset page** puts one page back to the defaults.
+- **LDraw library:** Settings > Library and import takes LDraw's official
+  library as a folder with `parts` and `p`, or as the `complete.zip` from
+  LDraw.org without unpacking it (or the folder the zip is in). Empty looks in
+  `$LDRAWDIR` and the usual places, for either.
+  - **Additional libraries** are searched after it, from the top down: folders
+    or zips, such as the Parts Tracker's unofficial parts (`ldrawunf.zip`) or
+    your own. An `unofficial` folder inside the library, and an `ldrawunf.zip`
+    next to `complete.zip` or in the library's folder, are found by themselves.
+  - An official part always wins over one with the same name in the others.
+  - A file from a zip opens like any other library file; it can only be saved
+    somewhere else.
 - **Safety:** unsaved changes are kept in an autosave every few minutes. If
   the app did not close normally, a bar over the text of that file (or of the
   part, for its subfiles) offers to restore or discard them; nothing pops up
@@ -106,7 +122,7 @@ cargo run --release -p ldps-app -- path/to/part.dat
   (say `User/parts/mypart.dat`) finds the files in `User/p`, `User/p/48`,
   `User/p/8`, `User/parts` and `User/parts/s`; there is nothing to set up.
   References are looked for next to the part first, then in the LDraw library,
-  then in your own folders, so an official file wins over one of yours with the
+  the additional libraries, then in your own folders, so an official file wins over one of yours with the
   same name unless yours is next to the part.
 - **Drop files on the window:** `.dat`, `.ldr` and `.mpd` files open in
   tabs; an `.obj` opens the Import OBJ window (see below).
@@ -122,7 +138,8 @@ cargo run --release -p ldps-app -- path/to/part.dat
   Display in the sidebar's View tab), and conditional lines are drawn in their LDraw
   colour, like edge lines (Settings can give them a colour of their own). View menu:
   wireframe (Z: the sides of every face plus edge and conditional lines), every
-  conditional line (Shift+C), BFC colours (B), smooth shading (curved where
+  conditional line (Shift+C), BFC colours (B), red back faces with
+  the front ones in their own colours (Shift+B), smooth shading (curved where
   conditional lines say so), lighting.
 - **3D view header** (as in Blender): what a click picks (vertices, edges,
   faces, subfiles (a brick icon), edge lines, conditional lines, everything;
@@ -286,6 +303,16 @@ cargo run --release -p ldps-app -- path/to/part.dat
   moving, rotating, scaling or mirroring lines also moves the edges,
   conditional lines and faces on the same points, so nothing tears open. With
   it on, the vertices that will come along are highlighted in the text too.
+
+### Moving and selecting in the text
+
+- **Margin:** a click on a line number selects the line, a drag several lines,
+  and Shift+click everything up to there. The arrow beside a subfile line still
+  unfolds it.
+- **Page Up and Page Down** move the caret a page, with Shift they select. With
+  the mouse over the text and the keyboard elsewhere they only scroll.
+- **Ctrl+R** puts a subfile reference after the caret's line, ready for the
+  file name, as in LDPE. "Go to 3D view" is Ctrl+Shift+R.
 
 ### Hiding, commenting and the text bar
 
@@ -498,7 +525,7 @@ text and the fields follow. A burst of typing in a field is one undo step.
 
 - **Description, Name, Author:** *From file* fills `Name:` with the file name
   and the folder its type belongs in (`s\`, `48\`, `8\`); *Me* fills the author
-  from Settings > General.
+  from Settings > New parts.
 - **Type:** Unofficial, the type, the Alias and Flexible Section qualifiers, and
   the release (`ORIGINAL` or `UPDATE YYYY-RR`).
 - **License, BFC, Category:** chosen from the official lists. Category shows
@@ -579,7 +606,7 @@ with the edger's angle, in the same undo step.
   - edge and conditional lines are added by fold angle;
   - faces are wound counter-clockwise seen from outside (`BFC CERTIFY CCW`), whichever way the hand-over winds them: Part Studio turns them round when the mesh's signed volume says they face in. Parts imported before this came out inside-out (red in BFC view): select all and **Flip winding** (W) to fix one.
 - **Prints stay in tex2ldraw.** Only the plain mould is imported.
-- **Settings > General > Import from LEGO instructions** sets the tex2ldraw command and the work folder.
+- **Settings > Library and import** sets the tex2ldraw command and the work folder.
   - When the command is empty, Part Studio looks for `tex2ldraw-cli` on the PATH, then a `tex2ldraw` checkout with its `.venv` next to Part Studio, then an installed tex2ldraw (Applications on macOS, `%LOCALAPPDATA%\Programs`, or a release left in Downloads), then the copy Part Studio downloaded.
 - **No tex2ldraw?** The import window offers **Download tex2ldraw**: the latest release from GitHub (about 150 MB), checked against GitHub's checksum and kept in the settings folder. Part Studio looks for a newer release at most once a day and shows **Update** when there is one; it never downloads without a click.
 - **File > Make a print in tex2ldraw** shows the prints of the open part's mould in tex2ldraw, starting it when it isn't running.
@@ -677,8 +704,9 @@ target/release/ldps tool slice part.dat --plane x=10
 target/release/ldps scan                            # whole-library report
 ```
 
-The library is found from `--library`, `$LDRAWDIR`, or common locations such as
-`Documents/LDraw`. It is used for missing-file and colour checks.
+The library, a folder or `complete.zip`, is found from `--library`, `$LDRAWDIR`,
+or common locations such as `Documents/LDraw`; `--extra-library` adds another
+after it (as often as you like). It is used for missing-file and colour checks.
 
 The app can also draw a file's 3D view to a PNG without opening a window, with
 its own renderer and your settings (colours, line width, library):
@@ -717,7 +745,7 @@ read its state (the file, tabs, what is unfolded, the selection, problems,
 history), click, drag, scroll and type as a person does, select, change
 modes, and edit lines. `ldps-app --mcp` is the MCP server (over stdio) that
 the agent starts; it reaches the window over a local connection with a key of
-its own, only while Settings > Agents > "Let AI agents reach this window" is
+its own, only while Settings > AI agents > "Let AI agents reach this window" is
 on (or the app was started with `--allow-agents`). The status bar says
 "Agent connected" while one is. Add it to Claude Code once:
 
@@ -725,7 +753,7 @@ on (or the app was started with `--allow-agents`). The status bar says
 claude mcp add ldraw-part-studio --scope user -- "<path to>/ldps-app.exe" --mcp
 ```
 
-(Settings > Agents shows the command with this copy's path, and a Copy
+(Settings > AI agents shows the command with this copy's path, and a Copy
 button.) The agent asks before opening or saving a file, every time; it can
 undo only its own steps. Its guides are in `crates/ldps-app/agents/`.
 

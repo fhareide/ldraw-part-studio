@@ -194,7 +194,7 @@ impl App {
                     for p in recent {
                         let name = p.file_name().map_or(p.display().to_string(), |n| n.to_string_lossy().to_string());
                         if ui.button(name).on_hover_text(p.display().to_string()).clicked() {
-                            if p.is_file() {
+                            if ldps_core::files::is_file(&p) {
                                 self.open_in_tab(p);
                             } else {
                                 self.settings.recent_files.retain(|r| r != &p);
@@ -233,6 +233,7 @@ impl App {
                 for a in [Cut, Copy, Paste, Duplicate, Delete] {
                     self.menu_item(ui, a);
                 }
+                self.menu_item(ui, InsertReference);
                 self.menu_item(ui, ToggleMoveAdjacent);
                 self.menu_item(ui, ToggleInline);
                 ui.separator();
@@ -383,8 +384,8 @@ impl App {
                 ui.separator();
                 if let Some(n) = self.agents_connected() {
                     let (t, tip) = match n {
-                        0 => (RichText::new("Agents allowed").weak(), "AI agents may reach this window (Settings > Agents); none is connected"),
-                        _ => (RichText::new("Agent connected").color(ui.visuals().warn_fg_color), "An AI agent is connected to this window (Settings > Agents)"),
+                        0 => (RichText::new("Agents allowed").weak(), "AI agents may reach this window (Settings > AI agents); none is connected"),
+                        _ => (RichText::new("Agent connected").color(ui.visuals().warn_fg_color), "An AI agent is connected to this window (Settings > AI agents)"),
                     };
                     ui.label(t).on_hover_text(tip);
                     ui.separator();
@@ -397,7 +398,7 @@ impl App {
                 ui.separator();
                 let p = self.config.precision;
                 ui.label(RichText::new(format!("{}/{} decimals", p.coords, p.matrix)).weak())
-                    .on_hover_text("Coordinate / matrix decimals (Settings > Precision)");
+                    .on_hover_text("Coordinate / matrix decimals (Settings > Precision and checks)");
                 ui.separator();
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     let fresh = self.status_time.elapsed().as_secs() < 8;
@@ -576,8 +577,7 @@ impl App {
             });
             self.shell.show_shortcuts = open && !change;
             if change {
-                self.settings_ui.open(&self.settings, &self.keymap);
-                self.settings_ui.page = super::settings_ui::Page::Keyboard;
+                self.settings_ui.open_at(&self.settings, &self.keymap, super::settings_ui::Page::Keyboard);
             }
         }
 

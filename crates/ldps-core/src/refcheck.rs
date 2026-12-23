@@ -280,7 +280,7 @@ impl<'a> Subfiles<'a> {
 }
 
 fn load(path: &Path) -> Option<Arc<Info>> {
-    let time = std::fs::metadata(path).ok()?.modified().ok();
+    let time = crate::disk::stamp(path)?.modified;
     let mut cache = CACHE.lock().unwrap();
     match cache.files.get(path) {
         Some((t, info)) if *t == time => return Some(info.clone()),
@@ -289,7 +289,7 @@ fn load(path: &Path) -> Option<Arc<Info>> {
         None => {}
     }
     drop(cache);
-    let doc = Document::from_bytes(&std::fs::read(path).ok()?);
+    let doc = Document::from_bytes(&crate::files::read(path).ok()?);
     let info = Arc::new(Info::read(&doc));
     CACHE.lock().unwrap().files.insert(path.to_path_buf(), (time, info.clone()));
     Some(info)
