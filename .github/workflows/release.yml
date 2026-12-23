@@ -66,14 +66,14 @@ jobs:
             cargo build --release --locked -p ldps-app -p ldps-cli
           fi
 
-      # Every package holds the editor (`ldraw-part-studio`), the `ldps` checker, the README and
-      # the license.
+      # Every package holds the editor (`ldraw-part-studio`), the `ldps` checker, the README, the
+      # license and those of the fonts.
       - name: Package (Windows)
         if: runner.os == 'Windows'
         run: |
           mkdir -p "dist/$PKG"
           cp target/release/ldps-app.exe "dist/$PKG/ldraw-part-studio.exe"
-          cp target/release/ldps.exe README.md LICENSE "dist/$PKG/"
+          cp target/release/ldps.exe README.md LICENSE crates/ldps-app/assets/fonts/*-LICENSE.txt "dist/$PKG/"
           cd dist && 7z a -tzip "$PKG.zip" "$PKG" > /dev/null
           echo "ASSET=dist/$PKG.zip" >> "$GITHUB_ENV"
 
@@ -82,7 +82,7 @@ jobs:
         run: |
           mkdir -p "dist/$PKG"
           cp target/release/ldps-app "dist/$PKG/ldraw-part-studio"
-          cp target/release/ldps README.md LICENSE "dist/$PKG/"
+          cp target/release/ldps README.md LICENSE crates/ldps-app/assets/fonts/*-LICENSE.txt "dist/$PKG/"
           tar -C dist -czf "dist/$PKG.tar.gz" "$PKG"
           echo "ASSET=dist/$PKG.tar.gz" >> "$GITHUB_ENV"
 
@@ -98,7 +98,7 @@ jobs:
             target/aarch64-apple-darwin/release/ldps-app target/x86_64-apple-darwin/release/ldps-app
           lipo -create -output "$app/Contents/MacOS/ldps" \
             target/aarch64-apple-darwin/release/ldps target/x86_64-apple-darwin/release/ldps
-          cp README.md LICENSE "$app/Contents/Resources/"
+          cp README.md LICENSE crates/ldps-app/assets/fonts/*-LICENSE.txt "$app/Contents/Resources/"
           cp crates/ldps-app/assets/logo/ldraw-part-studio.icns "$app/Contents/Resources/"
           cat > "$app/Contents/Info.plist" <<EOF
           <?xml version="1.0" encoding="UTF-8"?>
