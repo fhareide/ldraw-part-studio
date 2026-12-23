@@ -572,7 +572,10 @@ only new points.
   cross) where they pass through each other, and adds edge lines along the cuts.
 
 - **Isecalc:** edge lines where the selected faces pass through each other or
-  other faces, without cutting anything.
+  other faces, without cutting anything. Faces inside subfiles and primitives
+  count too: select a face of the file itself, there is no need to select the
+  other one. The lines go in the file, the subfile stays as it is, and edge
+  lines that are there already are not added again.
 - **Ytruder:** extrudes the selected edge lines into faces along X, Y or Z: by
   a distance, down to a plane, or to their mirror image across a plane.
 - **PathTruder:** sweeps a profile (edge lines drawn where the path starts)

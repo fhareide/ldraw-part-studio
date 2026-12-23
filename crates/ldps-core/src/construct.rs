@@ -11,7 +11,7 @@ use crate::edit::{invert_line, with_inverts};
 use crate::geometry::{V3, cross, dot, len, sub};
 use crate::model::{Document, Kind, Line, SubfileRef, TextEdit, Vertex, format_kind};
 use crate::round::Precision;
-use crate::tools::{EdgerOptions, RectifierOptions, Surroundings, ToolResult, edger, face_crossings, insert_point, new_vertex, rectify};
+use crate::tools::{EdgerOptions, RectifierOptions, Surroundings, ToolResult, crossings_around, edger, face_crossings, insert_point, new_vertex, rectify};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 type QKey = [i64; 3];
@@ -73,15 +73,27 @@ fn polygon(colour: &str, pts: &[V3], p: Precision) -> Option<String> {
 
 // ---------------------------------------------------------------- isecalc
 
-/// Edge lines where the selected faces pass through each other or other
-/// faces, without cutting anything (LDPE's Isecalc).
-pub fn isecalc(doc: &Document, selected: &BTreeSet<usize>, p: Precision) -> ToolResult {
-    let mut seen = HashSet::new();
+/// Edge lines where the selected faces pass through each other, other faces
+/// or the faces of subfiles (`around`), without cutting anything (LDPE's
+/// Isecalc). Edge lines that are there already are not added again.
+pub fn isecalc(doc: &Document, selected: &BTreeSet<usize>, around: Surroundings, p: Precision) -> ToolResult {
+    if !selected.iter().any(|&i| matches!(doc.lines.get(i).map(|l| &l.kind), Some(Kind::Tri(_) | Kind::Quad(_)))) {
+        let summary = "Isecalc: select a triangle or quad of this file; it is checked against all others, also those in subfiles";
+        return ToolResult { edits: vec![], summary: summary.into() };
+    }
+    let key = |a: V3, b: V3| if qkey(a) <= qkey(b) { (qkey(a), qkey(b)) } else { (qkey(b), qkey(a)) };
+    let own = doc.lines.iter().filter_map(|l| match &l.kind {
+        Kind::Line([a, b]) => Some(key(a.f(), b.f())),
+        _ => None,
+    });
+    let mut seen: HashSet<(QKey, QKey)> = own.chain(around.lines.iter().map(|s| key(s[0], s[1]))).collect();
     let mut lines = vec![];
-    for (_, _, s) in face_crossings(doc, selected) {
-        let k = if qkey(s[0]) <= qkey(s[1]) { (qkey(s[0]), qkey(s[1])) } else { (qkey(s[1]), qkey(s[0])) };
-        if seen.insert(k) {
-            lines.push(format_kind("24", &Kind::Line([new_vertex(s[0], p.coords), new_vertex(s[1], p.coords)])));
+    let crossings = face_crossings(doc, selected).into_iter().map(|(_, _, s)| s);
+    for s in crossings.chain(crossings_around(doc, selected, around.faces)) {
+        let v = s.map(|q| new_vertex(q, p.coords));
+        // One too short for the decimals would be a line to the same point.
+        if v[0] != v[1] && seen.insert(key(v[0].f(), v[1].f())) {
+            lines.push(format_kind("24", &Kind::Line(v)));
         }
     }
     let n = lines.len();
@@ -1069,7 +1081,7 @@ mod tests {
     #[test]
     fn isecalc_adds_lines_without_cutting() {
         let t = "4 16 -10 0 -10 -10 0 10 10 0 10 10 0 -10\n4 16 0 -5 -10 0 5 -10 0 5 10 0 -5 10\n";
-        let r = isecalc(&Document::parse(t), &[1].into(), Precision::default());
+        let r = isecalc(&Document::parse(t), &[1].into(), Surroundings::default(), Precision::default());
         let out = run(t, &r.edits);
         assert_eq!(out.lines().filter(|l| l.starts_with("4 ")).count(), 2, "{out}");
         assert_eq!(out.lines().filter(|l| l.starts_with("2 ")).count(), 1, "{out}");
@@ -1080,9 +1092,33 @@ mod tests {
         let t = "3 16 0 -27 -42 0 -17 -39 0 -21 -27\n3 16 0 -19.6912 -30.9265 -5 -21.6912 -30.9265 4 -23.6912 -30.9265\n";
         let doc = Document::parse(t);
         for sel in [vec![0], vec![1], vec![0, 1]] {
-            let r = isecalc(&doc, &sel.iter().copied().collect(), Precision::default());
+            let r = isecalc(&doc, &sel.iter().copied().collect(), Surroundings::default(), Precision::default());
             assert!(r.summary.contains("added 1 "), "{sel:?}: {}", r.summary);
         }
+    }
+
+    #[test]
+    fn isecalc_sees_the_faces_of_subfiles() {
+        // A wall through a floor that a subfile draws as two triangles.
+        let floor = [[[-10.0, 0.0, -10.0], [-10.0, 0.0, 10.0], [10.0, 0.0, 10.0]], [[-10.0, 0.0, -10.0], [10.0, 0.0, 10.0], [10.0, 0.0, -10.0]]];
+        let t = "4 16 2 -5 -8 2 5 -8 2 5 8 2 -5 8\n1 16 0 0 0 1 0 0 0 1 0 0 0 1 floor.dat\n";
+        let doc = Document::parse(t);
+        let p = Precision::default();
+        let r = isecalc(&doc, &[0].into(), Surroundings { lines: &[], faces: &floor }, p);
+        let out = run(t, &r.edits);
+        let added: Vec<&str> = out.lines().filter(|l| l.starts_with("2 ")).collect();
+        assert_eq!(added, ["2 24 2 0 -8 2 0 8"], "one line, not one for each triangle");
+        // Again, or where the subfile has the line: nothing.
+        let r = isecalc(&Document::parse(&out), &[0].into(), Surroundings { lines: &[], faces: &floor }, p);
+        assert!(r.edits.is_empty(), "{}", r.summary);
+        let r = isecalc(&doc, &[0].into(), Surroundings { lines: &[[[2.0, 0.0, 8.0], [2.0, 0.0, -8.0]]], faces: &floor }, p);
+        assert!(r.edits.is_empty(), "{}", r.summary);
+        // Two floors with a gap give two lines; one above gives none.
+        let apart = [[[-10.0, 0.0, -9.0], [10.0, 0.0, -9.0], [2.0, 0.0, -2.0]], [[-10.0, 0.0, 9.0], [10.0, 0.0, 9.0], [2.0, 0.0, 2.0]], floor[0].map(|[x, _, z]| [x, 50.0, z])];
+        let r = isecalc(&doc, &[0].into(), Surroundings { lines: &[], faces: &apart }, p);
+        assert_eq!(r.edits.iter().map(|e| e.insert.len()).sum::<usize>(), 2, "{:?}", r.edits);
+        // Only the subfile selected: say what to select.
+        assert!(isecalc(&doc, &[1].into(), Surroundings { lines: &[], faces: &floor }, p).summary.contains("select a triangle or quad"));
     }
 
     #[test]

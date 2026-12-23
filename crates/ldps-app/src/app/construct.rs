@@ -7,7 +7,7 @@ use crate::actions::Action;
 use eframe::egui;
 use ldps_core::construct::{self, YtruderMode, YtruderOptions};
 use ldps_core::model::{Kind, TextEdit};
-use ldps_core::tools::{EdgerOptions, ToolResult};
+use ldps_core::tools::{EdgerOptions, Surroundings, ToolResult};
 use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -90,7 +90,9 @@ impl App {
         match a {
             Action::Isecalc => {
                 if let Some(sel) = self.need_selection("Isecalc") {
-                    let r = construct::isecalc(&self.doc, &sel, p);
+                    let (_, faces) = self.surroundings();
+                    let (_, lines) = self.tjunction_around();
+                    let r = construct::isecalc(&self.doc, &sel, Surroundings { lines: &lines, faces: &faces }, p);
                     self.apply_result("Isecalc", r);
                 }
             }
@@ -314,7 +316,7 @@ impl App {
         let run = |ui: &mut egui::Ui, label: &str| ui.button(label).clicked();
         ui.separator();
         ui.strong("Isecalc");
-        ui.label("Edge lines where the selected faces cross others, without cutting.");
+        ui.label("Edge lines where the selected faces cross others, also those in subfiles, without cutting.");
         if run(ui, "Add crossing lines") {
             self.run_construct(Action::Isecalc);
         }

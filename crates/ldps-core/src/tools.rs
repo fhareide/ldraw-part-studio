@@ -837,23 +837,89 @@ fn on_border(f: &[V3], seg: &[V3; 2]) -> bool {
     })
 }
 
-/// Where the selected faces pass through other faces, selected or not: the
-/// two lines and the segment, each pair once with a selected face first.
-pub(crate) fn face_crossings(doc: &Document, selected: &BTreeSet<usize>) -> Vec<(usize, usize, [V3; 2])> {
-    let bounds = |f: &[V3]| {
-        let of = |k: usize, pick: fn(f64, f64) -> f64| f.iter().map(|p| p[k]).reduce(pick).unwrap_or(0.0);
-        ([0, 1, 2].map(|k| of(k, f64::min)), [0, 1, 2].map(|k| of(k, f64::max)))
-    };
-    let faces: Vec<(usize, Vec<V3>, (V3, V3))> = (0..doc.lines.len())
+/// A face's box: its lowest and highest corner.
+type Box3 = (V3, V3);
+
+fn box_of(f: &[V3]) -> Box3 {
+    let of = |k: usize, pick: fn(f64, f64) -> f64| f.iter().map(|p| p[k]).reduce(pick).unwrap_or(0.0);
+    ([0, 1, 2].map(|k| of(k, f64::min)), [0, 1, 2].map(|k| of(k, f64::max)))
+}
+
+/// Most pairs of faces are nowhere near each other: their boxes say so quickly.
+fn apart((lo, hi): &Box3, (lo2, hi2): &Box3) -> bool {
+    (0..3).any(|k| lo[k] > hi2[k] + ON_PLANE || lo2[k] > hi[k] + ON_PLANE)
+}
+
+/// The triangles and quads of the file with their boxes.
+fn boxed_faces(doc: &Document) -> Vec<(usize, Vec<V3>, Box3)> {
+    (0..doc.lines.len())
         .filter(|&i| matches!(doc.lines[i].kind, Kind::Tri(_) | Kind::Quad(_)))
         .map(|i| {
             let f = face_points(doc, i);
-            let b = bounds(&f);
+            let b = box_of(&f);
             (i, f, b)
         })
-        .collect();
-    // Most pairs are nowhere near each other: their boxes say so quickly.
-    let apart = |(lo, hi): &(V3, V3), (lo2, hi2): &(V3, V3)| (0..3).any(|k| lo[k] > hi2[k] + ON_PLANE || lo2[k] > hi[k] + ON_PLANE);
+        .collect()
+}
+
+/// Where the selected faces pass through faces around the file (what its
+/// subfiles draw, as triangles). A flat face made of several triangles gives
+/// one segment, not one for each.
+pub(crate) fn crossings_around(doc: &Document, selected: &BTreeSet<usize>, around: &[[V3; 3]]) -> Vec<[V3; 2]> {
+    let mut mine = boxed_faces(doc);
+    mine.retain(|(i, ..)| selected.contains(i));
+    let corners: Vec<V3> = mine.iter().flat_map(|(_, _, (lo, hi))| [*lo, *hi]).collect();
+    if corners.is_empty() {
+        return vec![];
+    }
+    let all = box_of(&corners);
+    let near: Vec<(&[V3; 3], Box3)> = around.iter().map(|t| (t, box_of(t))).filter(|(_, b)| !apart(b, &all)).collect();
+    let mut out = vec![];
+    for (_, f, bf) in &mine {
+        // The segments by the plane of the triangle they are on: those of one
+        // plane all lie on one line, where they join when they touch.
+        let mut planes: Vec<(Plane, Vec<[V3; 2]>)> = vec![];
+        for (t, bt) in &near {
+            if apart(bf, bt) {
+                continue;
+            }
+            let (Some(seg), Some(pl)) = (face_intersection(f, *t), face_plane(*t)) else { continue };
+            match planes.iter_mut().find(|(q, _)| len(cross(q.n, pl.n)) < 1e-6 && t.iter().all(|p| q.dist(*p).abs() <= ON_PLANE)) {
+                Some((_, segs)) => segs.push(seg),
+                None => planes.push((pl, vec![seg])),
+            }
+        }
+        for (_, mut segs) in planes {
+            let d = sub(segs[0][1], segs[0][0]);
+            let d = d.map(|x| x / len(d));
+            let at = |p: &V3| dot(*p, d);
+            for s in &mut segs {
+                if at(&s[0]) > at(&s[1]) {
+                    s.swap(0, 1);
+                }
+            }
+            segs.sort_by(|a, b| at(&a[0]).total_cmp(&at(&b[0])));
+            let mut joined: Vec<[V3; 2]> = vec![];
+            for s in segs {
+                match joined.last_mut() {
+                    Some(l) if at(&s[0]) <= at(&l[1]) + ON_PLANE => {
+                        if at(&s[1]) > at(&l[1]) {
+                            l[1] = s[1];
+                        }
+                    }
+                    _ => joined.push(s),
+                }
+            }
+            out.extend(joined);
+        }
+    }
+    out
+}
+
+/// Where the selected faces pass through other faces, selected or not: the
+/// two lines and the segment, each pair once with a selected face first.
+pub(crate) fn face_crossings(doc: &Document, selected: &BTreeSet<usize>) -> Vec<(usize, usize, [V3; 2])> {
+    let faces = boxed_faces(doc);
     let mut out = vec![];
     for (a, pa, ba) in faces.iter().filter(|(i, ..)| selected.contains(i)) {
         for (b, pb, bb) in &faces {

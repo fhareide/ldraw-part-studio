@@ -107,7 +107,7 @@ impl App {
 
     /// What referenced subfiles draw, so the edger sees primitives as
     /// neighbours and does not repeat their lines.
-    fn surroundings(&self) -> (tools::Segments, tools::Triangles) {
+    pub(super) fn surroundings(&self) -> (tools::Segments, tools::Triangles) {
         let from_ref = |s: u32| matches!(self.doc.lines.get(s as usize).map(|l| &l.kind), Some(Kind::Ref(_)));
         let lines = self
             .mesh
