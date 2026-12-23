@@ -2,6 +2,7 @@
 //! safe, a fix expressed as text edits (so the editor can preview and undo it
 //! like any other edit).
 
+use crate::edit::{delete_lines, with_inverts};
 use crate::geometry::{QuadShape, V3, angle_deg, corner_angle, min_triangle_angle, quad_shape, quad_warp_deg, sub};
 use crate::header::{Header, check_header};
 use crate::library::{Library, locate};
@@ -307,7 +308,7 @@ pub fn check(doc: &Document, ctx: &Context, cfg: &CheckConfig) -> Vec<Issue> {
             if let Some(&first) = seen.get(&key) {
                 out.push(
                     issue(i, Severity::Error, "duplicate", format!("same as line {}", first + 1))
-                        .with_fix("Delete the duplicate", vec![TextEdit::delete(i)]),
+                        .with_fix("Delete the duplicate", delete_lines(&with_inverts(doc, &[i].into()))),
                 );
             } else {
                 seen.insert(key, i);
@@ -770,6 +771,15 @@ mod tests {
     fn duplicates_ignore_vertex_order() {
         let c = codes("3 16 0 0 0 1 0 0 0 1 0\n3 16 1 0 0 0 1 0 0 0 0\n");
         assert_eq!(c, ["duplicate"]);
+    }
+
+    #[test]
+    fn deleting_a_duplicate_subfile_takes_its_invertnext() {
+        let r = |x: u32| format!("0 BFC INVERTNEXT\n1 16 {x} 0 0 1 0 0 0 1 0 0 0 1 a.dat\n");
+        let mut doc = Document::parse(&format!("0 BFC CERTIFY CCW\n{}{}1 16 9 0 0 1 0 0 0 1 0 0 0 1 a.dat\n", r(0), r(0)));
+        let issues = check(&doc, &Context::default(), &CheckConfig { check_header: false, ..Default::default() });
+        assert_eq!(apply_fixes(&mut doc, &issues, |i| i.code == "duplicate"), 1);
+        assert_eq!(doc.to_text(), format!("0 BFC CERTIFY CCW\n{}1 16 9 0 0 1 0 0 0 1 0 0 0 1 a.dat\n", r(0)));
     }
 
     #[test]

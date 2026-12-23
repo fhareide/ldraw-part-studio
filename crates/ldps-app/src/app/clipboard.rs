@@ -10,6 +10,7 @@
 use super::App;
 use eframe::egui;
 use ldps_core::clipboard::{copy_text, paste_lines};
+use ldps_core::edit::with_inverts;
 use ldps_core::model::{Kind, TextEdit};
 use std::collections::BTreeSet;
 
@@ -54,11 +55,11 @@ impl App {
     }
 
     /// The lines a copy takes: the selected lines and, in vertex mode, the
-    /// lines that use a selected vertex.
+    /// lines that use a selected vertex. A subfile brings its INVERTNEXT.
     fn clip_lines(&self) -> BTreeSet<usize> {
         let mut lines = self.target_lines();
         lines.extend(self.sel.lines.iter().copied().filter(|&i| self.doc.lines.get(i).is_some_and(|l| l.kind != Kind::Empty)));
-        lines
+        with_inverts(&self.doc, &lines)
     }
 
     pub(super) fn copy_selection(&mut self, ctx: &egui::Context, cut: bool) {

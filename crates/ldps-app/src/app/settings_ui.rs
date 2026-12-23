@@ -171,7 +171,7 @@ fn page_general(ui: &mut Ui, d: &mut Settings, f: &str) {
             ui,
             f,
             "tex2ldraw command",
-            "How to run tex2ldraw's command line, for example tex2ldraw-cli, \"C:\\Program Files\\tex2ldraw\\tex2ldraw.exe\" cli, or python -m tex2ldraw.cli_tool. Empty finds it.",
+            "How to run tex2ldraw's command line, for example C:\\Program Files\\tex2ldraw\\tex2ldraw.exe, tex2ldraw-cli, or python -m tex2ldraw.cli_tool. Empty finds it.",
             |ui| {
                 ui.add(egui::TextEdit::singleline(&mut d.tex2ldraw_command).hint_text("automatic").desired_width(260.0));
             },
@@ -189,7 +189,7 @@ fn page_general(ui: &mut Ui, d: &mut Settings, f: &str) {
         row(ui, f, "Author name", "Written in the header of new parts.", |ui| {
             ui.add(egui::TextEdit::singleline(&mut d.author_name).hint_text("Your Name").desired_width(200.0));
         });
-        row(ui, f, "Author user name", "Your LDraw.org user name, in [brackets].", |ui| {
+        row(ui, f, "Author user name", "Your LDraw.org user name. Headers get it with [brackets] around it.", |ui| {
             ui.add(egui::TextEdit::singleline(&mut d.author_user).hint_text("username").desired_width(200.0));
         });
         row(ui, f, "License", "The !LICENSE line of new parts.", |ui| {

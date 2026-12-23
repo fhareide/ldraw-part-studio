@@ -7,10 +7,11 @@
 //! other edit. Existing vertices are kept exactly; only new points are rounded.
 
 use crate::decimal::Dec;
+use crate::edit::{invert_line, with_inverts};
 use crate::geometry::{V3, cross, dot, len, sub};
 use crate::model::{Document, Kind, Line, SubfileRef, TextEdit, Vertex, format_kind};
 use crate::round::Precision;
-use crate::tools::{EdgerOptions, RectifierOptions, Surroundings, ToolResult, edger, face_intersection, insert_point, new_vertex, rectify};
+use crate::tools::{EdgerOptions, RectifierOptions, Surroundings, ToolResult, edger, face_crossings, insert_point, new_vertex, rectify};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 type QKey = [i64; 3];
@@ -72,24 +73,15 @@ fn polygon(colour: &str, pts: &[V3], p: Precision) -> Option<String> {
 
 // ---------------------------------------------------------------- isecalc
 
-/// Edge lines where the selected faces pass through other faces, without
-/// cutting anything (LDPE's Isecalc).
+/// Edge lines where the selected faces pass through each other or other
+/// faces, without cutting anything (LDPE's Isecalc).
 pub fn isecalc(doc: &Document, selected: &BTreeSet<usize>, p: Precision) -> ToolResult {
-    let is_face = |i: usize| matches!(doc.lines[i].kind, Kind::Tri(_) | Kind::Quad(_));
-    let pts = |i: usize| -> Vec<V3> { doc.lines[i].kind.vertices().iter().map(|v| v.f()).collect() };
-    let sel: Vec<usize> = selected.iter().copied().filter(|&i| i < doc.lines.len() && is_face(i)).collect();
-    let others: Vec<usize> = (0..doc.lines.len()).filter(|i| is_face(*i) && !selected.contains(i)).collect();
     let mut seen = HashSet::new();
     let mut lines = vec![];
-    for &a in &sel {
-        let pa = pts(a);
-        for &b in &others {
-            if let Some(s) = face_intersection(&pa, &pts(b)) {
-                let k = if qkey(s[0]) <= qkey(s[1]) { (qkey(s[0]), qkey(s[1])) } else { (qkey(s[1]), qkey(s[0])) };
-                if seen.insert(k) {
-                    lines.push(format_kind("24", &Kind::Line([new_vertex(s[0], p.coords), new_vertex(s[1], p.coords)])));
-                }
-            }
+    for (_, _, s) in face_crossings(doc, selected) {
+        let k = if qkey(s[0]) <= qkey(s[1]) { (qkey(s[0]), qkey(s[1])) } else { (qkey(s[1]), qkey(s[0])) };
+        if seen.insert(k) {
+            lines.push(format_kind("24", &Kind::Line([new_vertex(s[0], p.coords), new_vertex(s[1], p.coords)])));
         }
     }
     let n = lines.len();
@@ -743,13 +735,16 @@ pub fn subfile_text(name: &str, description: &str, author: &str, license: &str, 
 /// the edits that take them out and add one reference to `name` at the top
 /// of the file's body, just after the header.
 pub fn extract_subfile(doc: &Document, selected: &BTreeSet<usize>, name: &str) -> (Vec<String>, Vec<TextEdit>) {
-    let lines: Vec<usize> = selected.iter().copied().filter(|&i| doc.lines.get(i).is_some_and(|l| l.kind.is_geometry())).collect();
+    let lines: BTreeSet<usize> = selected.iter().copied().filter(|&i| doc.lines.get(i).is_some_and(|l| l.kind.is_geometry())).collect();
+    let lines = with_inverts(doc, &lines);
     let moved = lines.iter().map(|&i| doc.lines[i].raw.trim().to_string()).collect();
     let mut edits: Vec<TextEdit> = lines.iter().rev().map(|&i| TextEdit::delete(i)).collect();
     if !lines.is_empty() {
-        // The header ends at the first geometry line, before every moved
-        // line, so deleting those (from the end) leaves it where it was.
-        let top = crate::header::Header::read(doc).end;
+        // The header ends at the first geometry line, or at the INVERTNEXT
+        // that belongs to it: before every moved line, so deleting those
+        // (from the end) leaves it where it was.
+        let first = crate::header::Header::read(doc).end;
+        let top = invert_line(doc, first).unwrap_or(first);
         edits.push(TextEdit::insert(top, format!("1 16 0 0 0 1 0 0 0 1 0 0 0 1 {name}")));
     }
     (moved, edits)
@@ -786,7 +781,9 @@ fn shape_key(l: &Line, map: impl Fn(V3) -> V3) -> Option<(u8, String, Vec<QKey>)
     Some((t, l.colour_raw.clone(), k))
 }
 
-fn ref_key(r: &SubfileRef, colour: &str, axis: usize, at: f64, mirror: bool) -> (String, String, Vec<i64>) {
+/// A subfile reference for matching mirror images: file, colour, place and
+/// whether it is inverted.
+fn ref_key(doc: &Document, i: usize, r: &SubfileRef, axis: usize, at: f64, mirror: bool) -> (String, String, Vec<i64>) {
     let mut pos = r.pos.f();
     let mut m = r.mat_f();
     if mirror {
@@ -797,7 +794,8 @@ fn ref_key(r: &SubfileRef, colour: &str, axis: usize, at: f64, mirror: bool) -> 
     }
     let mut k: Vec<i64> = pos.iter().map(|v| (v * 1000.0).round() as i64).collect();
     k.extend(m.iter().map(|v| (v * 1000.0).round() as i64));
-    (r.file.to_lowercase(), colour.to_string(), k)
+    k.push(invert_line(doc, i).is_some() as i64);
+    (r.file.to_lowercase(), doc.lines[i].colour_raw.clone(), k)
 }
 
 /// Split a part that is symmetric about the plane `axis = at` (LDPE's
@@ -830,7 +828,7 @@ pub fn symmetry_split(doc: &Document, axis: usize, at: f64, name: &str, near: f6
     let mut neg_refs: HashMap<(String, String, Vec<i64>), Vec<usize>> = HashMap::new();
     for (i, l) in doc.lines.iter().enumerate() {
         match &l.kind {
-            Kind::Ref(r) if r.pos.f()[axis] < at - 1e-4 => neg_refs.entry(ref_key(r, &l.colour_raw, axis, at, false)).or_default().push(i),
+            Kind::Ref(r) if r.pos.f()[axis] < at - 1e-4 => neg_refs.entry(ref_key(doc, i, r, axis, at, false)).or_default().push(i),
             _ if side(l) == Some(false) => {
                 if let Some(k) = shape_key(l, |p| p) {
                     neg_shapes.entry(k).or_default().push(i);
@@ -841,7 +839,7 @@ pub fn symmetry_split(doc: &Document, axis: usize, at: f64, name: &str, near: f6
     }
     let mut half = vec![];
     let mut remove: BTreeSet<usize> = BTreeSet::new();
-    let mut studs = 0;
+    let (mut studs, mut inverts) = (0, 0);
     for (i, l) in doc.lines.iter().enumerate() {
         let partner = match &l.kind {
             Kind::Ref(r) if r.pos.f()[axis] > at + 1e-4 => {
@@ -849,7 +847,7 @@ pub fn symmetry_split(doc: &Document, axis: usize, at: f64, name: &str, near: f6
                     studs += 1;
                     continue;
                 }
-                neg_refs.get_mut(&ref_key(r, &l.colour_raw, axis, at, true)).and_then(|v| v.pop())
+                neg_refs.get_mut(&ref_key(doc, i, r, axis, at, true)).and_then(|v| v.pop())
             }
             _ if side(l) == Some(true) => {
                 shape_key(l, |p| mirror_point(p, axis, at)).and_then(|k| neg_shapes.get_mut(&k).and_then(|v| v.pop()))
@@ -857,12 +855,19 @@ pub fn symmetry_split(doc: &Document, axis: usize, at: f64, name: &str, near: f6
             _ => None,
         };
         if let Some(j) = partner {
+            if let Some(k) = invert_line(doc, i) {
+                half.push(doc.lines[k].raw.trim().to_string());
+                inverts += 1;
+            }
             half.push(l.raw.trim().to_string());
             remove.insert(i);
             remove.insert(j);
         }
     }
     let (near_pairs, worst) = if near > 0.0 { near_misses(doc, axis, at, near, &side, &mut half, &mut remove) } else { (0, 0.0) };
+    let moved = half.len() - inverts;
+    let copies = remove.len() - moved;
+    let remove = with_inverts(doc, &remove);
     let mut edits: Vec<TextEdit> = remove.iter().rev().map(|&i| TextEdit::delete(i)).collect();
     if let Some(&first) = remove.iter().next() {
         let mut m = ["1", "0", "0", "0", "1", "0", "0", "0", "1"];
@@ -873,8 +878,7 @@ pub fn symmetry_split(doc: &Document, axis: usize, at: f64, name: &str, near: f6
         let mirrored = format!("1 16 {} {} {name}", pos.join(" "), m.join(" "));
         edits.push(TextEdit { line: first, remove: 0, insert: vec![plain, mirrored] });
     }
-    let mut summary =
-        format!("Symmetry split: {} line(s) moved to {name}, {} mirror copies replaced", half.len(), remove.len() - half.len());
+    let mut summary = format!("Symmetry split: {moved} line(s) moved to {name}, {copies} mirror copies replaced");
     if near_pairs > 0 {
         summary += &format!("; {near_pairs} of the pairs were up to {} LDU off and now mirror exactly", dec(worst, 4));
     }
@@ -1072,6 +1076,16 @@ mod tests {
     }
 
     #[test]
+    fn isecalc_works_with_both_faces_selected() {
+        let t = "3 16 0 -27 -42 0 -17 -39 0 -21 -27\n3 16 0 -19.6912 -30.9265 -5 -21.6912 -30.9265 4 -23.6912 -30.9265\n";
+        let doc = Document::parse(t);
+        for sel in [vec![0], vec![1], vec![0, 1]] {
+            let r = isecalc(&doc, &sel.iter().copied().collect(), Precision::default());
+            assert!(r.summary.contains("added 1 "), "{sel:?}: {}", r.summary);
+        }
+    }
+
+    #[test]
     fn ytruder_extrudes_edges_with_lines() {
         let t = "2 24 0 0 0 10 0 0\n2 24 10 0 0 10 0 10\n";
         let opts = YtruderOptions { axis: 1, mode: YtruderMode::Distance(-8.0), edges: Some(EdgerOptions::default()) };
@@ -1194,6 +1208,36 @@ mod tests {
         assert!(out.contains("2 24 -2 0 0 2 0 0"), "{out}");
         assert_eq!(out.matches("stud.dat").count(), 2, "{out}");
         assert!(s.summary.contains("stud"), "{}", s.summary);
+    }
+
+    #[test]
+    fn symmetry_split_moves_invertnext_with_its_subfile() {
+        let r = |x: i32, m: i32, f: &str| format!("1 16 {x} 0 0 {m} 0 0 0 1 0 0 0 1 {f}\n");
+        let inv = "0 BFC INVERTNEXT\n";
+        let keep = r(0, 1, "keep.dat");
+        // A pair with INVERTNEXT on both, and one with it on one side only.
+        let t = format!("{inv}{}{inv}{}{keep}{inv}{}{}", r(5, 1, "a.dat"), r(-5, -1, "a.dat"), r(7, 1, "b.dat"), r(-7, -1, "b.dat"));
+        let s = symmetry_split(&Document::parse(&t), 0, 0.0, "s\\ps01.dat", 0.0);
+        assert_eq!(s.half, [inv.trim(), r(5, 1, "a.dat").trim()]);
+        assert!(s.summary.contains("1 line(s) moved to s\\ps01.dat, 1 mirror"), "{}", s.summary);
+        let want = format!("{}{}{keep}{inv}{}{}", r(0, 1, "s\\ps01.dat"), r(0, -1, "s\\ps01.dat"), r(7, 1, "b.dat"), r(-7, -1, "b.dat"));
+        assert_eq!(run(&t, &s.edits), want);
+    }
+
+    #[test]
+    fn a_new_subfile_takes_invertnext_along_and_leaves_the_others() {
+        let (a, b) = ("1 16 0 0 0 1 0 0 0 1 0 0 0 1 a.dat\n", "1 16 0 0 0 1 0 0 0 1 0 0 0 1 b.dat\n");
+        let new = "1 16 0 0 0 1 0 0 0 1 0 0 0 1 s\\xs01.dat\n";
+        let head = "0 x\n0 BFC CERTIFY CCW\n\n";
+        let t = format!("{head}0 BFC INVERTNEXT\n{a}0 BFC INVERTNEXT\n{b}");
+        let doc = Document::parse(&t);
+        for (line, gone, stays) in [(4, a, b), (6, b, a)] {
+            let (lines, edits) = extract_subfile(&doc, &[line].into(), "s\\xs01.dat");
+            assert_eq!(lines, ["0 BFC INVERTNEXT", gone.trim()]);
+            let out = run(&t, &edits);
+            assert!(out.contains(&format!("0 BFC INVERTNEXT\n{stays}")), "{out}");
+            assert!(!out.contains(&format!("0 BFC INVERTNEXT\n{new}")), "{out}");
+        }
     }
 
     #[test]

@@ -215,10 +215,9 @@ pub fn flip_winding(doc: &Document, lines: &BTreeSet<usize>) -> Vec<TextEdit> {
         let Some(l) = doc.lines.get(i) else { continue };
         match &l.kind {
             Kind::Ref(_) => {
-                let prev = (0..i).rev().find(|&k| doc.lines[k].kind != Kind::Empty);
-                match prev {
-                    Some(k) if matches!(doc.lines[k].kind.meta(), Some(("BFC", "INVERTNEXT"))) => out.push(TextEdit::delete(k)),
-                    _ => out.push(TextEdit::insert(i, "0 BFC INVERTNEXT")),
+                match invert_line(doc, i) {
+                    Some(k) => out.push(TextEdit::delete(k)),
+                    None => out.push(TextEdit::insert(i, "0 BFC INVERTNEXT")),
                 }
             }
             k => {
@@ -228,6 +227,25 @@ pub fn flip_winding(doc: &Document, lines: &BTreeSet<usize>) -> Vec<TextEdit> {
             }
         }
     }
+    out
+}
+
+/// The `0 BFC INVERTNEXT` that belongs to the subfile reference on line `i`:
+/// the one just before it (blank lines aside).
+pub fn invert_line(doc: &Document, i: usize) -> Option<usize> {
+    if !matches!(doc.lines.get(i)?.kind, Kind::Ref(_)) {
+        return None;
+    }
+    let k = (0..i).rev().find(|&k| doc.lines[k].kind != Kind::Empty)?;
+    matches!(doc.lines[k].kind.meta(), Some(("BFC", "INVERTNEXT"))).then_some(k)
+}
+
+/// These lines and the `0 BFC INVERTNEXT` of every subfile reference among
+/// them, so it is copied and deleted with its reference. Left behind, it
+/// would turn the next subfile inside out.
+pub fn with_inverts(doc: &Document, lines: &BTreeSet<usize>) -> BTreeSet<usize> {
+    let mut out = lines.clone();
+    out.extend(lines.iter().filter_map(|&i| invert_line(doc, i)));
     out
 }
 
@@ -337,6 +355,14 @@ mod tests {
         let edits = transform_lines(&Document::parse(r), &[0].into(), &Affine::mirror(Axis::X, [0.0; 3]), P);
         // No INVERTNEXT: the negative determinant already inverts the subfile.
         assert_eq!(run(r, &edits), "1 16 0 0 0 -1 0 0 0 1 0 0 0 1 stud.dat\n");
+    }
+
+    #[test]
+    fn invertnext_goes_with_its_subfile() {
+        let r = "1 16 0 0 0 1 0 0 0 1 0 0 0 1 stud.dat\n";
+        let doc = Document::parse(&format!("0 BFC INVERTNEXT\n\n{r}{r}3 16 0 0 0 1 0 0 0 1 0\n"));
+        assert_eq!(with_inverts(&doc, &[2].into()), [0, 2].into());
+        assert_eq!(with_inverts(&doc, &[3, 4].into()), [3, 4].into(), "the second stud has none");
     }
 
     #[test]

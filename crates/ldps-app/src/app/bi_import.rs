@@ -104,6 +104,23 @@ fn split_args(s: &str) -> Vec<String> {
     out
 }
 
+/// The command in the setting. The path of a program may have spaces without
+/// quotes, and tex2ldraw's own program gets the `cli` it needs to answer on
+/// the command line; on its own it would open its window.
+fn setting_args(s: &str) -> Vec<String> {
+    let mut argv = if Path::new(s).is_file() { vec![s.to_string()] } else { split_args(s) };
+    if let [program] = &argv[..] {
+        let name = program.rsplit(['/', '\\']).next().unwrap_or_default().to_lowercase();
+        let name = name.strip_suffix(".exe").unwrap_or(&name);
+        // a release keeps its version in the name: tex2ldraw-0.32.0-windows
+        let release = name.strip_prefix("tex2ldraw-").is_some_and(|v| v.starts_with(|c: char| c.is_ascii_digit()));
+        if name == "tex2ldraw" || release {
+            argv.push("cli".into());
+        }
+    }
+    argv
+}
+
 fn on_path(name: &str) -> Option<PathBuf> {
     let exts: &[&str] = if cfg!(windows) { &[".exe", ".cmd", ".bat"] } else { &[""] };
     std::env::split_paths(&std::env::var_os("PATH")?)
@@ -131,7 +148,7 @@ fn checkout() -> Option<(PathBuf, PathBuf)> {
 fn find_command(setting: &str) -> Option<Cmd> {
     let s = setting.trim();
     if !s.is_empty() {
-        return Some(Cmd { argv: split_args(s), cwd: None });
+        return Some(Cmd { argv: setting_args(s), cwd: None });
     }
     if let Some(p) = on_path("tex2ldraw-cli") {
         return Some(Cmd { argv: vec![p.display().to_string()], cwd: None });
@@ -919,12 +936,29 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::{find_command, split_args, spawn};
+    use super::{find_command, setting_args, spawn, split_args};
 
     #[test]
     fn command_lines_keep_quoted_paths() {
         assert_eq!(split_args(r#""C:\Program Files\tex2ldraw\tex2ldraw.exe" cli"#), vec![r"C:\Program Files\tex2ldraw\tex2ldraw.exe", "cli"]);
         assert_eq!(split_args("python  -m tex2ldraw.cli_tool"), vec!["python", "-m", "tex2ldraw.cli_tool"]);
+    }
+
+    #[test]
+    fn tex2ldraws_program_alone_is_asked_on_its_command_line() {
+        for p in [r"C:\ldraw\apps\Tex2LDraw\Tex2LDraw.exe", "/opt/tex2ldraw/tex2ldraw", "tex2ldraw-0.32.0-windows.exe"] {
+            assert_eq!(setting_args(p), [p, "cli"]);
+            assert_eq!(setting_args(&format!("\"{p}\" cli")), [p, "cli"]);
+        }
+        assert_eq!(setting_args("tex2ldraw-cli"), ["tex2ldraw-cli"]);
+        // An existing program with a space in its path, without quotes.
+        let dir = std::env::temp_dir().join(format!("ldps t2l {}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("tex2ldraw.exe");
+        std::fs::write(&p, "").unwrap();
+        let s = p.display().to_string();
+        assert_eq!(setting_args(&s), [s.as_str(), "cli"]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Runs the real tex2ldraw (a checkout next to this one): `cargo test -- --ignored`.

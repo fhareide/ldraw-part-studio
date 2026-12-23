@@ -154,7 +154,7 @@ impl App {
         let file = self.header_file_name();
         let me = self.settings.author_line();
         let license = self.settings.default_license.clone();
-        let user = self.settings.author_user.trim().to_string();
+        let user = self.settings.user_name().to_string();
         let real = self.settings.author_name.trim().to_string();
         let before = self.panes.header.current();
         let st = &mut self.panes.header;

@@ -428,7 +428,7 @@ impl App {
     pub(super) fn insert_new_line(&mut self, what: Insert) {
         let line = match what {
             Insert::History => {
-                let who = match (self.settings.author_user.trim(), self.settings.author_name.trim()) {
+                let who = match (self.settings.user_name(), self.settings.author_name.trim()) {
                     (u, _) if !u.is_empty() => format!("[{u}] "),
                     (_, r) if !r.is_empty() => format!("{{{r}}} "),
                     _ => String::new(),

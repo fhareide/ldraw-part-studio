@@ -13,7 +13,7 @@ use eframe::egui;
 use egui::{Color32, Pos2, Stroke};
 use glam::{DMat3, DVec3};
 use ldps_core::edit::{
-    Axis, centre, delete_lines, flip_winding, map_vertices, snap_value, transform_lines,
+    Axis, centre, delete_lines, flip_winding, map_vertices, snap_value, transform_lines, with_inverts,
     transform_lines_adjacent, transform_vertex, transform_vertices, vertex_users,
 };
 use ldps_core::mesh::Affine;
@@ -451,7 +451,7 @@ impl App {
     }
 
     pub(super) fn delete_selection(&mut self) {
-        let lines = self.target_lines();
+        let lines = with_inverts(&self.doc, &self.target_lines());
         self.commit_edits(&delete_lines(&lines), "Delete");
         self.sel = Selection::default();
     }
@@ -1834,7 +1834,7 @@ impl App {
     }
 
     pub(super) fn duplicate_selection(&mut self) {
-        let lines = self.target_lines();
+        let lines = with_inverts(&self.doc, &self.target_lines());
         let Some(&last) = lines.iter().next_back() else { return };
         let copies: Vec<String> = lines.iter().map(|&i| self.doc.lines[i].raw.clone()).collect();
         let n = copies.len();

@@ -365,6 +365,29 @@ impl App {
         })
     }
 
+    /// A subfile opened from a part and now saved as `path`: under another
+    /// name the part does not use it, so the tab becomes a file of its own,
+    /// and the part draws the file it refers to again.
+    pub(super) fn leave_part_if_renamed(&mut self, path: &Path) {
+        let t = self.tabs.current_mut();
+        let Some(name) = t.ref_name.clone().filter(|_| t.root.is_some()) else { return };
+        let file = normalize_name(&file_title(Some(path)));
+        if name.rsplit('/').next() == Some(file.as_str()) {
+            return;
+        }
+        (t.root, t.ref_name, t.root_line) = (None, None, None);
+        (t.instance, t.instance_xf) = (None, None);
+        (t.in_background, t.alone) = (false, false);
+        // Subfiles unfolded in it are drawn with it from now on.
+        let (id, folds) = (t.id, t.inline.clone());
+        for f in folds {
+            if let Some(i) = self.tabs.index_of(f.tab) {
+                (self.tabs.list[i].root, self.tabs.list[i].root_line) = (Some(id), Some(f.line as u32));
+            }
+        }
+        self.set_status(format!("Saved {}: the part still uses {name}", path.display()));
+    }
+
     /// The text of a subfile the current file refers to: an open tab first,
     /// then the file on disk.
     pub(super) fn subfile_document(&self, file: &str) -> Option<Document> {

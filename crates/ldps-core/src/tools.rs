@@ -802,7 +802,7 @@ fn crossing(f: &[V3], plane: &Plane) -> Option<[V3; 2]> {
 
 /// Where two convex faces really intersect: the overlap of the two crossing
 /// segments, on their common line.
-pub(crate) fn face_intersection(a: &[V3], b: &[V3]) -> Option<[V3; 2]> {
+fn face_intersection(a: &[V3], b: &[V3]) -> Option<[V3; 2]> {
     let (pa, pb) = (face_plane(a)?, face_plane(b)?);
     let dir = cross(pa.n, pb.n);
     if len(dir) < 1e-6 {
@@ -823,31 +823,67 @@ pub(crate) fn face_intersection(a: &[V3], b: &[V3]) -> Option<[V3; 2]> {
         let u = if (t1 - t0).abs() < 1e-12 { 0.0 } else { (s - t0) / (t1 - t0) };
         [0, 1, 2].map(|k| sa[0][k] + (sa[1][k] - sa[0][k]) * u)
     };
-    Some([at(lo), at(hi)])
+    let seg = [at(lo), at(hi)];
+    // Neighbours that only share an edge touch there; they do not cross.
+    (!(on_border(a, &seg) && on_border(b, &seg))).then_some(seg)
 }
 
-/// Split the selected faces where they pass through other faces (and, with
-/// `both_ways`, those faces too), so each side can be kept or deleted. Each
+/// Does this segment of a face run along one of the face's sides?
+fn on_border(f: &[V3], seg: &[V3; 2]) -> bool {
+    (0..f.len()).any(|i| {
+        let (p, d) = (f[i], sub(f[(i + 1) % f.len()], f[i]));
+        let l = len(d);
+        l > 1e-9 && seg.iter().all(|s| len(cross(sub(*s, p), d)) / l <= ON_PLANE)
+    })
+}
+
+/// Where the selected faces pass through other faces, selected or not: the
+/// two lines and the segment, each pair once with a selected face first.
+pub(crate) fn face_crossings(doc: &Document, selected: &BTreeSet<usize>) -> Vec<(usize, usize, [V3; 2])> {
+    let bounds = |f: &[V3]| {
+        let of = |k: usize, pick: fn(f64, f64) -> f64| f.iter().map(|p| p[k]).reduce(pick).unwrap_or(0.0);
+        ([0, 1, 2].map(|k| of(k, f64::min)), [0, 1, 2].map(|k| of(k, f64::max)))
+    };
+    let faces: Vec<(usize, Vec<V3>, (V3, V3))> = (0..doc.lines.len())
+        .filter(|&i| matches!(doc.lines[i].kind, Kind::Tri(_) | Kind::Quad(_)))
+        .map(|i| {
+            let f = face_points(doc, i);
+            let b = bounds(&f);
+            (i, f, b)
+        })
+        .collect();
+    // Most pairs are nowhere near each other: their boxes say so quickly.
+    let apart = |(lo, hi): &(V3, V3), (lo2, hi2): &(V3, V3)| (0..3).any(|k| lo[k] > hi2[k] + ON_PLANE || lo2[k] > hi[k] + ON_PLANE);
+    let mut out = vec![];
+    for (a, pa, ba) in faces.iter().filter(|(i, ..)| selected.contains(i)) {
+        for (b, pb, bb) in &faces {
+            // Of two selected faces, the pair is taken at the first one.
+            if apart(ba, bb) || b <= a && selected.contains(b) {
+                continue;
+            }
+            if let Some(seg) = face_intersection(pa, pb) {
+                out.push((*a, *b, seg));
+            }
+        }
+    }
+    out
+}
+
+/// Split the selected faces where they pass through each other or other faces
+/// (and, with `both_ways`, those too), so each side can be kept or deleted. Each
 /// face is cut along the full plane of every face it crosses.
 pub fn intersect(doc: &Document, selected: &BTreeSet<usize>, opts: IntersectOptions, p: Precision) -> ToolResult {
-    let is_face = |i: usize| matches!(doc.lines[i].kind, Kind::Tri(_) | Kind::Quad(_));
-    let sel: Vec<usize> = selected.iter().copied().filter(|&i| i < doc.lines.len() && is_face(i)).collect();
-    let others: Vec<usize> = (0..doc.lines.len()).filter(|i| is_face(*i) && !selected.contains(i)).collect();
-    let pts: HashMap<usize, Vec<V3>> = sel.iter().chain(&others).map(|&i| (i, face_points(doc, i))).collect();
     let mut cuts: HashMap<usize, Vec<Plane>> = HashMap::new();
     let mut segments: Vec<[V3; 2]> = vec![];
-    for &a in &sel {
-        for &b in &others {
-            let Some(seg) = face_intersection(&pts[&a], &pts[&b]) else { continue };
-            segments.push(seg);
-            if let Some(pl) = face_plane(&pts[&b]) {
-                cuts.entry(a).or_default().push(pl);
-            }
-            if opts.both_ways
-                && let Some(pl) = face_plane(&pts[&a])
-            {
-                cuts.entry(b).or_default().push(pl);
-            }
+    for (a, b, seg) in face_crossings(doc, selected) {
+        segments.push(seg);
+        if let Some(pl) = face_plane(&face_points(doc, b)) {
+            cuts.entry(a).or_default().push(pl);
+        }
+        if (opts.both_ways || selected.contains(&b))
+            && let Some(pl) = face_plane(&face_points(doc, a))
+        {
+            cuts.entry(b).or_default().push(pl);
         }
     }
     let mut targets: Vec<usize> = cuts.keys().copied().collect();
@@ -966,5 +1002,21 @@ mod tests {
         assert!(r.summary.contains("1 crossing"), "{}", r.summary);
         assert_eq!(out.lines().filter(|l| l.starts_with("4 ")).count(), 4, "{out}");
         assert!(out.contains("2 24 0 0 -10 0 0 10") || out.contains("2 24 0 0 10 0 0 -10"), "{out}");
+        // Both selected: they cut each other just the same.
+        let opts = IntersectOptions { both_ways: false, ..Default::default() };
+        let both = run(t, &intersect(&doc, &[0, 1].into(), opts, Precision::default()));
+        let faces = |s: &str| s.lines().filter(|l| l.starts_with("4 ")).map(String::from).collect::<Vec<_>>();
+        assert_eq!(faces(&both), faces(&out));
+        assert_eq!(both.lines().filter(|l| l.starts_with("2 ")).count(), 1, "{both}");
+    }
+
+    #[test]
+    fn faces_that_share_an_edge_do_not_cross() {
+        let doc = Document::parse(CUBE_TOP);
+        assert!(face_crossings(&doc, &[0].into()).is_empty());
+        assert!(face_crossings(&doc, &[0, 1].into()).is_empty());
+        // A wall standing in the middle of a floor still meets it in a line.
+        let t = "4 16 -10 0 -10 -10 0 10 10 0 10 10 0 -10\n4 16 0 -5 -10 0 0 -10 0 0 10 0 -5 10\n";
+        assert_eq!(face_crossings(&Document::parse(t), &[0, 1].into()).len(), 1);
     }
 }

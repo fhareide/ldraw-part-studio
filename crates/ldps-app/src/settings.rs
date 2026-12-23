@@ -327,9 +327,14 @@ impl Settings {
         self.recent_files.truncate(MAX_RECENT);
     }
 
+    /// The LDraw.org user name, without the brackets some type around it.
+    pub fn user_name(&self) -> &str {
+        self.author_user.trim().trim_start_matches('[').trim_end_matches(']').trim()
+    }
+
     /// The header author line, from the name and user name.
     pub fn author_line(&self) -> String {
-        match (self.author_name.trim(), self.author_user.trim()) {
+        match (self.author_name.trim(), self.user_name()) {
             ("", "") => "Your Name [username]".into(),
             (n, "") => n.to_string(),
             ("", u) => format!("[{u}]"),
@@ -372,5 +377,9 @@ mod tests {
         let t = ron::ser::to_string(&s).unwrap();
         assert_eq!(ron::from_str::<Settings>(&t).unwrap(), s);
         assert_eq!(s.author_line(), "A. Person");
+        for user in ["aperson", "[aperson]", " [aperson] "] {
+            s.author_user = user.into();
+            assert_eq!(s.author_line(), "A. Person [aperson]");
+        }
     }
 }

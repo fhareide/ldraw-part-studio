@@ -398,7 +398,8 @@ Every 3D edit is written back to the text as line edits and is one undo step
   exact point, so corners stay joined.
 - **Tools:** Add (Shift+A, below) for new lines and faces;
   Merge (M, below); Snap to grid; Flip (W) winding, or
-  INVERTNEXT for subfiles; Delete.
+  INVERTNEXT for subfiles; Delete. A `0 BFC INVERTNEXT` goes with its subfile
+  when that is copied, cut, duplicated, deleted or moved to a new subfile.
 - **Copy, cut and paste** ([decisions](clipboard-decisions.md)):
   Ctrl+C, Ctrl+X and Ctrl+V in the 3D view (also in the Edit menu and the
   right-click menu) go through the system clipboard as plain LDraw lines, so
@@ -535,11 +536,11 @@ only new points.
 - **Rectifier:** joins flat neighbouring triangles of the same colour into
   convex quads with the same winding, and removes the conditional line inside.
 - **Slice:** splits faces, edges and conditional lines along an X, Y or Z plane.
-- **Intersector:** cuts the selected faces (and optionally the faces they
+- **Intersector:** cuts the selected faces (and optionally the other faces they
   cross) where they pass through each other, and adds edge lines along the cuts.
 
-- **Isecalc:** edge lines where the selected faces pass through other faces,
-  without cutting anything.
+- **Isecalc:** edge lines where the selected faces pass through each other or
+  other faces, without cutting anything.
 - **Ytruder:** extrudes the selected edge lines into faces along X, Y or Z: by
   a distance, down to a plane, or to their mirror image across a plane.
 - **PathTruder:** sweeps a profile (edge lines drawn where the path starts)

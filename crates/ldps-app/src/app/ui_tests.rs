@@ -1805,6 +1805,60 @@ fn vertex_mode_copies_the_lines_that_use_the_vertex() {
 }
 
 #[test]
+fn invertnext_is_copied_duplicated_and_deleted_with_its_subfile() {
+    const INV: &str = "0 BFC INVERTNEXT";
+    let r = |x: u32| format!("1 16 {x} 0 0 1 0 0 0 1 0 0 0 1 stud.dat");
+    let start = || {
+        let mut h = Harness::new(&format!("{INV}\n{}\n{}\n", r(0), r(9)));
+        h.app.sel.lines = [h.app.doc.lines.len() - 2].into();
+        h
+    };
+    let count = |h: &Harness| h.app.text.matches(INV).count();
+    let mut h = start();
+    h.frame(vec![Event::Copy]);
+    assert_eq!(h.copied, Some(format!("{INV}\n{}\n", r(0))));
+    let ctx = h.ctx.clone();
+    h.app.run(&ctx, Action::Duplicate);
+    assert!(h.app.text.ends_with(&format!("{INV}\n{}\n{INV}\n{}\n{}\n", r(0), r(0), r(9))), "{}", h.app.text);
+    h.app.run(&ctx, Action::Delete);
+    assert_eq!((h.count("1"), count(&h)), (2, 1), "{}", h.app.text);
+    for cut in [true, false] {
+        let mut h = start();
+        if cut {
+            h.frame(vec![Event::Cut]);
+        } else {
+            h.app.run(&ctx, Action::Delete);
+        }
+        assert_eq!((h.body(), count(&h)), (vec![r(9)], 0));
+    }
+}
+
+#[test]
+fn the_digit_row_of_a_french_keyboard_picks_modes() {
+    let mut h = Harness::new(SQUARE);
+    let press = |key, digit| Event::Key { key, physical_key: Some(digit), pressed: true, repeat: false, modifiers: Modifiers::NONE };
+    // What the key does on a keyboard that types digits there.
+    let mode = |h: &Harness| (h.app.tools.mode, h.app.tools.types);
+    for (french, digit) in [(Key::Quote, Key::Num4), (Key::Minus, Key::Num6)] {
+        h.key(digit);
+        let want = mode(&h);
+        h.key(Key::Num1);
+        assert_ne!(mode(&h), want);
+        h.frame(vec![press(french, digit)]);
+        assert_eq!(mode(&h), want, "{french:?}");
+        h.key(Key::Num1);
+    }
+    // A shortcut of the user's own on the character wins.
+    h.app.keymap.set(Action::ModeEdges, Some(egui::KeyboardShortcut::new(Modifiers::NONE, Key::Quote)));
+    h.key(Key::Num2);
+    h.key(Key::Num1);
+    let before = mode(&h);
+    h.frame(vec![press(Key::Quote, Key::Num4)]);
+    assert_ne!(mode(&h), before);
+    assert_eq!(h.app.tools.mode, EditMode::Edges);
+}
+
+#[test]
 fn pasting_a_whole_file_leaves_its_header_out() {
     let mut h = Harness::new(SQUARE);
     let file = "0 Other part\r\n0 Name: other.dat\r\n0 Author: Someone\r\n0 !LDRAW_ORG Unofficial_Part\r\n\r\n\
@@ -2415,6 +2469,32 @@ fn a_part_finds_the_files_of_its_own_library() {
     write_file(&user.join("parts/s/mysub.dat"), "0 S\n1 16 0 0 0 1 0 0 0 1 0 0 0 1 myprim.dat\n1 16 0 0 0 1 0 0 0 1 0 0 0 1 48\\myhi.dat\n");
     app.open_in_tab(user.join("parts/s/mysub.dat"));
     assert_eq!(not_found(&app), NONE_MISSING);
+}
+
+#[test]
+fn a_library_file_saved_somewhere_else_can_be_edited() {
+    let (mut app, user) = user_library("saveas", &["stud.dat"]);
+    app.open_subfile(app.doc.lines.iter().position(|l| matches!(l.kind, ldps_core::model::Kind::Ref(_))).unwrap());
+    assert!(app.tabs.current().locked, "{}", app.status);
+    let library = app.path.clone().unwrap();
+    assert!(app.save_to(library.clone()));
+    assert!(app.tabs.current().locked, "saved in the library itself");
+    let copy = user.join("p/mystud.dat");
+    assert!(app.save_to(copy.clone()));
+    assert!(!app.tabs.current().locked);
+    assert_eq!(app.path.as_deref(), Some(copy.as_path()));
+    // Under a new name it is a file of its own, no longer the part's stud.
+    assert_eq!(app.tab_title(app.tabs.active), "mystud.dat");
+    assert!(app.status.contains("still uses stud.dat"), "{}", app.status);
+    app.set_text(format!("{TRI}{}", "3 16 0 0 0 2 0 0 0 2 0\n"), false);
+    assert_eq!(app.mesh.tris.len(), 2);
+    app.activate(0);
+    assert_eq!(app.mesh.tris.len(), 1, "the part draws the library's stud");
+    // Under the same name it stays the part's subfile.
+    app.open_subfile(app.doc.lines.iter().position(|l| matches!(l.kind, ldps_core::model::Kind::Ref(_))).unwrap());
+    assert!(app.save_to(user.join("parts/stud.dat")));
+    assert_eq!(app.tabs.current().ref_name.as_deref(), Some("stud.dat"));
+    assert!(!app.tabs.current().locked);
 }
 
 #[test]

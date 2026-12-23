@@ -461,7 +461,11 @@ impl App {
             (Some(p), false) => Some(p.clone()),
             _ => rfd::FileDialog::new().add_filter("LDraw", &["dat", "ldr", "mpd"]).set_file_name(self.file_name()).save_file(),
         };
-        let Some(path) = path else { return false };
+        path.is_some_and(|p| self.save_to(p))
+    }
+
+    /// Write the file to `path`, which becomes its place.
+    fn save_to(&mut self, path: PathBuf) -> bool {
         let out = match self.eol {
             Eol::CrLf => self.text.replace('\n', "\r\n"),
             Eol::Lf => self.text.clone(),
@@ -470,6 +474,14 @@ impl App {
             Ok(()) => {
                 self.saved_text = self.text.clone();
                 self.set_status(format!("Saved {}", path.display()));
+                // A library file saved somewhere else is the user's own copy.
+                let moved = !self.path.as_deref().is_some_and(|p| tabs::same_file(p, &path));
+                if moved && !self.library.as_deref().is_some_and(|l| l.entries().any(|(_, p)| p == path)) {
+                    self.tabs.current_mut().locked = false;
+                }
+                if moved && self.path.is_some() {
+                    self.leave_part_if_renamed(&path);
+                }
                 self.path = Some(path.clone());
                 self.settings.add_recent(path);
                 let _ = self.settings.save();
@@ -1240,6 +1252,7 @@ impl App {
             }
             return;
         }
+        self.digit_row(ctx, typing);
         self.view_keys(ctx, typing);
         if !typing {
             self.clipboard_events(ctx);
@@ -1275,6 +1288,30 @@ impl App {
         for a in hits {
             self.run(ctx, a);
         }
+    }
+
+    /// The digit row of keyboards that type other characters there without
+    /// Shift (French: `'` on 4 and `-` on 6): those keys count as their digits
+    /// too, unless the user gave the character itself a shortcut.
+    fn digit_row(&mut self, ctx: &egui::Context, typing: bool) {
+        use egui::Key as K;
+        if typing || self.tools.grab.is_some() || (self.tools.draw.on && self.tools.draw.busy()) {
+            return;
+        }
+        let digits = [K::Num0, K::Num1, K::Num2, K::Num3, K::Num4, K::Num5, K::Num6, K::Num7, K::Num8, K::Num9];
+        let bound = |key: K| Action::ALL.iter().any(|&a| self.keymap.shortcut(a) == Some(egui::KeyboardShortcut::new(egui::Modifiers::NONE, key)));
+        ctx.input_mut(|i| {
+            for e in &mut i.events {
+                if let egui::Event::Key { key, physical_key: Some(p), modifiers, .. } = e
+                    && modifiers.is_none()
+                    && digits.contains(p)
+                    && !digits.contains(key)
+                    && !bound(*key)
+                {
+                    *key = *p;
+                }
+            }
+        });
     }
 
     /// Blender's view keys: the numpad (or the top row with "Emulate numpad")
