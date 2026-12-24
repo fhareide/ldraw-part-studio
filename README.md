@@ -42,7 +42,7 @@ a part which passes here also passes on the Parts Tracker.
 
 ## Status
 
-Early beta, at 0.6.1, so expect missing features and rough edges.
+Early beta, at 0.7.0, so expect missing features and rough edges.
 - What it still lacks compared with LDPE: [docs/ldpe-audit.md](docs/ldpe-audit.md).
 - What is planned: [ROADMAP.md](ROADMAP.md).
 
