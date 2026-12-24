@@ -82,9 +82,13 @@ the line says (a screenshot helps), and I fix it.
 37. Shift+middle pans, Ctrl+middle zooms. An old settings file with
     right-drag orbiting now starts with the Blender mouse.
 
-## Floating sidebar and select tools
-38. T: the sidebar floats over the top right of the view, only as tall as its
-    contents; the axis gizmo moves left of it. Drag its left edge: wider.
+## Selection panel and select tools
+38. Pick a vertex, faces, then a subfile: the Selection panel names each, and
+    its X, Y and Z move them. T: the panel and the tabs beside it go, and the
+    view gets their room; T again: back in the same place.
+38b. Face mode (3), click a face of a primitive: only that face lights up.
+    Shift+click more, Ctrl+C, Ctrl+V: copies in the same place. The same with
+    edge lines (4), and Tools > Isecalc on a few faces.
 39. Edge mode on a cylinder or the dome of a round part: double-click an edge
     round it: the whole ring of edges round the part. Shift+double-click adds
     another. Ctrl+Alt+click: the ring of upright edges.

@@ -59,9 +59,6 @@ cargo run --release -p ldps-app -- path/to/part.dat
     tilted; a standard view puts it upright again;
   - the wheel zooms towards the mouse.
 
-  The sidebar (T, or the tabs on the right edge) floats over the view as in
-  Blender; drag its left edge to change its width.
-
   Settings > Mouse and picking can switch to right-drag orbiting. Then Alt+left-drag also
   orbits and middle-drag pans. Help > Keyboard shortcuts lists everything.
 - **Numpad views, as in Blender:**
@@ -139,8 +136,8 @@ cargo run --release -p ldps-app -- path/to/part.dat
   specifies: quads split on the 1-3 diagonal, BFC with mirrored matrices,
   INVERTNEXT and NOCLIP, uncertified faces two-sided, colours 16 and 24
   inherited, and conditional lines tested on the GPU every frame. Edge and
-  conditional lines each have a thickness of their own (Settings > 3D view, or
-  Display in the sidebar's View tab), and conditional lines are drawn in their LDraw
+  conditional lines each have a thickness of their own (Settings > 3D view, which
+  also has the field of view), and conditional lines are drawn in their LDraw
   colour, like edge lines (Settings can give them a colour of their own). View menu:
   wireframe (Z: the sides of every face plus edge and conditional lines), every
   conditional line (Shift+C), BFC colours (B), red back faces with
@@ -172,7 +169,8 @@ cargo run --release -p ldps-app -- path/to/part.dat
 - **Select modes:** Vertex, Edge and Face (keys 1–3), as in any 3D program,
   Subfiles (type 1 references, key 7, next to Face), then the LDraw line
   types 2 (edge lines) and 5 (conditional lines) (keys 4 and 5), and
-  Everything (6). Face mode takes only triangles and quads. An edge is any side of a triangle or quad, or any
+  Everything (6). Face mode takes only triangles and quads, also single ones
+  inside subfiles (see "Faces inside subfiles" below). An edge is any side of a triangle or quad, or any
   line. Picking it selects its two vertices, so Move carries both, and the
   faces and lines that share them follow. Selected edges are drawn bold.
 - **Move, rotate and scale** as in Blender:
@@ -276,9 +274,6 @@ cargo run --release -p ldps-app -- path/to/part.dat
   every one, so hidden ones can be picked); face mode puts a dot in the middle
   of every triangle and quad.
 - **Axis gizmo** in the top-right corner: click an axis to look along it.
-- **Vertex window:** selecting vertices shows a floating box below the gizmo
-  with X, Y and Z (the middle point for several). Enter or a drag moves them.
-  With one vertex it says how many lines use it; with two, their distance.
 - **Subfile vertices:** in vertex mode the corners drawn by subfiles, library
   files and primitives included, show as hollow rings. With editing in place
   (Tab) on they can be picked to measure, build faces from or fit primitives
@@ -405,6 +400,17 @@ Every 3D edit is written back to the text as line edits and is one undo step
 - **Modes:** 1 vertices, 2 edges, 3 faces, 7 subfiles, 4 edge lines,
   5 conditional lines, 6 everything. Shift+click adds or takes off, a left-drag
   box selects in every mode, Esc clears.
+- **Faces inside subfiles**, library files and primitives included: in Face
+  mode (3) a click selects the single face a subfile draws; in modes 4 and 5
+  its edge and conditional lines. Shift+click adds or takes off, L takes all
+  of that kind in the subfile, and a box takes them when it holds nothing of
+  the file itself. The subfile never changes. With them selected:
+  - Ctrl+C copies them, placed, coloured and wound as the subfile draws them;
+  - Ctrl+D, or **Copy into the part** in the Selection panel, puts the copies
+    straight in the file, selected;
+  - Isecalc works on just those faces.
+  In Subfiles mode (7) and Everything (6) a click takes the subfile whole. With
+  Edit subfiles in place on (Tab), a click on a subfile of your own edits it.
 - **Selecting as in Blender** (the Select menu):
   - **Clicks:** a double-click or Alt+click on an edge selects its loop (in
     edge and vertex modes); Shift adds it, Ctrl+Alt+click selects the ring.
@@ -451,9 +457,16 @@ Every 3D edit is written back to the text as line edits and is one undo step
   split it" also splits the faces and lines along that edge at the new
   point (a quad becomes a quad and a triangle), so no T-junction is left.
   Faces that collapse are left for the checker. Each is one undo step.
-- **Selection panel:** numeric move, rotate, scale and mirror about the
-  selection centre, and exact vertex coordinates. Mirroring flips polygon
-  winding to keep BFC; subfile references need no change.
+- **Selection panel** (T shows and hides it, with the other tabs beside it):
+  - what is selected, and how many lines use the selected vertices;
+  - X, Y and Z of a vertex, or of the middle of several vertices, faces or
+    subfiles. Enter, Tab or a drag moves them there; Esc leaves them. With two
+    vertices it also shows their distance. Vertices of subfiles are read-only;
+  - the selected subfiles, each with a button that opens it, and the colour,
+    with a button to the Colours panel;
+  - move, rotate, scale and mirror by numbers, about the selection's middle or
+    the 3D cursor. Mirroring flips polygon winding to keep BFC; subfile
+    references need no change.
 
 ### Primitives
 
@@ -574,8 +587,8 @@ only new points.
 
 - **Isecalc:** edge lines where the selected faces pass through each other or
   other faces, without cutting anything. Faces inside subfiles and primitives
-  count too: select a face of the file itself, there is no need to select the
-  other one. The lines go in the file, the subfile stays as it is, and edge
+  count too: select a face of the file itself, or single faces inside a
+  primitive (Face mode); there is no need to select the other one. The lines go in the file, the subfile stays as it is, and edge
   lines that are there already are not added again.
 - **Ytruder:** extrudes the selected edge lines into faces along X, Y or Z: by
   a distance, down to a plane, or to their mirror image across a plane.

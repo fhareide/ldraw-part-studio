@@ -595,9 +595,9 @@ impl App {
                 let l = &self.doc.lines[i];
                 matches!(l.kind, Kind::Tri(_) | Kind::Quad(_) | Kind::Line(_)) && l.kind.vertices().iter().all(|v| set.contains(v))
             });
-            self.sel = super::tools::Selection { lines: lines.collect(), verts: vec![] };
+            self.sel = super::tools::Selection { lines: lines.collect(), ..Default::default() };
         } else {
-            self.sel = super::tools::Selection { lines: Default::default(), verts };
+            self.sel = super::tools::Selection { verts, ..Default::default() };
         }
     }
 }

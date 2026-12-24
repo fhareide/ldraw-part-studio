@@ -132,11 +132,8 @@ pub struct Settings {
     pub snap: bool,
     pub snap_to: SnapTo,
     pub snap_with: SnapWith,
-    /// The 3D view's sidebar (as in Blender), and its tab: 0 Item, 1 Tool, 2 View.
-    pub sidebar: bool,
-    pub sidebar_tab: u8,
-    /// Width of the sidebar floating over the 3D view, in points.
-    pub sidebar_width: f32,
+    /// Field of view of the perspective view, top to bottom, in degrees.
+    pub fov_deg: f32,
     pub line_width: f32,
     pub cond_width: f32,
     pub ortho_views: bool,
@@ -228,9 +225,7 @@ impl Default for Settings {
             snap: true,
             snap_to: SnapTo::default(),
             snap_with: SnapWith::default(),
-            sidebar: true,
-            sidebar_tab: 0,
-            sidebar_width: 250.0,
+            fov_deg: 30.0,
             line_width: 1.5,
             cond_width: 1.5,
             ortho_views: true,

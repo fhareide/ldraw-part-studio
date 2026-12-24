@@ -255,13 +255,51 @@ impl Dock {
         self.tree.tiles.find_pane(&pane).is_some()
     }
 
+    /// Open and not in a hidden column, though its tab may be behind another.
+    pub fn is_shown(&self, pane: Pane) -> bool {
+        let mut at = self.tree.tiles.find_pane(&pane);
+        at.is_some()
+            && std::iter::from_fn(|| {
+                let id = at?;
+                at = self.tree.tiles.parent_of(id);
+                Some(id)
+            })
+            .all(|id| self.tree.is_visible(id))
+    }
+
     /// Open a panel (next to others of its group) and bring it to the front.
     pub fn show(&mut self, pane: Pane) {
         if !self.is_open(pane) {
             self.insert(pane);
             self.changed();
         }
+        // It may be in a column hidden by `hide_column`.
+        let mut at = self.tree.tiles.find_pane(&pane);
+        while let Some(id) = at {
+            if !self.tree.is_visible(id) {
+                self.tree.set_visible(id, true);
+                self.changed();
+            }
+            at = self.tree.tiles.parent_of(id);
+        }
         self.tree.make_active(|_, t| matches!(t, Tile::Pane(p) if *p == pane));
+    }
+
+    /// Whether a panel can be seen: open, not hidden, and its tab in front.
+    pub fn is_front(&self, pane: Pane) -> bool {
+        self.tree.tiles.find_pane(&pane).is_some_and(|id| self.tree.active_tiles().contains(&id))
+    }
+
+    /// Hide a panel with the others in its tabs, to be brought back in the
+    /// same place by `show`. Beside the 3D view or the text, only itself.
+    pub fn hide_column(&mut self, pane: Pane) {
+        let Some(id) = self.tree.tiles.find_pane(&pane) else { return };
+        let with_main = |parent: TileId| {
+            [Pane::View3D, Pane::Text].iter().any(|p| self.tree.tiles.find_pane(p).and_then(|m| self.tree.tiles.parent_of(m)) == Some(parent))
+        };
+        let parent = self.tree.tiles.parent_of(id).filter(|p| !with_main(*p) && matches!(self.tree.tiles.get(*p), Some(Tile::Container(Container::Tabs(_)))));
+        self.tree.set_visible(parent.unwrap_or(id), false);
+        self.changed();
     }
 
     pub fn hide(&mut self, pane: Pane) {
@@ -273,7 +311,7 @@ impl Dock {
     }
 
     pub fn toggle(&mut self, pane: Pane) {
-        if self.is_open(pane) { self.hide(pane) } else { self.show(pane) }
+        if self.is_shown(pane) { self.hide(pane) } else { self.show(pane) }
     }
 
     fn insert(&mut self, pane: Pane) {

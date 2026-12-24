@@ -171,7 +171,8 @@ impl App {
         self.highlight_cache = None;
         self.jump = Some((self.cursor_line, self.cursor_line, false));
         match s.camera {
-            Some(c) => self.viewport.camera = c,
+            // The field of view is a setting, not the tab's.
+            Some(c) => self.viewport.camera = crate::viewport::Camera { fov_y: self.viewport.camera.fov_y, ..c },
             None => self.viewport.reframe(),
         }
         self.rebuild();

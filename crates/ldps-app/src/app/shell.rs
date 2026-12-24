@@ -268,7 +268,7 @@ impl App {
             });
             ui.menu_button("Window", |ui| {
                 for p in Pane::all(self.dock.ws) {
-                    let mut open = self.dock.is_open(p);
+                    let mut open = self.dock.is_shown(p);
                     let closable = p != Pane::View3D;
                     if ui.add_enabled(closable, egui::Checkbox::new(&mut open, p.title())).clicked() {
                         self.dock.toggle(p);

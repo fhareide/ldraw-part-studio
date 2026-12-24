@@ -2702,28 +2702,306 @@ fn a_standard_view_or_turning_it_off_ends_a_free_rotation_upright() {
     assert!(h.app.viewport.camera.pitch <= std::f64::consts::FRAC_PI_2, "the usual orbit stops");
 }
 
-/// Issue 12: the old point is gone after the edit, and so was the selection.
-#[test]
-fn typing_a_coordinate_in_the_item_tab_moves_the_vertex() {
-    let mut h = Harness::new(SQUARE);
-    let v = |x, y, z| Vertex::new(Dec::from_int(x), Dec::from_int(y), Dec::from_int(z));
-    h.app.sel.verts = vec![v(40, 40, 0)];
-    let ctx = egui::Context::default();
-    let frame = |h: &mut Harness, events: Vec<Event>| {
+/// The Selection panel on its own, `width` wide.
+struct Panel {
+    ctx: egui::Context,
+    width: f32,
+    /// How far its contents reached past its right edge.
+    over: f32,
+}
+
+impl Panel {
+    fn new(width: f32) -> Panel {
+        let ctx = egui::Context::default();
+        settings_ui::install_fonts(&ctx);
+        Panel { ctx, width, over: 0.0 }
+    }
+
+    fn frame(&mut self, h: &mut Harness, events: Vec<Event>) {
         h.time += 0.02;
         let raw = egui::RawInput { screen_rect: Some(h.rect), time: Some(h.time), events, ..Default::default() };
-        ctx.run_ui(raw, |ui| h.app.vertex_section(ui)).drop_without_applying_deltas();
-    };
-    let key = |key| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
-    frame(&mut h, vec![]);
-    // Tab goes to the first field, X, with its text selected.
-    frame(&mut h, vec![key(Key::Tab)]);
-    frame(&mut h, vec![]);
-    frame(&mut h, vec![Event::Text("55".into())]);
-    frame(&mut h, vec![key(Key::Enter)]);
-    frame(&mut h, vec![]);
+        let (w, over) = (self.width, &mut self.over);
+        self.ctx
+            .run_ui(raw, |ui| {
+                let room = Rect::from_min_size(pos2(10.0, 10.0), egui::vec2(w, 560.0));
+                let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(room));
+                h.app.selection_ui(&mut ui);
+                *over = ui.min_rect().right() - room.right();
+            })
+            .drop_without_applying_deltas();
+    }
+
+    fn key(&mut self, h: &mut Harness, key: Key) {
+        self.frame(h, vec![Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }]);
+        self.frame(h, vec![]);
+    }
+
+    /// To the X field: past the button that clears the selection.
+    fn focus_x(&mut self, h: &mut Harness) {
+        self.frame(h, vec![]);
+        self.key(h, Key::Tab);
+        self.key(h, Key::Tab);
+    }
+
+    fn text(&mut self, h: &mut Harness, t: &str) {
+        self.frame(h, vec![Event::Text(t.into())]);
+    }
+}
+
+fn int_vertex(x: i64, y: i64, z: i64) -> Vertex {
+    Vertex::new(Dec::from_int(x), Dec::from_int(y), Dec::from_int(z))
+}
+
+/// Issue 12: the old point is gone after the edit, and so was the selection.
+#[test]
+fn typing_a_coordinate_in_the_selection_panel_moves_the_vertex() {
+    let mut h = Harness::new(SQUARE);
+    h.app.sel.verts = vec![int_vertex(40, 40, 0)];
+    let mut p = Panel::new(400.0);
+    p.focus_x(&mut h);
+    p.text(&mut h, "55");
+    p.key(&mut h, Key::Enter);
     assert_eq!(h.body(), ["4 16 0 0 0 40 0 0 55 40 0 0 40 0"]);
-    assert_eq!(h.app.sel.verts, [v(55, 40, 0)], "still selected, to change the next one");
+    assert_eq!(h.app.sel.verts, [int_vertex(55, 40, 0)], "still selected, to change the next one");
+    // Tab applies too, and goes on to Y, which keeps the keyboard.
+    let mut p = Panel::new(400.0);
+    p.focus_x(&mut h);
+    p.text(&mut h, "60,5");
+    p.key(&mut h, Key::Tab);
+    assert_eq!(h.body(), ["4 16 0 0 0 40 0 0 60.5 40 0 0 40 0"]);
+    p.text(&mut h, "30");
+    p.key(&mut h, Key::Enter);
+    assert_eq!(h.body(), ["4 16 0 0 0 40 0 0 60.5 30 0 0 40 0"]);
+    // Esc leaves it as it was.
+    let mut p = Panel::new(400.0);
+    p.focus_x(&mut h);
+    p.text(&mut h, "99");
+    p.key(&mut h, Key::Escape);
+    assert_eq!(h.body(), ["4 16 0 0 0 40 0 0 60.5 30 0 0 40 0"]);
+}
+
+#[test]
+fn a_half_typed_coordinate_is_not_given_to_the_next_selection() {
+    let mut h = Harness::new(SQUARE);
+    h.app.sel.verts = vec![int_vertex(40, 40, 0)];
+    let mut p = Panel::new(400.0);
+    p.focus_x(&mut h);
+    p.text(&mut h, "55");
+    h.app.sel.verts = vec![int_vertex(0, 0, 0)];
+    p.frame(&mut h, vec![]);
+    p.key(&mut h, Key::Enter);
+    p.key(&mut h, Key::Tab);
+    assert_eq!(h.body(), [SQUARE.trim()]);
+}
+
+#[test]
+fn the_position_of_a_face_is_its_middle() {
+    let mut h = Harness::new(SQUARE);
+    h.app.sel.lines = [h.app.doc.lines.len() - 1].into();
+    let mut p = Panel::new(400.0);
+    p.focus_x(&mut h);
+    p.text(&mut h, "30");
+    p.key(&mut h, Key::Enter);
+    assert_eq!(h.body(), ["4 16 10 0 0 50 0 0 50 40 0 10 40 0"]);
+}
+
+#[test]
+fn the_selection_panel_fits_its_room() {
+    let file = "a_very_long_name_for_a_subfile_that_never_fits_in_a_panel.dat";
+    let refs = format!("1 4 -1234.5678 0 0 -1 0 0 0 1 0 0 0 1 {file}\n").repeat(12);
+    let mut h = Harness::new(&format!("{SQUARE}2 24 0 0 0 40 0 0\n0 // a comment\n{refs}"));
+    let n = h.app.doc.lines.len();
+    let first = n - 15;
+    let two = vec![int_vertex(40, 40, 0), int_vertex(0, 0, 0)];
+    let picks: Vec<(Vec<usize>, Vec<Vertex>)> =
+        vec![(vec![], vec![]), (vec![], two[..1].to_vec()), (vec![], two), (vec![first], vec![]), (vec![first + 2], vec![]), ((first..n).collect(), vec![])];
+    for width in [190.0, 260.0, 300.0, 369.0, 372.0, 420.0] {
+        for (lines, verts) in &picks {
+            h.app.sel.lines = lines.iter().copied().collect();
+            h.app.sel.verts = verts.clone();
+            let mut p = Panel::new(width);
+            p.frame(&mut h, vec![]);
+            p.frame(&mut h, vec![]);
+            assert!(p.over <= 0.5, "{} too wide in {width} with {lines:?} {verts:?}", p.over);
+        }
+        let mut h = with_floor("panel");
+        h.app.click_inner(h.app.doc.lines.iter().position(|l| matches!(l.kind, ldps_core::model::Kind::Ref(_))).unwrap(), 0, false);
+        let mut p = Panel::new(width);
+        p.frame(&mut h, vec![]);
+        p.frame(&mut h, vec![]);
+        assert_eq!(h.app.inner_count(), 1);
+        assert!(p.over <= 0.5, "{} too wide in {width} inside a subfile", p.over);
+    }
+}
+
+/// T: hides the panel with the others in its tabs, and brings them back in
+/// the same place; behind another tab, it comes to the front instead.
+#[test]
+fn t_shows_and_hides_the_selection_panel() {
+    let mut h = Harness::new(SQUARE);
+    let front = |h: &Harness, p| h.app.dock.is_front(p);
+    let order = |h: &Harness| serde_json::to_string(&h.app.dock.tree.tiles.find_pane(&Pane::Selection).and_then(|s| h.app.dock.tree.tiles.parent_of(s)).and_then(|t| h.app.dock.tree.tiles.get(t))).unwrap();
+    let before = order(&h);
+    assert!(front(&h, Pane::Selection));
+    h.key(Key::T);
+    assert!(!front(&h, Pane::Selection) && !h.app.dock.is_shown(Pane::Colours));
+    assert!(front(&h, Pane::View3D) && front(&h, Pane::Text));
+    h.key(Key::T);
+    assert!(front(&h, Pane::Selection));
+    assert_eq!(order(&h), before);
+    h.app.dock.show(Pane::Colours);
+    assert!(!front(&h, Pane::Selection));
+    h.key(Key::T);
+    assert!(front(&h, Pane::Selection), "to the front, not hidden");
+    // Any panel of a hidden column brings the column back.
+    h.key(Key::T);
+    h.app.dock.show(Pane::Colours);
+    assert!(front(&h, Pane::Colours) && h.app.dock.is_shown(Pane::Selection));
+}
+
+/// The field of view is a setting: a tab left before it changed gets it too.
+#[test]
+fn the_field_of_view_is_the_same_in_every_tab() {
+    let mut h = Harness::new(SQUARE);
+    h.app.new_tab();
+    let fov = |h: &Harness| h.app.viewport.camera.fov_y.to_degrees();
+    assert!((fov(&h) - 30.0).abs() < 1e-6);
+    h.app.settings.fov_deg = 60.0;
+    h.app.apply_view_settings();
+    assert!((fov(&h) - 60.0).abs() < 1e-6);
+    let other = 1 - h.app.tabs.active;
+    h.app.activate(other);
+    assert!((fov(&h) - 60.0).abs() < 1e-6);
+}
+
+/// Beside the 3D view, hiding the panel does not take the view with it.
+#[test]
+fn hiding_the_selection_panel_keeps_the_3d_view() {
+    let mut h = Harness::new(SQUARE);
+    let t = &mut h.app.dock.tree;
+    let (view, sel) = (t.tiles.find_pane(&Pane::View3D).unwrap(), t.tiles.find_pane(&Pane::Selection).unwrap());
+    let tabs = t.tiles.parent_of(view).unwrap();
+    t.move_tile_to_container(sel, tabs, 1, true);
+    h.app.dock.show(Pane::Selection);
+    h.app.dock.hide_column(Pane::Selection);
+    assert!(h.app.dock.is_shown(Pane::View3D) && !h.app.dock.is_shown(Pane::Selection));
+}
+
+/// A floor of two quads in a subfile (green, placed at Z 5), with an
+/// edge line, and a square of the part itself off to the side.
+fn with_floor(tag: &str) -> Harness {
+    let dir = std::env::temp_dir().join(format!("ldps-inner-{tag}-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("s")).unwrap();
+    let sub = "0 Sub\n0 BFC CERTIFY CCW\n4 16 0 0 0 20 0 0 20 40 0 0 40 0\n4 16 20 0 0 40 0 0 40 40 0 20 40 0\n2 24 0 0 0 40 0 0\n";
+    std::fs::write(dir.join("s").join("sub.dat"), sub).unwrap();
+    let mut h = Harness::new("1 2 0 0 5 1 0 0 0 1 0 0 0 1 s\\sub.dat\n4 16 50 0 0 60 0 0 60 40 0 50 40 0\n");
+    h.app.path = Some(dir.join("test.dat"));
+    h.app.settings.inline_edit = false;
+    h.app.rebuild();
+    h.key(Key::Num3);
+    h
+}
+
+const LEFT: &str = "4 2 0 0 5 20 0 5 20 40 5 0 40 5";
+const RIGHT: &str = "4 2 20 0 5 40 0 5 40 40 5 20 40 5";
+
+#[test]
+fn a_face_inside_a_subfile_is_selected_and_copied() {
+    let mut h = with_floor("copy");
+    let before = h.body();
+    let (left, right, own) = (h.at([10.0, 30.0, 5.0]), h.at([30.0, 30.0, 5.0]), h.at([55.0, 20.0, 0.0]));
+    h.click(left);
+    assert_eq!(h.app.inner_count(), 1);
+    assert!(h.app.sel.lines.is_empty(), "not the whole subfile");
+    assert_eq!(h.app.inner_lit()[0].len(), 2, "both triangles of the quad light up");
+    h.key_with(Key::C, Modifiers::COMMAND);
+    assert_eq!(h.copied.as_deref(), Some(format!("{LEFT}\n").as_str()), "where and in the colour it is drawn");
+    // Shift adds and takes off, also faces of the file itself.
+    h.click_with(right, Modifiers::SHIFT);
+    assert_eq!(h.app.inner_count(), 2);
+    h.click_with(left, Modifiers::SHIFT);
+    h.click_with(own, Modifiers::SHIFT);
+    assert_eq!((h.app.inner_count(), h.app.sel.lines.len()), (1, 1));
+    h.key_with(Key::C, Modifiers::COMMAND);
+    assert_eq!(h.copied.as_deref(), Some(format!("4 16 50 0 0 60 0 0 60 40 0 50 40 0\n{RIGHT}\n").as_str()));
+    // A plain click on the file's own face lets go of it.
+    h.click(h.at([52.0, 37.0, 0.0])); // off the gizmo
+    assert_eq!((h.app.inner_count(), h.app.sel.lines.len()), (0, 1));
+    assert_eq!(h.body(), before, "nothing changed");
+}
+
+#[test]
+fn copies_of_inner_faces_go_in_the_part_and_are_selected() {
+    let mut h = with_floor("dup");
+    h.click(h.at([10.0, 30.0, 5.0]));
+    h.app.run(&egui::Context::default(), Action::Duplicate);
+    assert_eq!(h.body()[1], LEFT);
+    assert_eq!((h.app.inner_count(), h.app.sel.lines.len()), (0, 1), "now the copy is selected");
+    h.app.undo();
+    assert_eq!(h.body().len(), 2);
+}
+
+#[test]
+fn delete_and_move_leave_inner_faces_alone() {
+    let mut h = with_floor("safe");
+    let before = h.body();
+    h.click(h.at([10.0, 30.0, 5.0]));
+    for a in [Action::Delete, Action::Cut, Action::Flip, Action::MirrorX, Action::SnapToGrid] {
+        h.app.run(&egui::Context::default(), a);
+    }
+    assert_eq!(h.body(), before);
+}
+
+#[test]
+fn edge_lines_inside_a_subfile_are_picked_in_their_own_mode() {
+    let mut h = with_floor("edge");
+    h.key(Key::Num4);
+    h.click(h.at([10.0, 0.0, 5.0]));
+    h.key_with(Key::C, Modifiers::COMMAND);
+    assert_eq!(h.copied.as_deref(), Some("2 24 0 0 5 40 0 5\n"));
+    // Subfile mode still takes the subfile whole.
+    h.key(Key::Num7);
+    h.click(h.at([10.0, 30.0, 5.0]));
+    assert_eq!((h.app.inner_count(), h.app.sel.lines.len()), (0, 1));
+}
+
+#[test]
+fn a_box_reaches_inside_subfiles_only_without_own_faces() {
+    let mut h = with_floor("box");
+    h.drag(h.at([2.0, 10.0, 5.0]), h.at([35.0, 30.0, 5.0]));
+    assert_eq!((h.app.inner_count(), h.app.sel.lines.len()), (2, 0));
+    h.drag(h.at([2.0, 10.0, 5.0]), h.at([15.0, 30.0, 5.0]));
+    assert_eq!(h.app.inner_count(), 1);
+    h.drag(h.at([2.0, 10.0, 5.0]), h.at([58.0, 30.0, 0.0]));
+    assert_eq!((h.app.inner_count(), h.app.sel.lines.len()), (0, 1), "the file's own face only");
+}
+
+#[test]
+fn isecalc_on_one_face_inside_a_subfile() {
+    let mut h = with_floor("isecalc");
+    // A slanted face of the part through both faces of the subfile.
+    let mut t = h.app.text.clone();
+    t = t.trim_end().to_string() + "\n4 16 -5 10 0 45 10 0 45 30 10 -5 30 10\n";
+    h.app.set_text(t, false);
+    h.app.rebuild();
+    let line = h.app.doc.lines.iter().position(|l| matches!(l.kind, ldps_core::model::Kind::Ref(_))).unwrap();
+    h.app.click_inner(line, 0, false);
+    h.app.run(&egui::Context::default(), Action::Isecalc);
+    let added: Vec<String> = h.body().into_iter().filter(|l| l.starts_with("2 ")).collect();
+    assert_eq!(added.len(), 1, "{added:?}");
+    let x: Vec<f64> = added[0].split(' ').skip(2).step_by(3).map(|n| n.parse().unwrap()).collect();
+    assert!(x.iter().all(|&x| (-0.01..=20.01).contains(&x)), "only along the selected face: {added:?}");
+    assert_eq!(h.app.inner_count(), 1, "still selected");
+}
+
+#[test]
+fn an_inner_selection_ends_when_its_line_changes() {
+    let mut h = with_floor("stale");
+    h.click(h.at([10.0, 30.0, 5.0]));
+    let t = h.app.text.replace("1 2 0 0 5", "0 // new\n1 2 0 0 5");
+    h.app.set_text(t, false);
+    h.app.tidy_inner();
+    assert_eq!(h.app.inner_count(), 0);
 }
 
 /// Issue 14.

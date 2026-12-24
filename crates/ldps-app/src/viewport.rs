@@ -429,6 +429,8 @@ pub struct Viewport {
     /// X-ray as the faces were last built.
     built_xray: bool,
     selection_key: (u64, Vec<usize>, Vec<u32>, bool),
+    /// Lit too, by place in the mesh: triangles, edge and conditional lines.
+    lit: [HashSet<usize>; 3],
     /// The selection is of lines in the files of `copies` only (a subfile
     /// unfolded in the part's text), not of the file the mesh is built from.
     pub copies_only: bool,
@@ -796,6 +798,7 @@ impl Default for Viewport {
             mesh_version: u64::MAX,
             built_xray: false,
             selection_key: (u64::MAX, vec![], vec![], false),
+            lit: Default::default(),
             copies_only: false,
             radius: 100.0,
             framed: false,
@@ -929,6 +932,14 @@ impl Viewport {
         ViewResult { response, rect, view_proj: vp, eye, forward }
     }
 
+    /// Light up single triangles and lines of the mesh, besides the selection.
+    pub fn set_lit(&mut self, lit: [HashSet<usize>; 3]) {
+        if self.lit != lit {
+            self.lit = lit;
+            self.selection_key.0 = u64::MAX;
+        }
+    }
+
     /// Upload the mesh, the selection highlight and the floor when they
     /// changed, and frame the part the first time.
     pub fn prepare(&mut self, device: &wgpu::Device, mesh: &Mesh, mesh_version: u64, selection: &[usize], copies: &[u32], dark: bool) {
@@ -1010,14 +1021,15 @@ impl Viewport {
                 (!only && source != CONTEXT && selected.contains(&source)) || (copies.contains(&o.owner) && selected.contains(&o.line))
             };
             let flat = corner_normals(mesh, false);
-            let tris = tri_vertices(mesh, &flat, false, |i| hit(mesh.tris[i].source, mesh.tris[i].owner));
+            let tris = tri_vertices(mesh, &flat, false, |i| self.lit[0].contains(&i) || hit(mesh.tris[i].source, mesh.tris[i].owner));
             let hl = [255, 140, 20, 255];
             let lines: Vec<LineInst> = mesh
                 .lines
                 .iter()
-                .filter(|l| hit(l.source, l.owner))
-                .map(|l| l.p)
-                .chain(mesh.conds.iter().filter(|c| hit(c.source, c.owner)).map(|c| [c.p[0], c.p[1]]))
+                .enumerate()
+                .filter(|(i, l)| self.lit[1].contains(i) || hit(l.source, l.owner))
+                .map(|(_, l)| l.p)
+                .chain(mesh.conds.iter().enumerate().filter(|(i, c)| self.lit[2].contains(i) || hit(c.source, c.owner)).map(|(_, c)| [c.p[0], c.p[1]]))
                 .map(|p| LineInst::new(p, hl, HIGHLIGHT))
                 .collect();
             gpu.sel_tris.set(device, &tris, "highlight faces");

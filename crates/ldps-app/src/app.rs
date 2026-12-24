@@ -35,8 +35,10 @@ mod prims;
 mod review;
 mod problems;
 mod inline;
+mod inner;
 pub mod render;
 mod select;
+mod selection_ui;
 mod settings_ui;
 mod shell;
 mod snap;
@@ -372,6 +374,7 @@ impl App {
         o.bfc_back = s.show_bfc_back;
         o.axes = s.show_axes;
         o.face_wires = s.show_face_wires;
+        self.viewport.camera.fov_y = (s.fov_deg as f64).to_radians();
         o.line_width = s.line_width;
         o.cond_width = s.cond_width;
         self.tools.move_adjacent = s.move_adjacent;
@@ -814,13 +817,10 @@ impl App {
             Action::NextCopy => self.mesh.instances.len() > 1,
             Action::OpenSubfile => self.subfile_line().is_some(),
             Action::Delete
-            | Action::Duplicate
-            | Action::Copy
             | Action::Cut
             | Action::SelectConnected
             | Action::SelectSameColour
             | Action::SelectSameType
-            | Action::FrameSelection
             | Action::Move
             | Action::Rotate
             | Action::Scale
@@ -833,6 +833,7 @@ impl App {
             | Action::SplitEdges
             | Action::Subdivide
             | Action::SmoothVertices => has_sel,
+            Action::Copy | Action::Duplicate | Action::FrameSelection => has_sel || !self.sel.inner.is_empty(),
             Action::Merge | Action::MergeLast | Action::MergeAverage => self.sel.verts.len() >= 2,
             Action::MergeNearestVertex | Action::MergeNearestEdge | Action::MergeNearestEdgeSplit | Action::MergeNearestFace => {
                 !self.sel.verts.is_empty()
@@ -869,7 +870,7 @@ impl App {
             Action::ToggleFaceWires => o.face_wires,
             Action::ToggleVertexDots => self.settings.show_vertex_dots,
             Action::ToggleStats => self.settings.show_stats,
-            Action::ToggleSidebar => self.settings.sidebar,
+            Action::ToggleSidebar => self.dock.is_front(Pane::Selection),
             Action::ToggleXray => self.settings.xray,
             Action::ToggleInline => self.settings.inline_edit,
             Action::ToggleSnap => self.settings.snap,
@@ -889,6 +890,7 @@ impl App {
         if self.tools.grab.is_some() && !matches!(a, Action::FrameAll | Action::FrameSelection) {
             return; // finish or cancel the move first
         }
+        self.tidy_inner();
         if !self.enabled(a) {
             return;
         }
@@ -1046,8 +1048,11 @@ impl App {
                 self.save_settings();
             }
             Action::ToggleSidebar => {
-                self.settings.sidebar ^= true;
-                self.save_settings();
+                if self.dock.is_front(Pane::Selection) {
+                    self.dock.hide_column(Pane::Selection);
+                } else {
+                    self.dock.show(Pane::Selection);
+                }
             }
             Action::ToggleStats => {
                 self.settings.show_stats ^= true;

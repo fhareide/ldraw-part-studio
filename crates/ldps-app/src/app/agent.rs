@@ -423,7 +423,7 @@ impl App {
             "xray": self.settings.xray,
             "moving": self.tools.grab.is_some(),
             "drawing": self.tools.draw.on,
-            "selection": {"lines": self.sel.lines.len(), "vertices": self.sel.verts.len(), "selected_lines": lines, "selected_vertices": verts},
+            "selection": {"lines": self.sel.lines.len(), "vertices": self.sel.verts.len(), "inside_subfiles": self.inner_count(), "selected_lines": lines, "selected_vertices": verts},
             "unfolded_lines_lit": self.inline_focus.as_ref().map(|(_, l)| l.iter().map(|x| x + 1).collect::<Vec<_>>()),
             "cursor_line": self.cursor_line + 1,
             "lines": self.doc.lines.len(),

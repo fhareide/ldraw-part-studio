@@ -44,3 +44,13 @@
    - Loops, rings and the boundary loop from the selection.
    - Sharp edges, non-manifold edges, loose geometry, faces by sides,
      Ctrl+click shortest path, checker deselect and random.
+
+## The floating sidebar removed (2026-12-24)
+- It showed the same fields as the docked Selection panel and covered the part,
+  so only the panel is left, redesigned (Claude Design canvas "Part Studio
+  selection sidebar").
+- T hides the panel with the tabs beside it, so the view gets the room, and
+  brings them back in the same place. Behind another tab, it comes to the front.
+- The Tool and View tabs repeated the 3D view's top bar, the menus and
+  Settings. Field of view moved to Settings > 3D view; typing the camera's
+  distance and target is gone.

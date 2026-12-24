@@ -338,9 +338,13 @@ impl App {
             self.status = "Select linked: nothing under the mouse".into();
             return;
         };
+        if let PickHit::Inner(l, k) = hit {
+            return self.all_inner(l, k);
+        }
         let before = self.sel.clone();
         self.sel = Selection::default();
         match hit {
+            PickHit::Inner(..) => {}
             PickHit::Vertex(x) => self.sel.verts = vec![x],
             PickHit::Edge(a, b) => self.sel.verts = vec![a, b],
             PickHit::Line(l) => {
@@ -396,6 +400,7 @@ impl App {
                 self.put_verts(&t, ends, true);
                 true
             }
+            PickHit::Inner(..) => false,
             PickHit::Line(l) => {
                 let (Some(&to), Some(&from)) = (t.face_of_line.get(l), t.face_of_line.get(&self.cursor_line)) else { return false };
                 if !self.sel.lines.contains(&self.cursor_line) {

@@ -147,7 +147,7 @@ actions! {
     ToggleFaceWires: "Wires on faces", "View", k(SHIFT, Key::W);
     ToggleVertexDots: "Dots on all vertices", "View", k(NONE, Key::V);
     ToggleStats: "Statistics", "View", None;
-    ToggleSidebar: "Sidebar", "View", k(NONE, Key::T);
+    ToggleSidebar: "Selection panel", "View", k(NONE, Key::T);
     ToggleXray: "X-ray: pick through faces", "Edit", k(ALT, Key::Z);
     ToggleInline: "Edit subfiles in place", "Edit", k(NONE, Key::Tab);
     ToggleSnap: "Snapping", "Edit", k(SHIFT, Key::Tab);

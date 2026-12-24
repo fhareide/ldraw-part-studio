@@ -47,7 +47,7 @@ const PAGES: [(Page, &str, &str, &str, &str); 11] = [
     (Page::Tools, "Editing", "Geometry tools", "\u{E906}", "What the tools start with."),
 ];
 
-const ICON_X: &str = "\u{E4F6}";
+pub(super) const ICON_X: &str = "\u{E4F6}";
 const ICON_SEARCH: &str = "\u{E30C}";
 const ICON_RESET: &str = "\u{E038}";
 const ICON_UP: &str = "\u{E08E}";
@@ -56,19 +56,19 @@ const ICON_UP: &str = "\u{E08E}";
 
 /// The window's colours, for the dark or the light theme.
 #[derive(Clone, Copy)]
-struct Look {
-    side: Color32,
-    panel: Color32,
-    card: Color32,
-    raised: Color32,
-    sunken: Color32,
-    line: Color32,
-    border: Color32,
-    text: Color32,
-    weak: Color32,
-    faint: Color32,
-    accent: Color32,
-    on_accent: Color32,
+pub(super) struct Look {
+    pub side: Color32,
+    pub panel: Color32,
+    pub card: Color32,
+    pub raised: Color32,
+    pub sunken: Color32,
+    pub line: Color32,
+    pub border: Color32,
+    pub text: Color32,
+    pub weak: Color32,
+    pub faint: Color32,
+    pub accent: Color32,
+    pub on_accent: Color32,
     /// Behind what is chosen: the open page, a segment.
     chosen: Color32,
     ok: Color32,
@@ -89,7 +89,7 @@ fn luminance(c: Color32) -> f32 {
 }
 
 impl Look {
-    fn of(v: &egui::Visuals) -> Look {
+    pub fn of(v: &egui::Visuals) -> Look {
         let picked = v.hyperlink_color;
         let (dark, side) = (v.dark_mode, if v.dark_mode { hex(0x161616) } else { hex(0xeceef0) });
         // On white the accent has to be darker to read.
@@ -136,7 +136,7 @@ impl Look {
     }
 
     /// egui's own controls (fields, numbers, colour buttons) in these colours.
-    fn apply(&self, ui: &mut Ui) {
+    pub fn apply(&self, ui: &mut Ui) {
         let st = ui.style_mut();
         st.text_styles = [
             (TextStyle::Small, inter(11.5)),
@@ -168,11 +168,11 @@ impl Look {
     }
 }
 
-fn inter(size: f32) -> FontId {
+pub(super) fn inter(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("inter".into()))
 }
 
-fn strong(size: f32) -> FontId {
+pub(super) fn strong(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("inter-strong".into()))
 }
 
@@ -217,7 +217,7 @@ fn switch(ui: &mut Ui, k: &Look, on: &mut bool, what: &str) -> Response {
 }
 
 /// Two to four choices side by side; returns the one clicked.
-fn segments(ui: &mut Ui, k: &Look, what: &str, names: &[&str], now: usize) -> Option<usize> {
+pub(super) fn segments(ui: &mut Ui, k: &Look, what: &str, names: &[&str], now: usize) -> Option<usize> {
     let texts: Vec<_> = names.iter().map(|n| ui.painter().layout_no_wrap(n.to_string(), inter(12.0), Color32::PLACEHOLDER)).collect();
     let width = texts.iter().map(|g| g.size().x + 20.0).sum::<f32>() + 4.0;
     let (outer, _) = ui.allocate_exact_size(vec2(width, 28.0), Sense::hover());
@@ -246,7 +246,7 @@ fn segments(ui: &mut Ui, k: &Look, what: &str, names: &[&str], now: usize) -> Op
 }
 
 /// A small button that is only an icon.
-fn icon_button(ui: &mut Ui, k: &Look, glyph: &str, tip: &str, shown: bool) -> bool {
+pub(super) fn icon_button(ui: &mut Ui, k: &Look, glyph: &str, tip: &str, shown: bool) -> bool {
     let (r, resp) = ui.allocate_exact_size(vec2(24.0, 24.0), if shown { Sense::click() } else { Sense::hover() });
     if !shown {
         return false;
@@ -579,6 +579,8 @@ fn view_page(r: &mut Rows, d: &mut Settings) {
         r.num("Main colour", desc, "16 color default", &mut d.main_colour, 0..=511, 0.2, "");
     });
     r.section("In the view", |r| {
+        let desc = "How wide the perspective view sees. A small angle is flatter, like a photo from far away.";
+        r.num("Field of view", desc, "camera angle fov lens perspective", &mut d.fov_deg, 10.0..=120.0, 0.2, "°");
         r.switch("Floor", "A grid of studs (20 LDU) under the part, with its X and Z axes.", "grid", &mut d.show_floor);
         r.switch("Axis gizmo", "", "axes indicator xyz orientation", &mut d.show_axes);
         r.switch("Statistics", "View, file and selection in the corner.", "count", &mut d.show_stats);
@@ -704,7 +706,7 @@ fn copy_page(page: Page, s: &Settings, dst: &mut Settings) {
         }
         Page::Editor => copy!(editor_font_size, editor_line_numbers, editor_highlight_line, editor_group_colours),
         Page::View3D => copy!(
-            show_edges, show_conds, line_width, cond_width, edge_own_colour, edge_colour, cond_own_colour, cond_colour, show_bfc, show_bfc_back,
+            fov_deg, show_edges, show_conds, line_width, cond_width, edge_own_colour, edge_colour, cond_own_colour, cond_colour, show_bfc, show_bfc_back,
             show_face_wires, main_colour, show_floor, show_axes, show_stats, show_vertex_dots, vertex_marker_size, background_dark, background_light,
         ),
         Page::Mouse => copy!(mouse, free_orbit, ortho_views, emulate_numpad, zoom_to_mouse, invert_zoom, pick_radius, xray, inline_edit),

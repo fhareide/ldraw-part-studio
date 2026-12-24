@@ -89,10 +89,25 @@ impl App {
         let p = self.config.precision;
         match a {
             Action::Isecalc => {
-                if let Some(sel) = self.need_selection("Isecalc") {
+                // Selected faces inside subfiles count as faces of the file here.
+                let mut doc = self.doc.clone();
+                let mut sel = self.target_lines();
+                let mut last = sel.last().copied();
+                for (line, faces) in self.inner_selected() {
+                    last = last.max(Some(line));
+                    let n = doc.lines.len();
+                    doc.lines.extend(faces);
+                    sel.extend(n..doc.lines.len());
+                }
+                if sel.is_empty() {
+                    self.need_selection("Isecalc");
+                } else {
                     let (_, faces) = self.surroundings();
                     let (_, lines) = self.tjunction_around();
-                    let r = construct::isecalc(&self.doc, &sel, Surroundings { lines: &lines, faces: &faces }, p);
+                    let mut r = construct::isecalc(&doc, &sel, Surroundings { lines: &lines, faces: &faces }, p);
+                    for e in &mut r.edits {
+                        e.line = last.map_or(self.doc.lines.len(), |l| l + 1).min(self.doc.lines.len());
+                    }
                     self.apply_result("Isecalc", r);
                 }
             }

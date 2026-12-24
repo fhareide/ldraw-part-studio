@@ -7,7 +7,6 @@
 use super::App;
 use super::occlude::{self, Occluder, lerp};
 use super::xform::{self, Handle, Lock, Orient, Xform, affine_about, scale_matrix};
-use crate::actions::Action;
 use crate::viewport::{ViewResult, project, ray};
 use eframe::egui;
 use egui::{Color32, Pos2, Stroke};
@@ -58,6 +57,8 @@ pub struct Selection {
     pub lines: BTreeSet<usize>,
     /// Selected vertices, in the order they were picked.
     pub verts: Vec<Vertex>,
+    /// Faces and lines inside subfiles.
+    pub inner: super::inner::Inner,
 }
 
 impl Selection {
@@ -175,9 +176,8 @@ pub struct ToolState {
     /// primitives too), with the line that references them: they can be
     /// picked to measure or build from, but not moved.
     sub_verts_cache: (u64, Vec<(Vertex, u32)>),
-    /// The floating vertex window: its numbers, and the selection they are for.
-    pub float_edit: [f64; 3],
-    pub float_key: Vec<Vertex>,
+    pub panel: super::selection_ui::SelectionPanel,
+    pub inner: super::inner::InnerCache,
     /// Blender's select tools: loops, similar, by trait.
     pub select: super::select::SelectState,
     /// Bevel under way, and the last one for its box.
@@ -229,8 +229,8 @@ impl Default for ToolState {
             types: ALL_TYPES,
             pending_click: None,
             sub_verts_cache: (u64::MAX, Vec::new()),
-            float_edit: [0.0; 3],
-            float_key: Vec::new(),
+            panel: Default::default(),
+            inner: Default::default(),
             grid: 1.0,
             grab: None,
             gizmo: Some(Xform::Move),
@@ -869,40 +869,48 @@ impl App {
                 let types = self.tools.types;
                 let doc = &self.doc;
                 let ok = |src: u32| doc.lines.get(src as usize).is_some_and(|l| type_mask(&l.kind) & types != 0);
-                let mut near: Vec<(f32, u32, [f64; 3])> = self
+                // Its corners and type too, to find it again inside a subfile.
+                type Found = (u32, Vec<[f64; 3]>, u8);
+                let mut near: Vec<(f32, Found, [f64; 3])> = self
                     .mesh
                     .lines
                     .iter()
-                    .map(|l| (l.p[0], l.p[1], l.source))
-                    .chain(self.mesh.conds.iter().map(|c| (c.p[0], c.p[1], c.source)))
-                    .filter(|l| l.2 != ldps_core::mesh::CONTEXT && ok(l.2))
-                    .filter_map(|(a3, b3, src)| {
+                    .map(|l| (l.p[0], l.p[1], l.source, T_LINES))
+                    .chain(self.mesh.conds.iter().map(|c| (c.p[0], c.p[1], c.source, T_CONDS)))
+                    .filter(|l| l.2 != ldps_core::mesh::CONTEXT && (ok(l.2) || self.picks_inside(l.2, l.3)))
+                    .filter_map(|(a3, b3, src, mask)| {
                         let (a, b) = (project(&v.view_proj, v.rect, a3)?, project(&v.view_proj, v.rect, b3)?);
                         let d = dist_to_segment(pos, a, b);
                         // The point of the line under the mouse, to test whether it is hidden.
                         let ab = b - a;
                         let k = if ab.length_sq() > 0.0 { ((pos - a).dot(ab) / ab.length_sq()).clamp(0.0, 1.0) } else { 0.0 };
-                        (d < line_radius).then_some((d, src, lerp(a3, b3, k as f64)))
+                        (d < line_radius).then_some((d, (src, vec![a3, b3], mask), lerp(a3, b3, k as f64)))
                     })
                     .collect();
                 near.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
                 let occ = (!xray).then(|| Occluder::with_context(&self.mesh, v, self.settings.inline_edit));
                 let near_line = near.into_iter().find(|(_, _, p)| occ.as_ref().is_none_or(|o| o.visible(*p))).map(|(_, s, _)| s);
                 let (o, d) = ray(&v.view_proj, v.rect, pos);
-                let face = if xray {
-                    // The nearest face of a type that is picked, even behind others.
-                    self.mesh
-                        .tris
-                        .iter()
-                        .filter(|t| t.source != ldps_core::mesh::CONTEXT && ok(t.source))
-                        .filter_map(|t| ray_triangle(o.into(), d.into(), &t.p).map(|dist| (dist, t.source)))
-                        .min_by(|a, b| a.0.partial_cmp(&b.0).unwrap())
-                        .map(|(_, s)| s)
+                // The front face only: a face of a type that is not picked does
+                // not let a click through. In X-ray, the nearest face of a type
+                // that is picked, even behind others.
+                let picked = |s: u32| ok(s) || self.picks_inside(s, T_FACES);
+                let face = self
+                    .mesh
+                    .tris
+                    .iter()
+                    .filter(|t| t.source != ldps_core::mesh::CONTEXT && (!xray || picked(t.source)))
+                    .filter_map(|t| ray_triangle(o.into(), d.into(), &t.p).map(|dist| (dist, t)))
+                    .min_by(|a, b| a.0.partial_cmp(&b.0).unwrap())
+                    .filter(|(_, t)| picked(t.source))
+                    .map(|(_, t)| (t.source, t.p.to_vec(), T_FACES));
+                let (src, corners, mask) = near_line.or(face)?;
+                let line = src as usize;
+                if ok(src) {
+                    Some(PickHit::Line(line))
                 } else {
-                    // The front face only: a face of a type that is not picked does not let a click through.
-                    self.mesh.pick(o.into(), d.into()).map(|(s, _)| s).filter(|&s| ok(s))
-                };
-                near_line.or(face).map(|s| PickHit::Line(s as usize))
+                    self.inner_with(line, &corners, mask).map(|k| PickHit::Inner(line, k))
+                }
             }
         }
     }
@@ -1047,6 +1055,10 @@ impl App {
                 }
             }
             EditMode::Primitives => {
+                // The file's own first: a box reaches inside subfiles only when
+                // it holds nothing of the file itself, so that copying a box of
+                // the file's faces does not copy its subfiles' too.
+                let mut own = false;
                 // Where to look for a subfile reference: the middles of what it draws.
                 let mut drawn: std::collections::HashMap<u32, Vec<[f64; 3]>> = Default::default();
                 if occ.is_some() {
@@ -1114,6 +1126,7 @@ impl App {
                         };
                     }
                     if hit {
+                        own = true;
                         if op == BoxOp::Remove {
                             self.sel.lines.remove(&i);
                         } else {
@@ -1121,9 +1134,17 @@ impl App {
                         }
                     }
                 }
+                drop(seen_faces);
+                if !own || op == BoxOp::Remove {
+                    self.box_inner(v, r, &op, touching);
+                }
+                self.keep_inner();
             }
         }
-        self.status = format!("{} line(s), {} vertex(es) selected", self.sel.lines.len(), self.sel.verts.len());
+        self.status = match self.inner_count() {
+            0 => format!("{} line(s), {} vertex(es) selected", self.sel.lines.len(), self.sel.verts.len()),
+            n => format!("{} line(s) selected, and {n} inside subfiles", self.sel.lines.len()),
+        };
     }
 
     /// Mouse and keyboard in the 3D view, then the overlay on top of it.
@@ -1405,12 +1426,15 @@ impl App {
                         let len = DVec3::from(a.f()).distance(DVec3::from(b.f()));
                         self.status = format!("Edge {} {} {} – {} {} {} (length {len:.3})", a.x, a.y, a.z, b.x, b.y, b.z);
                     }
+                    Some(PickHit::Inner(l, k)) => self.click_inner(l, k, ctrl || shift),
                     Some(PickHit::Line(l)) => {
                         if ctrl || shift {
                             if !self.sel.lines.remove(&l) {
                                 self.sel.lines.insert(l);
                             }
+                            self.keep_inner();
                         } else {
+                            self.sel.inner = Default::default();
                             self.sel.lines = [l].into();
                             // Show the line, but keep the keyboard for the 3D view.
                             self.jump = Some((l, l, false));
@@ -1637,96 +1661,6 @@ impl App {
         self.gizmo(ui, v);
     }
 
-    /// The Selection panel: what is selected, exact vertex coordinates, and
-    /// numeric transforms.
-    pub(super) fn selection_ui(&mut self, ui: &mut egui::Ui) {
-        // A number field; true when Enter was pressed in it (which applies it).
-        let drag = |ui: &mut egui::Ui, v: &mut f64| {
-            let r = ui.add(egui::DragValue::new(v).speed(0.1).max_decimals(4));
-            r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
-        };
-        ui.label(format!("{} line(s), {} vertex(es) selected", self.sel.lines.len(), self.sel.verts.len()));
-        if !self.sel.verts.is_empty() {
-            ui.add_space(4.0);
-            // Read, not changed, in Review mode.
-            ui.add_enabled_ui(!self.reviewing(), |ui| self.vertex_section(ui));
-        }
-        // No transforms in Review mode.
-        if !self.reviewing() {
-        ui.separator();
-        ui.strong("Transform");
-        ui.label(
-            egui::RichText::new("Acts on selected vertices, or else on selected lines. Pivot: centre of the selection. Enter applies.")
-                .weak(),
-        );
-        // One row each, its label a fixed width; the fields and Apply wrap
-        // in a narrow panel (a grid would size its rows a frame late).
-        let label = |ui: &mut egui::Ui, text: &str| {
-            ui.add_sized([52.0, ui.spacing().interact_size.y], egui::Label::new(text));
-        };
-        ui.spacing_mut().item_spacing.y = 6.0;
-        {
-            let enter = ui
-                .horizontal_wrapped(|ui| {
-                    label(ui, "Move");
-                    let mut enter = false;
-                    for v in &mut self.tools.move_by {
-                        enter |= drag(ui, v);
-                    }
-                    ui.button("Apply").clicked() || enter
-                })
-                .inner;
-            if enter {
-                let d = self.tools.move_by;
-                self.apply_transform("Move", |_| Affine::translation(d));
-            }
-            let enter = ui.horizontal_wrapped(|ui| {
-                label(ui, "Rotate");
-                for (a, n) in [(Axis::X, "X"), (Axis::Y, "Y"), (Axis::Z, "Z")] {
-                    ui.selectable_value(&mut self.tools.rotate_axis, a, n);
-                }
-                let enter = drag(ui, &mut self.tools.rotate_deg);
-                ui.label("°");
-                ui.button("Apply").clicked() || enter
-            });
-            if enter.inner {
-                let (a, deg) = (self.tools.rotate_axis, self.tools.rotate_deg);
-                self.apply_transform("Rotate", |c| Affine::rotation(a, deg, c));
-            }
-            let enter = ui
-                .horizontal_wrapped(|ui| {
-                    label(ui, "Scale");
-                    drag(ui, &mut self.tools.scale_by) | ui.button("Apply").clicked()
-                })
-                .inner;
-            if enter {
-                let s = self.tools.scale_by;
-                self.apply_transform("Scale", |c| Affine::scale([s; 3], c));
-            }
-            ui.horizontal_wrapped(|ui| {
-                label(ui, "Mirror");
-                for (a, n) in [(Action::MirrorX, "X"), (Action::MirrorY, "Y"), (Action::MirrorZ, "Z")] {
-                    if ui.button(n).clicked() {
-                        self.queue(a);
-                    }
-                }
-            });
-        }
-        }
-        let counts = self.selection_counts();
-        if !counts.is_empty() {
-            ui.separator();
-            ui.strong("Selected");
-            egui::Grid::new("sel-counts").num_columns(2).spacing([16.0, 4.0]).show(ui, |ui| {
-                for (what, n) in counts {
-                    ui.label(what);
-                    ui.label(egui::RichText::new(n.to_string()).monospace());
-                    ui.end_row();
-                }
-            });
-        }
-    }
-
     /// How many vertices, edges, faces and subfiles are selected (only the
     /// kinds there are), for the Selection panel.
     pub(super) fn selection_counts(&self) -> Vec<(&'static str, usize)> {
@@ -1845,6 +1779,9 @@ impl App {
 
     pub(super) fn duplicate_selection(&mut self) {
         let lines = with_inverts(&self.doc, &self.target_lines());
+        if lines.is_empty() {
+            return self.copy_inner_here();
+        }
         let Some(&last) = lines.iter().next_back() else { return };
         let copies: Vec<String> = lines.iter().map(|&i| self.doc.lines[i].raw.clone()).collect();
         let n = copies.len();
@@ -1872,8 +1809,11 @@ impl App {
     }
 
     /// Bounding box of the selection, for framing it.
-    pub(super) fn selection_box(&self) -> Option<([f64; 3], [f64; 3])> {
+    pub(super) fn selection_box(&mut self) -> Option<([f64; 3], [f64; 3])> {
         let mut pts: Vec<[f64; 3]> = self.sel.verts.iter().map(|v| v.f()).collect();
+        for (_, lines) in self.inner_selected() {
+            pts.extend(lines.iter().flat_map(|l| l.kind.vertices()).map(|v| v.f()));
+        }
         for &i in &self.target_lines() {
             match &self.doc.lines[i].kind {
                 Kind::Ref(r) => pts.push(r.pos.f()),
@@ -1891,7 +1831,7 @@ impl App {
     }
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum BoxOp {
+pub(super) enum BoxOp {
     Replace,
     Add,
     Remove,
@@ -1901,6 +1841,9 @@ pub(super) enum PickHit {
     Vertex(Vertex),
     Edge(Vertex, Vertex),
     Line(usize),
+    /// A face or line inside the subfile on this line, by its place in what
+    /// the subfile draws.
+    Inner(usize, usize),
 }
 
 /// Whether a screen polygon and a rectangle overlap: a corner of one inside

@@ -10,9 +10,10 @@ use crate::decimal::Dec;
 use crate::edit::{invert_line, with_inverts};
 use crate::geometry::{V3, cross, dot, len, sub};
 use crate::model::{Document, Kind, Line, SubfileRef, TextEdit, Vertex, format_kind};
-use crate::round::Precision;
+use crate::round::{Precision, round_vertex};
 use crate::tools::{EdgerOptions, RectifierOptions, Surroundings, ToolResult, crossings_around, edger, face_crossings, insert_point, new_vertex, rectify};
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::rc::Rc;
 
 type QKey = [i64; 3];
 
@@ -668,7 +669,9 @@ fn dec(v: f64, places: u32) -> Dec {
 /// header lines are left out. Subfile references inside stay references.
 pub fn inline_lines(r: &SubfileRef, colour: &str, invert: bool, sub: &Document, p: Precision) -> Vec<String> {
     let xf = Xf::of(r);
-    let flip_all = (xf.det() < 0.0) != invert;
+    let turned = (xf.det() < 0.0) != invert;
+    // A file wound clockwise comes out counter-clockwise, as parts are.
+    let mut flip_all = turned;
     let mut out = vec![];
     let mut invert_next = false;
     let pick = |c: &str| if c == "16" { colour.to_string() } else { c.to_string() };
@@ -680,10 +683,15 @@ pub fn inline_lines(r: &SubfileRef, colour: &str, invert: bool, sub: &Document, 
         let inv = std::mem::take(&mut invert_next);
         match &l.kind {
             Kind::Comment(_) => {
-                if let Some(("BFC", rest)) = l.kind.meta()
-                    && rest.split_whitespace().any(|w| w == "INVERTNEXT")
-                {
-                    invert_next = true;
+                if let Some(("BFC", rest)) = l.kind.meta() {
+                    for w in rest.split_whitespace() {
+                        match w {
+                            "INVERTNEXT" => invert_next = true,
+                            "CW" => flip_all = !turned,
+                            "CCW" => flip_all = turned,
+                            _ => {}
+                        }
+                    }
                 }
             }
             Kind::Ref(inner) => {
@@ -720,6 +728,41 @@ pub fn inline_lines(r: &SubfileRef, colour: &str, invert: bool, sub: &Document, 
             Kind::Helper(q) => out.push(format_kind("", &Kind::Helper(q.map(|x| v(&x))))),
             Kind::Empty | Kind::Invalid(_) => {}
         }
+    }
+    out
+}
+
+/// Everything the subfile on line `at` of `doc` draws, at any depth, as lines
+/// for `doc`: placed, coloured and wound as [`inline_lines`] does, with no
+/// references left. `file` finds a subfile by the name in its line.
+pub fn drawn_lines(doc: &Document, at: usize, file: &mut dyn FnMut(&str) -> Option<Rc<Document>>, p: Precision) -> Vec<Line> {
+    fn expand(doc: &Document, at: usize, file: &mut dyn FnMut(&str) -> Option<Rc<Document>>, depth: u32, out: &mut Vec<Line>) {
+        // Rounded only at the end, not at every depth.
+        const FINE: Precision = Precision { coords: 9, matrix: 9 };
+        let Some(Line { kind: Kind::Ref(r), colour_raw, .. }) = doc.lines.get(at) else { return };
+        let Some(sub) = file(&r.file).filter(|_| depth < 30) else { return };
+        let invert = at > 0 && matches!(doc.lines[at - 1].kind.meta(), Some(("BFC", rest)) if rest.contains("INVERTNEXT"));
+        let inside = Document::parse(&inline_lines(r, colour_raw, invert, &sub, FINE).join("\n"));
+        for (i, l) in inside.lines.iter().enumerate() {
+            match &l.kind {
+                Kind::Ref(_) => expand(&inside, i, file, depth + 1, out),
+                k if k.is_geometry() => out.push(l.clone()),
+                _ => {}
+            }
+        }
+    }
+    let mut out = vec![];
+    expand(doc, at, file, 0, &mut out);
+    for l in &mut out {
+        let v = |q: &Vertex| round_vertex(q, p.coords, [true; 3]);
+        let kind = match &l.kind {
+            Kind::Line(q) => Kind::Line(q.map(|x| v(&x))),
+            Kind::Cond(q) => Kind::Cond(q.map(|x| v(&x))),
+            Kind::Tri(q) => Kind::Tri(q.map(|x| v(&x))),
+            Kind::Quad(q) => Kind::Quad(q.map(|x| v(&x))),
+            _ => continue,
+        };
+        *l = Line::parse(&format_kind(&l.colour_raw, &kind));
     }
     out
 }
@@ -1208,6 +1251,24 @@ mod tests {
         let out = run(t, &r.edits);
         assert_eq!(out.lines().filter(|l| l.starts_with("3 ")).count(), 2, "{out}\n{}", r.summary);
         assert!(!out.contains("5 0 5"), "{out}");
+    }
+
+    #[test]
+    fn drawn_lines_go_all_the_way_down() {
+        let mut files = |name: &str| {
+            Some(Rc::new(Document::parse(match name {
+                "outer.dat" => "0 BFC CERTIFY CCW\n2 24 0 0 0 1 0 0\n0 BFC INVERTNEXT\n1 16 0 0 5 1 0 0 0 1 0 0 0 1 inner.dat\n",
+                "inner.dat" => "0 BFC CERTIFY CW\n3 16 0 0 0 1 0 0 0 0 1\n3 2 0 0 0 1 0 0 0 0 1\n",
+                _ => return None,
+            })))
+        };
+        let doc = Document::parse("1 4 10 0 0 0.33333 0 0 0 1 0 0 0 1 outer.dat\n1 4 0 0 0 1 0 0 0 1 0 0 0 1 gone.dat\n");
+        let raw = |at, files: &mut dyn FnMut(&str) -> Option<Rc<Document>>| -> Vec<String> {
+            drawn_lines(&doc, at, files, Precision::default()).into_iter().map(|l| l.raw).collect()
+        };
+        // Clockwise and inverted: the two cancel out.
+        assert_eq!(raw(0, &mut files), ["2 24 10 0 0 10.3333 0 0", "3 4 10 0 5 10.3333 0 5 10 0 6", "3 2 10 0 5 10.3333 0 5 10 0 6"]);
+        assert!(raw(1, &mut files).is_empty());
     }
 
     #[test]

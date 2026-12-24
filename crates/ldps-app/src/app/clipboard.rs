@@ -65,16 +65,18 @@ impl App {
     pub(super) fn copy_selection(&mut self, ctx: &egui::Context, cut: bool) {
         let lines = self.clip_lines();
         let what = if cut { "Cut" } else { "Copy" };
-        if lines.is_empty() {
+        // Out of a subfile things can be copied, not cut.
+        let inner: Vec<String> = if cut { vec![] } else { self.inner_selected().into_iter().flat_map(|(_, l)| l).map(|l| l.raw + "\n").collect() };
+        if lines.is_empty() && inner.is_empty() {
             self.status = format!("{what}: select something first");
             return;
         }
-        ctx.copy_text(copy_text(&self.doc, &lines));
+        ctx.copy_text(copy_text(&self.doc, &lines) + &inner.concat());
         if cut {
             self.commit_edits(&ldps_core::edit::delete_lines(&lines), "Cut");
             self.sel = Default::default();
         }
-        self.status = format!("{what}: {} line(s) on the clipboard", lines.len());
+        self.status = format!("{what}: {} line(s) on the clipboard", lines.len() + inner.len());
     }
 
     pub(super) fn paste_action(&mut self, ctx: &egui::Context) {

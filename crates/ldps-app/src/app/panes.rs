@@ -178,13 +178,8 @@ impl App {
         egui::Frame::NONE.inner_margin(egui::Margin::symmetric(6, 3)).show(ui, |ui| {
             self.view_header(ui);
         });
-        // Blender-style sidebar: tabs on the right edge, the panel beside them.
-        egui::Panel::right("ldps-view-tabs")
-            .resizable(false)
-            .exact_size(24.0)
-            .frame(egui::Frame::NONE.fill(ui.visuals().panel_fill))
-            .show(ui, |ui| self.sidebar_tabs(ui));
         let mut selected: Vec<usize> = self.sel.lines.iter().copied().collect();
+        self.light_inner();
         // Each select mode shows what it picks more clearly (as Blender does).
         {
             use super::tools::{ALL_TYPES, EditMode, T_CONDS, T_LINES};
@@ -228,7 +223,6 @@ impl App {
         self.agent.view = Some((view.view_proj, view.rect));
         self.view_interaction(ui, &view);
         self.context_strip(ui, view.rect);
-        self.floating_sidebar(ui, view.rect);
         self.last_tool_box(ui, view.rect);
         self.last_select_box(ui, view.rect);
         self.last_bevel_box(ui, view.rect);
