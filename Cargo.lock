@@ -1799,7 +1799,7 @@ dependencies = [
 
 [[package]]
 name = "ldps-app"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "base64",
  "bytemuck",
@@ -1829,7 +1829,7 @@ dependencies = [
 
 [[package]]
 name = "ldps-cli"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "clap",
  "ldps-core",
@@ -1842,7 +1842,7 @@ dependencies = [
 
 [[package]]
 name = "ldps-core"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "rustc-hash 2.1.4",
  "serde",
