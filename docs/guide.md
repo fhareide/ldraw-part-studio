@@ -576,7 +576,9 @@ only new points.
 - **Conditional lines of a minifig head:** adds only those a head lacks, and no
   edge lines, whatever the file is called. The head's top must be at the origin,
   as in the library. Each line is as long as its fold, and lines the subfiles
-  draw already are not repeated.
+  draw already are not repeated. Where flat faces meet a curved primitive, the
+  primitive's own last line covers only its side of the fold, so the
+  complementary line is added there. The Edger does the same on a head.
 - **Unificator:** merges vertices closer than a tolerance onto the cleanest
   value of each group, and removes lines that collapse.
 - **Rectifier:** joins flat neighbouring triangles of the same colour into

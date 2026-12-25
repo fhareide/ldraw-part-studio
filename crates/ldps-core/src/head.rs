@@ -156,11 +156,44 @@ struct Side {
     wanted: bool,
 }
 
+/// Which of a fold's two sides a conditional line along it covers.
+///
+/// A line shows while both its control points are on the same side of it, so
+/// it has to reach to the face on each side. The last line of a curved
+/// primitive reaches only halfway: its outer control point is on the curve's
+/// tangent, as the next primitive would have a line for the other half. With
+/// plain faces beside the primitive that half is missing. Any other control
+/// point is taken as good, also one that is somewhat off its face.
+fn covered(f: &Fold, controls: [V3; 2]) -> [bool; 2] {
+    let d = sub(f.b, f.a);
+    // The direction away from the fold, straight across it.
+    let across = |p: V3| {
+        let w = sub(p, f.a);
+        let t = dot(w, d) / dot(d, d);
+        let w: V3 = std::array::from_fn(|k| w[k] - d[k] * t);
+        let l = len(w);
+        (l > 1e-6).then(|| w.map(|x| x / l))
+    };
+    let [Some(s0), Some(s1)] = f.c.map(across) else { return [true; 2] };
+    let out: V3 = std::array::from_fn(|k| -s0[k] - s1[k]);
+    let l = len(out);
+    let height = |w: V3| (dot(w, out) / l).clamp(-1.0, 1.0).asin();
+    // The faces are this far below the tangent.
+    let drop = -height(s0);
+    let mut covered = [true; 2];
+    for w in controls.into_iter().filter_map(across) {
+        let side = (dot(w, s1) > dot(w, s0)) as usize;
+        covered[side] &= height(w).abs() > drop / 2.0;
+    }
+    covered
+}
+
 /// Add the conditional lines that a minifig head lacks: only those on the
 /// folds of the plain head, whatever is printed on it, each as long as it
 /// can be. Lines that are there already, also as edge lines or in subfiles,
-/// are not repeated. A fold needs a face on both sides, at least one of them
-/// in scope.
+/// are not repeated, unless they cover only one side of the fold (see
+/// [`covered`]). A fold needs a face on both sides, at least one of them in
+/// scope.
 pub fn head_lines(doc: &Document, scope: Scope, around: Surroundings, p: Precision) -> ToolResult {
     let folds = folds();
     let mut sides: Vec<Vec<Side>> = folds.iter().map(|_| vec![]).collect();
@@ -208,14 +241,17 @@ pub fn head_lines(doc: &Document, scope: Scope, around: Surroundings, p: Precisi
     }
 
     let own = doc.lines.iter().filter_map(|l| match &l.kind {
-        Kind::Line([a, b]) | Kind::Cond([a, b, _, _]) => Some([a.f(), b.f()]),
+        Kind::Line([a, b]) => Some(([a.f(), b.f()], None)),
+        Kind::Cond([a, b, c, d]) => Some(([a.f(), b.f()], Some([c.f(), d.f()]))),
         _ => None,
     });
-    let mut have: Vec<Vec<(f64, f64)>> = folds.iter().map(|_| vec![]).collect();
-    for s in around.lines.iter().copied().chain(own) {
+    let subfiles = around.lines.iter().map(|s| (*s, None)).chain(around.conds.iter().map(|&[a, b, c, d]| ([a, b], Some([c, d]))));
+    // From where to where each line runs, and the sides it covers.
+    let mut have: Vec<Vec<(f64, f64, [bool; 2])>> = folds.iter().map(|_| vec![]).collect();
+    for (s, controls) in subfiles.chain(own) {
         for (j, f) in folds.iter().enumerate() {
             if let Some((from, to, _)) = along(f, s) {
-                have[j].push((from, to));
+                have[j].push((from, to, controls.map_or([true; 2], |c| covered(f, c))));
             }
         }
     }
@@ -234,7 +270,7 @@ pub fn head_lines(doc: &Document, scope: Scope, around: Surroundings, p: Precisi
             let here = || sides[j].iter().filter(|s| s.from < m && m < s.to);
             let missing = (0..2).all(|k| here().any(|s| s.side == k))
                 && here().any(|s| s.wanted)
-                && !have[j].iter().any(|h| h.0 < m && m < h.1);
+                && (0..2).any(|k| !have[j].iter().any(|h| h.0 < m && m < h.1 && h.2[k]));
             // Gaps smaller than the tolerance are rounding, not gaps.
             match runs.last_mut() {
                 Some(r) if missing && w[0] - r.1 < TOL => r.1 = w[1],
@@ -361,11 +397,33 @@ mod tests {
         let text = patch(4..5, 0..2, false);
         let [a, b] = [at(1, rings()[4]), at(1, rings()[5])];
         // An edge line in a subfile covers it all, or half of it.
-        assert!(conds(&run(&text, Surroundings { lines: &[[a, b]], faces: &[] })).is_empty());
+        assert!(conds(&run(&text, Surroundings { lines: &[[a, b]], conds: &[], faces: &[] })).is_empty());
         let half = [a[0], 10.0, a[2]];
-        let out = run(&text, Surroundings { lines: &[[a, half]], faces: &[] });
+        let out = run(&text, Surroundings { lines: &[[a, half]], conds: &[], faces: &[] });
         assert_eq!(conds(&out).len(), 1);
         assert!(conds(&out)[0].contains(" 10 ") && conds(&out)[0].contains(" 17 "), "{out}");
+    }
+
+    #[test]
+    fn a_primitives_last_line_covers_one_side() {
+        // Issue 11: plain faces beside a 1-8cyli, whose own last line has a
+        // control point on the tangent, (.4142, 1) for the corner at 45.
+        let r = rings();
+        let [a, b] = [at(2, r[4]), at(2, r[5])];
+        let t = 0.4142 * 13.0;
+        let [left, right] = [[t, r[4].0, -13.0], [13.0, r[4].0, -t]];
+        let text = patch(4..5, 1..3, false);
+        let count = |conds: &[[V3; 4]]| {
+            let out = run(&text, Surroundings { conds, ..Default::default() });
+            assert_eq!(run(&out, Surroundings { conds, ..Default::default() }), out, "a second run adds nothing");
+            self::conds(&out).len()
+        };
+        let (from_left, from_right) = ([a, b, at(1, r[4]), right], [a, b, at(3, r[4]), left]);
+        assert_eq!(count(&[from_left]), 1);
+        assert_eq!(count(&[from_right]), 1);
+        // Two primitives side by side cover it together, a full line alone.
+        assert_eq!(count(&[from_left, from_right]), 0);
+        assert_eq!(count(&[[b, a, at(3, r[4]), at(1, r[4])]]), 0);
     }
 
     #[test]
@@ -374,7 +432,7 @@ mod tests {
         assert!(conds(&run(&text, Surroundings::default())).is_empty());
         let r = rings();
         let tri = [at(1, r[4]), at(2, r[4]), at(1, r[5])];
-        assert_eq!(conds(&run(&text, Surroundings { lines: &[], faces: &[tri] })).len(), 1);
+        assert_eq!(conds(&run(&text, Surroundings { lines: &[], conds: &[], faces: &[tri] })).len(), 1);
         let d = Document::parse(&patch(4..5, 0..4, false));
         let r = head_lines(&d, Some(&[0].into()), Surroundings::default(), Precision::default());
         assert_eq!(r.edits[0].insert.len(), 1);

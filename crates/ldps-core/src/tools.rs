@@ -14,6 +14,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 /// Which lines a tool acts on: `None` means the whole document.
 /// Line segments, for example the edges around a scope.
 pub type Segments = Vec<[[f64; 3]; 2]>;
+/// Conditional lines: their two ends, then their two control points.
+pub type CondLines = Vec<[[f64; 3]; 4]>;
 /// Triangles, for example the faces around a scope.
 pub type Triangles = Vec<[[f64; 3]; 3]>;
 
@@ -100,8 +102,10 @@ struct EdgeUse {
 /// usually everything that referenced subfiles draw.
 #[derive(Clone, Copy, Default)]
 pub struct Surroundings<'a> {
-    /// Edge and conditional lines that already exist.
+    /// Edge lines that already exist.
     pub lines: &'a [[V3; 2]],
+    /// Conditional lines that already exist, with their control points.
+    pub conds: &'a [[V3; 4]],
     /// Faces (as triangles) that neighbour the document's faces.
     pub faces: &'a [[V3; 3]],
 }
@@ -112,7 +116,9 @@ pub struct Surroundings<'a> {
 /// edge where a face meets a primitive is judged by its real fold, and lines
 /// that already exist there are not drawn twice.
 pub fn edger(doc: &Document, scope: Scope, around: Surroundings, opts: EdgerOptions, p: Precision) -> ToolResult {
-    let mut have: HashSet<(QKey, QKey)> = around.lines.iter().map(|s| edge_key(s[0], s[1])).collect();
+    let mut existing: Vec<[V3; 2]> = around.lines.to_vec();
+    existing.extend(around.conds.iter().map(|c| [c[0], c[1]]));
+    let mut have: HashSet<(QKey, QKey)> = existing.iter().map(|s| edge_key(s[0], s[1])).collect();
     for l in &doc.lines {
         if let Kind::Line([a, b]) | Kind::Cond([a, b, _, _]) = &l.kind {
             have.insert(edge_key(a.f(), b.f()));
@@ -142,7 +148,6 @@ pub fn edger(doc: &Document, scope: Scope, around: Surroundings, opts: EdgerOpti
     }
     // Lines and face edges often meet at T-junctions: one long edge along
     // several shorter ones. Find those by overlap, not only by end points.
-    let mut existing: Vec<[V3; 2]> = around.lines.to_vec();
     existing.extend(doc.lines.iter().filter_map(|l| match &l.kind {
         Kind::Line([a, b]) | Kind::Cond([a, b, _, _]) => Some([a.f(), b.f()]),
         _ => None,

@@ -408,7 +408,7 @@ fn body(tris: &[[V3; 3]], o: &ImportOptions, before: &[[V3; 2]], around: &[[V3; 
         let r = rectify(&doc, None, RectifierOptions::default());
         doc.apply(&r.edits);
     }
-    let r = edger(&doc, None, Surroundings { lines: before, faces: around }, o.edges, p);
+    let r = edger(&doc, None, Surroundings { lines: before, conds: &[], faces: around }, o.edges, p);
     doc.apply(&r.edits);
     doc.lines.iter().map(|l| l.raw.clone()).filter(|l| !l.trim().is_empty()).collect()
 }

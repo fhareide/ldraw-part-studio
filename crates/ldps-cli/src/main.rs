@@ -393,8 +393,8 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                         focus: None,
                     }
                     .build(&doc);
-                    let (lines, faces) = surroundings(&doc, &mesh);
-                    let around = tools::Surroundings { lines: &lines, faces: &faces };
+                    let (lines, conds, faces) = surroundings(&doc, &mesh);
+                    let around = tools::Surroundings { lines: &lines, conds: &conds, faces: &faces };
                     if matches!(tool, ToolName::HeadLines) {
                         ldps_core::head::head_lines(&doc, None, around, p)
                     } else {
@@ -522,18 +522,12 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
 }
 
 /// What referenced subfiles draw: their lines and faces, for the edger.
-fn surroundings(doc: &Document, mesh: &ldps_core::mesh::Mesh) -> (ldps_core::tools::Segments, ldps_core::tools::Triangles) {
+fn surroundings(doc: &Document, mesh: &ldps_core::mesh::Mesh) -> (ldps_core::tools::Segments, ldps_core::tools::CondLines, ldps_core::tools::Triangles) {
     let from_ref = |s: u32| matches!(doc.lines.get(s as usize).map(|l| &l.kind), Some(ldps_core::Kind::Ref(_)));
-    let lines = mesh
-        .lines
-        .iter()
-        .map(|l| (l.source, l.p))
-        .chain(mesh.conds.iter().map(|c| (c.source, [c.p[0], c.p[1]])))
-        .filter(|(s, _)| from_ref(*s))
-        .map(|(_, p)| p)
-        .collect();
+    let lines = mesh.lines.iter().filter(|l| from_ref(l.source)).map(|l| l.p).collect();
+    let conds = mesh.conds.iter().filter(|c| from_ref(c.source)).map(|c| c.p).collect();
     let faces = mesh.tris.iter().filter(|t| from_ref(t.source)).map(|t| t.p).collect();
-    (lines, faces)
+    (lines, conds, faces)
 }
 
 fn bytecount_lines(b: &[u8]) -> usize {

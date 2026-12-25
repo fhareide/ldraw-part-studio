@@ -107,19 +107,12 @@ impl App {
 
     /// What referenced subfiles draw, so the edger sees primitives as
     /// neighbours and does not repeat their lines.
-    pub(super) fn surroundings(&self) -> (tools::Segments, tools::Triangles) {
+    pub(super) fn surroundings(&self) -> (tools::Segments, tools::CondLines, tools::Triangles) {
         let from_ref = |s: u32| matches!(self.doc.lines.get(s as usize).map(|l| &l.kind), Some(Kind::Ref(_)));
-        let lines = self
-            .mesh
-            .lines
-            .iter()
-            .map(|l| (l.source, l.p))
-            .chain(self.mesh.conds.iter().map(|c| (c.source, [c.p[0], c.p[1]])))
-            .filter(|(s, _)| from_ref(*s))
-            .map(|(_, p)| p)
-            .collect();
+        let lines = self.mesh.lines.iter().filter(|l| from_ref(l.source)).map(|l| l.p).collect();
+        let conds = self.mesh.conds.iter().filter(|c| from_ref(c.source)).map(|c| c.p).collect();
         let faces = self.mesh.tris.iter().filter(|t| from_ref(t.source)).map(|t| t.p).collect();
-        (lines, faces)
+        (lines, conds, faces)
     }
 
     /// What referenced subfiles draw, for the T-junction tools: their
@@ -203,10 +196,10 @@ impl App {
                     }
                 }
                 if ui.button("Add missing edges").clicked() {
-                    let (lines, faces) = self.surroundings();
+                    let (lines, conds, faces) = self.surroundings();
                     let (opts, p) = (self.edger_options(), self.config.precision);
                     self.run_tool("Edger", |app, scope| {
-                        tools::edger(&app.doc, scope, Surroundings { lines: &lines, faces: &faces }, opts, p)
+                        tools::edger(&app.doc, scope, Surroundings { lines: &lines, conds: &conds, faces: &faces }, opts, p)
                     });
                 }
                 ui.separator();
@@ -463,15 +456,15 @@ impl App {
         use crate::actions::Action;
         match a {
             Action::Edger => {
-                let (lines, faces) = self.surroundings();
+                let (lines, conds, faces) = self.surroundings();
                 let (opts, p) = (self.edger_options(), self.config.precision);
-                self.run_tool("Edger", |app, scope| tools::edger(&app.doc, scope, Surroundings { lines: &lines, faces: &faces }, opts, p));
+                self.run_tool("Edger", |app, scope| tools::edger(&app.doc, scope, Surroundings { lines: &lines, conds: &conds, faces: &faces }, opts, p));
             }
             Action::HeadLines => {
-                let (lines, faces) = self.surroundings();
+                let (lines, conds, faces) = self.surroundings();
                 let p = self.config.precision;
                 self.run_tool("Head lines", |app, scope| {
-                    ldps_core::head::head_lines(&app.doc, scope, Surroundings { lines: &lines, faces: &faces }, p)
+                    ldps_core::head::head_lines(&app.doc, scope, Surroundings { lines: &lines, conds: &conds, faces: &faces }, p)
                 });
             }
             Action::Unificator => {

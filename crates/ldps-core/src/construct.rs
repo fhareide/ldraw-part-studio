@@ -1147,21 +1147,21 @@ mod tests {
         let t = "4 16 2 -5 -8 2 5 -8 2 5 8 2 -5 8\n1 16 0 0 0 1 0 0 0 1 0 0 0 1 floor.dat\n";
         let doc = Document::parse(t);
         let p = Precision::default();
-        let r = isecalc(&doc, &[0].into(), Surroundings { lines: &[], faces: &floor }, p);
+        let r = isecalc(&doc, &[0].into(), Surroundings { lines: &[], conds: &[], faces: &floor }, p);
         let out = run(t, &r.edits);
         let added: Vec<&str> = out.lines().filter(|l| l.starts_with("2 ")).collect();
         assert_eq!(added, ["2 24 2 0 -8 2 0 8"], "one line, not one for each triangle");
         // Again, or where the subfile has the line: nothing.
-        let r = isecalc(&Document::parse(&out), &[0].into(), Surroundings { lines: &[], faces: &floor }, p);
+        let r = isecalc(&Document::parse(&out), &[0].into(), Surroundings { lines: &[], conds: &[], faces: &floor }, p);
         assert!(r.edits.is_empty(), "{}", r.summary);
-        let r = isecalc(&doc, &[0].into(), Surroundings { lines: &[[[2.0, 0.0, 8.0], [2.0, 0.0, -8.0]]], faces: &floor }, p);
+        let r = isecalc(&doc, &[0].into(), Surroundings { lines: &[[[2.0, 0.0, 8.0], [2.0, 0.0, -8.0]]], conds: &[], faces: &floor }, p);
         assert!(r.edits.is_empty(), "{}", r.summary);
         // Two floors with a gap give two lines; one above gives none.
         let apart = [[[-10.0, 0.0, -9.0], [10.0, 0.0, -9.0], [2.0, 0.0, -2.0]], [[-10.0, 0.0, 9.0], [10.0, 0.0, 9.0], [2.0, 0.0, 2.0]], floor[0].map(|[x, _, z]| [x, 50.0, z])];
-        let r = isecalc(&doc, &[0].into(), Surroundings { lines: &[], faces: &apart }, p);
+        let r = isecalc(&doc, &[0].into(), Surroundings { lines: &[], conds: &[], faces: &apart }, p);
         assert_eq!(r.edits.iter().map(|e| e.insert.len()).sum::<usize>(), 2, "{:?}", r.edits);
         // Only the subfile selected: say what to select.
-        assert!(isecalc(&doc, &[1].into(), Surroundings { lines: &[], faces: &floor }, p).summary.contains("select a triangle or quad"));
+        assert!(isecalc(&doc, &[1].into(), Surroundings { lines: &[], conds: &[], faces: &floor }, p).summary.contains("select a triangle or quad"));
     }
 
     #[test]

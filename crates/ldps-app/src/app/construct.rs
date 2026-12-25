@@ -102,9 +102,9 @@ impl App {
                 if sel.is_empty() {
                     self.need_selection("Isecalc");
                 } else {
-                    let (_, faces) = self.surroundings();
+                    let (_, _, faces) = self.surroundings();
                     let (_, lines) = self.tjunction_around();
-                    let mut r = construct::isecalc(&doc, &sel, Surroundings { lines: &lines, faces: &faces }, p);
+                    let mut r = construct::isecalc(&doc, &sel, Surroundings { lines: &lines, conds: &[], faces: &faces }, p);
                     for e in &mut r.edits {
                         e.line = last.map_or(self.doc.lines.len(), |l| l + 1).min(self.doc.lines.len());
                     }
