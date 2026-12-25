@@ -644,6 +644,7 @@ impl App {
         for a in [Cut, Copy, Paste, Duplicate, Delete] {
             self.menu_item(ui, a);
         }
+        self.menu_item(ui, TakeColour);
         self.menu_item(ui, ToggleMoveAdjacent);
     }
 

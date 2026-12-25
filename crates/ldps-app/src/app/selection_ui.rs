@@ -475,6 +475,9 @@ impl App {
                 if ui.add(egui::Button::new("Change").min_size(vec2(0.0, 28.0))).on_hover_text("Pick one in the Colours panel").clicked() {
                     self.panes.show.push(Pane::Colours);
                 }
+                if ui.add(egui::Button::new("Take").min_size(vec2(0.0, 28.0))).on_hover_text("Use this colour for new faces").clicked() {
+                    self.queue(Action::TakeColour);
+                }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| ui.add(egui::Label::new(name).truncate()));
             });
         });

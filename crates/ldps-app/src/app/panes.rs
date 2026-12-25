@@ -7,6 +7,7 @@ use eframe::egui;
 use egui::text::{CCursor, CCursorRange};
 use egui::{Color32, FontId, RichText};
 use ldps_core::Severity;
+use ldps_core::model::Colour;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -52,6 +53,8 @@ pub struct PaneState {
     lib_filtered: Vec<usize>,
     lib_filter_key: Option<(String, Option<LibKind>, usize)>,
     colour_search: String,
+    /// The colours the file uses, and the version of it they are from.
+    colours_used: Option<(u64, Vec<(u32, usize)>)>,
     /// The editor's colour boxes and vertex highlights, and what they were made from.
     pub(super) marks: Marks,
     /// Laid-out editor lines, kept between frames.
@@ -1209,10 +1212,16 @@ impl App {
             })
             .weak(),
         );
+        let used = self.colours_used_row(ui);
         ui.add(egui::TextEdit::singleline(&mut self.panes.colour_search).hint_text("Search colours").desired_width(f32::INFINITY));
         ui.add_space(4.0);
         let search = self.panes.colour_search.to_lowercase();
-        let pick = self.colour_grid(ui, &search);
+        let pick = self.colour_grid(ui, &search).or(used);
+        self.pick_colour(pick);
+    }
+
+    /// Do what a click (false) or right-click (true) on a colour is for.
+    pub(super) fn pick_colour(&mut self, pick: Option<(u32, bool)>) {
         match pick {
             Some((code, true)) => {
                 self.settings.main_colour = code;
@@ -1228,6 +1237,66 @@ impl App {
             }
             Some((code, false)) => self.recolour_selection(code),
             None => {}
+        }
+    }
+
+    /// The colours this file uses, to swap between them without a search. By
+    /// number, so that a box stays in its place while colours change.
+    pub(super) fn colours_used_row(&mut self, ui: &mut egui::Ui) -> Option<(u32, bool)> {
+        if self.panes.colours_used.as_ref().is_none_or(|(v, _)| *v != self.version) {
+            self.panes.colours_used = Some((self.version, super::tools::colours_used(self.doc.lines.iter())));
+        }
+        let used = &self.panes.colours_used.as_ref()?.1;
+        if used.is_empty() {
+            return None;
+        }
+        let mut pick = None;
+        ui.add_space(4.0);
+        ui.label(RichText::new("In this part").strong());
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(3.0, 3.0);
+            for &(code, n) in used {
+                let about = format!("{}\nUsed by {n} line{}", self.colour_name(code), if n == 1 { "" } else { "s" });
+                pick = pick.or(self.colour_box(ui, code, about));
+            }
+        });
+        ui.add_space(6.0);
+        pick
+    }
+
+    /// One colour as a box; a click (false) or right-click (true) on it.
+    fn colour_box(&self, ui: &mut egui::Ui, code: u32, about: String) -> Option<(u32, bool)> {
+        // 16 looks as the 3D view shows it.
+        let shown = if code == 16 { self.main_colour } else { code };
+        let value = self.colours.face_rgba(Colour::Code(shown));
+        let (rect, r) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::click());
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &about));
+        ui.painter().rect_filled(rect, 3.0, Color32::from_rgb(value[0], value[1], value[2]));
+        if value[3] < 255 {
+            // Transparent: a diagonal stripe.
+            ui.painter()
+                .line_segment([rect.left_bottom(), rect.right_top()], egui::Stroke::new(2.0, Color32::from_white_alpha(120)));
+        }
+        if code == 16 {
+            let ink = if value[..3].iter().map(|&c| c as u32).sum::<u32>() > 380 { Color32::BLACK } else { Color32::WHITE };
+            ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "16", egui::FontId::proportional(11.0), ink);
+        }
+        if code == self.tools.new_colour {
+            // The colour for new faces: a dot in the corner.
+            ui.painter().circle(rect.right_top() + egui::vec2(-5.0, 5.0), 3.5, Color32::WHITE, egui::Stroke::new(1.0, Color32::BLACK));
+        }
+        let stroke = if r.hovered() || code == self.main_colour {
+            egui::Stroke::new(2.0, ui.visuals().strong_text_color())
+        } else {
+            egui::Stroke::new(1.0, Color32::from_black_alpha(80))
+        };
+        ui.painter().rect_stroke(rect, 3.0, stroke, egui::StrokeKind::Inside);
+        let r = r.on_hover_text(about);
+        if r.clicked() {
+            Some((code, false))
+        } else {
+            // 16 cannot look like itself.
+            (r.secondary_clicked() && code != 16).then_some((code, true))
         }
     }
 
@@ -1256,32 +1325,7 @@ impl App {
                 if !Self::colour_matches(code, &def.name, search) {
                     continue;
                 }
-                let c = Color32::from_rgba_unmultiplied(def.value[0], def.value[1], def.value[2], 255);
-                let (rect, r) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::click());
-                let main = code == self.main_colour;
-                ui.painter().rect_filled(rect, 3.0, c);
-                if def.value[3] < 255 {
-                    // Transparent: a diagonal stripe.
-                    ui.painter()
-                        .line_segment([rect.left_bottom(), rect.right_top()], egui::Stroke::new(2.0, Color32::from_white_alpha(120)));
-                }
-                if code == self.tools.new_colour {
-                    // The colour for new faces: a dot in the corner.
-                    ui.painter().circle(rect.right_top() + egui::vec2(-5.0, 5.0), 3.5, Color32::WHITE, egui::Stroke::new(1.0, Color32::BLACK));
-                }
-                let stroke = if r.hovered() || main {
-                    egui::Stroke::new(2.0, ui.visuals().strong_text_color())
-                } else {
-                    egui::Stroke::new(1.0, Color32::from_black_alpha(80))
-                };
-                ui.painter().rect_stroke(rect, 3.0, stroke, egui::StrokeKind::Inside);
-                let r = r.on_hover_text(format!("{code}  {}", def.name.replace('_', " ")));
-                if r.clicked() {
-                    pick = Some((code, false));
-                }
-                if r.secondary_clicked() {
-                    pick = Some((code, true));
-                }
+                pick = pick.or(self.colour_box(ui, code, format!("{code}  {}", def.name.replace('_', " "))));
             }
         });
         pick

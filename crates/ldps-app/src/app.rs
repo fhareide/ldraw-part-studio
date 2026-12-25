@@ -833,7 +833,7 @@ impl App {
             | Action::SplitEdges
             | Action::Subdivide
             | Action::SmoothVertices => has_sel,
-            Action::Copy | Action::Duplicate | Action::FrameSelection => has_sel || !self.sel.inner.is_empty(),
+            Action::Copy | Action::Duplicate | Action::FrameSelection | Action::TakeColour => has_sel || !self.sel.inner.is_empty(),
             Action::Merge | Action::MergeLast | Action::MergeAverage => self.sel.verts.len() >= 2,
             Action::MergeNearestVertex | Action::MergeNearestEdge | Action::MergeNearestEdgeSplit | Action::MergeNearestFace => {
                 !self.sel.verts.is_empty()
@@ -1014,6 +1014,7 @@ impl App {
             Action::SimilarDirection => self.select_op(select::SelOp::Similar(ldps_core::topo::Similar::Direction)),
             Action::SelectSameColour => self.select_similar(true),
             Action::SelectSameType => self.select_similar(false),
+            Action::TakeColour => self.take_colour(),
             Action::ToggleDraw => {
                 self.tools.draw.on = !self.tools.draw.on || self.tools.draw.add.is_some();
                 self.tools.draw.add = None;

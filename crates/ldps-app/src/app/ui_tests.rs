@@ -1028,6 +1028,83 @@ fn new_faces_take_the_current_colour() {
     assert!(h.body().iter().all(|l| l.starts_with("3 4 ")), "{:?}", h.body());
 }
 
+/// The boxes of the Colours panel's row "In this part", from the left: the
+/// place of each, found by what a click there says.
+fn click_used_colour(h: &mut Harness, nth: usize) {
+    let ctx = egui::Context::default();
+    settings_ui::install_fonts(&ctx);
+    let frame = |h: &mut Harness, events: Vec<Event>| {
+        h.time += 0.02;
+        let raw = egui::RawInput { screen_rect: Some(h.rect), time: Some(h.time), events, ..Default::default() };
+        let mut row = Rect::NOTHING;
+        ctx.run_ui(raw, |ui| {
+            let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(pos2(10.0, 10.0), egui::vec2(300.0, 500.0))));
+            let pick = h.app.colours_used_row(&mut ui);
+            h.app.pick_colour(pick);
+            row = ui.min_rect();
+        })
+        .drop_without_applying_deltas();
+        row
+    };
+    let row = frame(h, vec![]);
+    let p = pos2(10.0 + 11.0 + 25.0 * nth as f32, row.bottom() - 6.0 - 4.0 - 11.0);
+    let press = |pressed| Event::PointerButton { pos: p, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    frame(h, vec![Event::PointerMoved(p)]);
+    frame(h, vec![press(true)]);
+    frame(h, vec![press(false)]);
+}
+
+#[test]
+fn the_colours_of_the_part_are_one_click_away() {
+    let body = "3 4 0 0 0 40 0 0 0 40 0\n3 16 0 0 0 40 0 0 0 -40 0\n3 4 9 0 0 40 0 0 0 40 9\n1 1 0 0 0 1 0 0 0 1 0 0 0 1 a.dat\n2 24 0 0 0 40 0 0\n3 0x2FF0000 0 0 0 40 0 0 0 40 5\n";
+    let mut h = Harness::new(body);
+    // By number; 24 and direct colours are left out.
+    assert_eq!(tools::colours_used(h.app.doc.lines.iter()), [(1, 1), (4, 2), (16, 1)]);
+    // Nothing selected: the colour for new faces.
+    click_used_colour(&mut h, 1);
+    assert_eq!(h.app.tools.new_colour, 4);
+    // Faces selected: they get it, and the row follows the file.
+    h.select_faces();
+    click_used_colour(&mut h, 0);
+    assert!(h.body().iter().filter(|l| l.starts_with('3')).all(|l| l.starts_with("3 1 ")), "{:?}", h.body());
+    assert_eq!(tools::colours_used(h.app.doc.lines.iter()), [(1, 5)]);
+    assert_eq!(h.app.tools.new_colour, 4, "only the selection changed");
+}
+
+#[test]
+fn take_colour_from_the_selection() {
+    let mut h = Harness::new("4 4 0 0 0 40 0 0 40 40 0 0 40 0\n3 1 0 50 0 40 50 0 0 90 0\n3 4 0 50 5 40 50 5 0 90 5\n2 24 0 0 0 40 0 0\n");
+    let before = h.body();
+    let n = h.app.doc.lines.len() - 4;
+    let first = h.app.doc.lines.iter().position(|l| l.kind.is_geometry()).unwrap();
+    assert!(first <= n);
+    // Nothing selected: nothing happens.
+    h.key(Key::C);
+    assert_eq!(h.app.tools.new_colour, 16);
+    h.app.sel.lines = [first + 1].into();
+    h.key(Key::C);
+    assert_eq!(h.app.tools.new_colour, 1, "{}", h.app.status);
+    // Several: the most used one. The edge line does not count.
+    h.app.sel.lines = (first..first + 4).collect();
+    h.key(Key::C);
+    assert_eq!(h.app.tools.new_colour, 4, "{}", h.app.status);
+    assert!(h.app.status.contains("most used of 2"), "{}", h.app.status);
+    // Only an edge line: 24 is no colour for a face.
+    h.app.sel.lines = [first + 3].into();
+    h.key(Key::C);
+    assert_eq!(h.app.tools.new_colour, 4);
+    assert_eq!(h.body(), before, "the file stays as it is");
+}
+
+#[test]
+fn take_colour_from_a_face_inside_a_subfile() {
+    let mut h = with_floor("take");
+    h.click(h.at([10.0, 30.0, 5.0]));
+    assert_eq!(h.app.inner_count(), 1);
+    h.key(Key::C);
+    assert_eq!(h.app.tools.new_colour, 2, "16 in the subfile is the colour of its line");
+}
+
 #[test]
 fn bent_and_crossed_quads() {
     use super::add::quad_or_triangles;

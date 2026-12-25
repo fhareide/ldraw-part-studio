@@ -89,6 +89,9 @@ the line says (a screenshot helps), and I fix it.
 38b. Face mode (3), click a face of a primitive: only that face lights up.
     Shift+click more, Ctrl+C, Ctrl+V: copies in the same place. The same with
     edge lines (4), and Tools > Isecalc on a few faces.
+38c. Select a coloured face and press C: a face you add next has that colour.
+    Colours panel, In this part: only the file's colours; with faces selected
+    a click recolours them, and the row follows.
 39. Edge mode on a cylinder or the dome of a round part: double-click an edge
     round it: the whole ring of edges round the part. Shift+double-click adds
     another. Ctrl+Alt+click: the ring of upright edges.

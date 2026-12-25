@@ -131,7 +131,10 @@ cargo run --release -p ldps-app -- path/to/part.dat
 - **Parts library:** search parts, primitives and subparts by name or title;
   double-click to insert a reference after the selection.
 - **Colours:** click to recolour the selection; right-click sets the colour
-  the 3D view uses for 16.
+  the 3D view uses for 16. **In this part** at the top has just the colours the
+  file uses, by number, to swap between them without a search; point at one for
+  its name and how many lines use it. Edge colour 24 and direct colours
+  (0x2...) are left out.
 - **3D view:** faces, edge lines and conditional lines drawn as LDraw
   specifies: quads split on the 1-3 diagonal, BFC with mirrored matrices,
   INVERTNEXT and NOCLIP, uncertified faces two-sided, colours 16 and 24
@@ -228,6 +231,10 @@ cargo run --release -p ldps-app -- path/to/part.dat
   selected; it gets a white dot. Add, Draw and extruded edges with no face
   use it (16 at start). Lines are always 24; extruded sides keep their face's
   colour.
+- **Take colour from selection** (C, the Geometry menu, or **Take** in
+  the Selection panel): the selection's colour becomes the colour for new
+  faces, also from a single face inside a subfile. With several colours
+  selected it takes the most used.
 - **Extrude** (E), as in Blender: the selected faces come out as one piece,
   with sides from their border, following the mouse along their normal. Alt+E
   pulls each face out along its own normal. With edges selected (and no

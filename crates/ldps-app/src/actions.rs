@@ -90,6 +90,7 @@ actions! {
     InsertReference: "Insert subfile reference", "Edit", k(CMD, Key::R);
     MoveLinesUp: "Move lines up", "Edit", k(ALT, Key::ArrowUp);
     MoveLinesDown: "Move lines down", "Edit", k(ALT, Key::ArrowDown);
+    TakeColour: "Take colour from selection", "Edit", k(NONE, Key::C);
     ToggleMoveAdjacent: "Move adjacent data", "Edit", None;
     ModeVertices: "Select vertices", "Edit", k(NONE, Key::Num1);
     ModeEdges: "Select edges", "Edit", k(NONE, Key::Num2);

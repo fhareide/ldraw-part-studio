@@ -17,9 +17,9 @@ use ldps_core::edit::{
 };
 use ldps_core::mesh::Affine;
 use ldps_core::mesh::ray_triangle;
-use ldps_core::model::{Kind, TextEdit, Vertex};
+use ldps_core::model::{Colour, Kind, Line, TextEdit, Vertex};
 use ldps_core::{Dec, Document};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 /// The selection colour in 3D: Blender's orange, clear on yellow parts too.
 pub(crate) const SELECTED: Color32 = Color32::from_rgb(255, 140, 20);
@@ -70,6 +70,18 @@ impl Selection {
             None => self.verts.push(v),
         }
     }
+}
+
+/// The colours these lines use and how many use each, by number. Without 24
+/// (nearly every edge line) and direct colours, which are not in the table.
+pub(super) fn colours_used<'a>(lines: impl Iterator<Item = &'a Line>) -> Vec<(u32, usize)> {
+    let mut used: BTreeMap<u32, usize> = BTreeMap::new();
+    for l in lines.filter(|l| l.kind.is_geometry()) {
+        if let Some(Colour::Code(c)) = l.colour.filter(|c| *c != Colour::EDGE) {
+            *used.entry(c).or_default() += 1;
+        }
+    }
+    used.into_iter().collect()
 }
 
 pub(super) enum Target {
@@ -1805,6 +1817,36 @@ impl App {
             self.status = "Colour: select lines first".into();
         } else {
             self.commit_edits(&edits, "Colour");
+        }
+    }
+
+    /// Make the selection's colour the one for new faces: the most used, when
+    /// it has several. Faces and subfiles go before edge lines, whose 24 is
+    /// no colour for a face.
+    pub(super) fn take_colour(&mut self) {
+        let inner = self.inner_selected();
+        let own = self.target_lines();
+        let lines: Vec<&Line> = own.iter().map(|&i| &self.doc.lines[i]).chain(inner.iter().flat_map(|(_, l)| l)).collect();
+        if lines.is_empty() {
+            self.status = "Take colour: select a face first".into();
+            return;
+        }
+        let used = colours_used(lines.iter().copied());
+        let Some(&(code, _)) = used.iter().max_by_key(|&&(code, n)| (n, std::cmp::Reverse(code))) else {
+            self.status = "Take colour: the selection has no colour from LDConfig.ldr that a face can have".into();
+            return;
+        };
+        self.tools.new_colour = code;
+        let more = if used.len() > 1 { format!(" (the most used of {} in the selection)", used.len()) } else { String::new() };
+        self.status = format!("New faces: {}{more}", self.colour_name(code));
+    }
+
+    /// A colour as text: "4 Red".
+    pub(super) fn colour_name(&self, code: u32) -> String {
+        match code {
+            16 => "16 Main colour".into(),
+            24 => "24 Edge colour".into(),
+            _ => format!("{code} {}", self.colours.name(code).unwrap_or("(not in LDConfig.ldr)").replace('_', " ")),
         }
     }
 
