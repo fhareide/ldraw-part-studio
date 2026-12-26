@@ -380,6 +380,7 @@ mod tests {
         // Alone and apart: an edge line (dark) and a conditional line (blue).
         let mut app = part_app("2 24 -20 0 0 -20 20 0\n5 24 20 0 0 20 20 0 30 0 5 30 20 5\n");
         app.settings.cond_own_colour = true;
+        app.settings.cond_colour = [70, 140, 255];
         let shot = Shot { view: StdView::Front, dark: false, ..plain() };
         let mut count = |edge: f32, cond: f32| {
             app.settings.line_width = edge;

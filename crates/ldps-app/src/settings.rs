@@ -56,7 +56,7 @@ pub enum MouseScheme {
 }
 
 /// The current settings version, for `Settings::migrate`.
-const SETTINGS_VERSION: u32 = 4;
+const SETTINGS_VERSION: u32 = 5;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -232,11 +232,11 @@ impl Default for Settings {
             snap_with: SnapWith::default(),
             fov_deg: 30.0,
             line_width: 1.5,
-            cond_width: 1.5,
+            cond_width: 2.0,
             ortho_views: true,
             free_orbit: false,
-            cond_own_colour: false,
-            cond_colour: [70, 140, 255],
+            cond_own_colour: true,
+            cond_colour: [0xe5, 0x46, 0xff],
             edge_own_colour: true,
             edge_colour: [12, 12, 14],
             show_floor: true,
@@ -319,6 +319,12 @@ impl Settings {
             // dots now belong to vertex mode, as in Blender.
             self.show_vertex_dots = false;
         }
+        if self.version < 5 && !self.cond_own_colour && self.cond_colour == [70, 140, 255] && self.cond_width == 1.5 {
+            // Conditional lines got a colour of their own, unless their look
+            // was changed by hand.
+            let new = Settings::default();
+            (self.cond_own_colour, self.cond_colour, self.cond_width) = (new.cond_own_colour, new.cond_colour, new.cond_width);
+        }
         self.version = SETTINGS_VERSION;
     }
 
@@ -392,5 +398,22 @@ mod tests {
             s.author_user = user.into();
             assert_eq!(s.author_line(), "A. Person [aperson]");
         }
+    }
+}
+
+#[cfg(test)]
+mod look_tests {
+    use super::*;
+
+    #[test]
+    fn conditional_lines_get_the_new_look_unless_changed() {
+        let old = Settings { version: 4, cond_own_colour: false, cond_colour: [70, 140, 255], cond_width: 1.5, ..Default::default() };
+        let look = |mut s: Settings| {
+            s.migrate();
+            (s.cond_own_colour, s.cond_colour, s.cond_width)
+        };
+        assert_eq!(look(old.clone()), (true, [0xe5, 0x46, 0xff], 2.0));
+        assert_eq!(look(Settings { cond_width: 3.0, ..old.clone() }), (false, [70, 140, 255], 3.0));
+        assert_eq!(look(Settings { version: 5, ..old }), (false, [70, 140, 255], 1.5), "changed back afterwards");
     }
 }
