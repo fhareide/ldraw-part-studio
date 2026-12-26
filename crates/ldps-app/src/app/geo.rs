@@ -181,7 +181,7 @@ impl App {
                 ui.separator();
 
                 ui.strong("Edger");
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label("Hard edge from");
                     ui.add(egui::DragValue::new(&mut self.geo.edger.hard_deg).range(1.0..=179.0).speed(0.5).suffix("°"));
                 })
@@ -205,7 +205,7 @@ impl App {
                 ui.separator();
 
                 ui.strong("Unificator");
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label("Merge vertices closer than");
                     ui.add(egui::DragValue::new(&mut self.geo.unify_tolerance).range(0.0001..=1.0).speed(0.001).max_decimals(4));
                 });
@@ -216,7 +216,7 @@ impl App {
                 ui.separator();
 
                 ui.strong("Rectifier");
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label("Flat within");
                     ui.add(egui::DragValue::new(&mut self.geo.rectifier.coplanar_deg).range(0.0..=10.0).speed(0.05).suffix("°"));
                 });
@@ -227,7 +227,7 @@ impl App {
                 ui.separator();
 
                 ui.strong("Slice");
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     for (k, n) in ["X", "Y", "Z"].iter().enumerate() {
                         ui.selectable_value(&mut self.geo.slice_axis, k, *n);
                     }
@@ -264,7 +264,7 @@ impl App {
 
                 ui.strong("T-junctions");
                 ui.label("Vertices just off another face's edge, where a crack can show.");
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if ui.button("Find").on_hover_text("Select the faces to split").clicked() {
                         self.find_tjunctions();
                     }

@@ -180,7 +180,7 @@ impl App {
                 ui.end_row();
 
                 label(ui, "Name", "The file name, with s\\, 48\\ or 8\\ for files in those folders");
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if let Some(path) = &file {
                         let base = path.rsplit(['/', '\\']).next().unwrap_or(path).to_string();
                         let kind = OrgLine::parse(&st.fields.ldraw_org).map(|o| o.kind).unwrap_or_default();
@@ -209,11 +209,13 @@ impl App {
                             // Both rows wrap in a narrow panel.
                             ui.horizontal_wrapped(|ui| {
                                 ui.checkbox(&mut o.unofficial, "Unofficial");
+                                super::viewheader::wrap_for(ui, 110.0);
                                 egui::ComboBox::from_id_salt("hdr-type").selected_text(o.kind.replace('_', " ")).show_ui(ui, |ui| {
                                     for t in TYPES {
                                         ui.selectable_value(&mut o.kind, t.to_string(), t.replace('_', " "));
                                     }
                                 });
+                                super::viewheader::wrap_for(ui, 110.0);
                                 egui::ComboBox::from_id_salt("hdr-release")
                                     .selected_text(if o.release.is_empty() {
                                         "no release"
@@ -273,7 +275,7 @@ impl App {
                         st.fields.license = license.clone();
                     }
                     let shown = if st.fields.license.is_empty() { "(none)".to_string() } else { st.fields.license.clone() };
-                    egui::ComboBox::from_id_salt("hdr-license").width(ui.available_width()).selected_text(shown).show_ui(ui, |ui| {
+                    egui::ComboBox::from_id_salt("hdr-license").width(ui.available_width()).truncate().selected_text(shown).show_ui(ui, |ui| {
                         for l in KNOWN_LICENSES {
                             ui.selectable_value(&mut st.fields.license, l.to_string(), *l);
                         }
@@ -292,6 +294,8 @@ impl App {
 
                 label(ui, "BFC", "Official parts are 'CERTIFY CCW'");
                 egui::ComboBox::from_id_salt("hdr-bfc")
+                    .width(ui.available_width().min(120.0))
+                    .truncate()
                     .selected_text(if st.fields.bfc.is_empty() { "(none)" } else { &st.fields.bfc })
                     .show_ui(ui, |ui| {
                         ui.selectable_value(&mut st.fields.bfc, String::new(), "(none)");
@@ -305,7 +309,7 @@ impl App {
                 let implied = first_word(&st.fields.title).to_string();
                 let auto = if CATEGORIES.contains(&implied.as_str()) { format!("from description: {implied}") } else { "(none)".into() };
                 let shown = if st.fields.category.is_empty() { auto.clone() } else { st.fields.category.clone() };
-                egui::ComboBox::from_id_salt("hdr-category").selected_text(shown).height(320.0).show_ui(ui, |ui| {
+                egui::ComboBox::from_id_salt("hdr-category").width(ui.available_width().min(220.0)).truncate().selected_text(shown).height(320.0).show_ui(ui, |ui| {
                     ui.selectable_value(&mut st.fields.category, String::new(), auto);
                     for c in CATEGORIES {
                         ui.selectable_value(&mut st.fields.category, c.to_string(), *c);
@@ -331,17 +335,32 @@ impl App {
             ui.add_space(6.0);
             ui.label(RichText::new("History").strong()).on_hover_text("!HISTORY: date, [user name] or {real name}, what changed");
             let mut remove = None;
-            egui::Grid::new("header-history").num_columns(4).spacing([4.0, 4.0]).show(ui, |ui| {
-                for (i, h) in st.history.iter_mut().enumerate() {
-                    ui.add(egui::TextEdit::singleline(&mut h.date).desired_width(76.0).hint_text("YYYY-MM-DD"));
-                    ui.add(egui::TextEdit::singleline(&mut h.who).desired_width(96.0).hint_text("[user]"));
-                    ui.add(egui::TextEdit::singleline(&mut h.text).desired_width(f32::INFINITY));
-                    if ui.small_button("🗙").on_hover_text("Remove this line").clicked() {
-                        remove = Some(i);
+            // In a narrow panel the text goes below the date and the name.
+            let two_rows = ui.available_width() < 330.0;
+            for (i, h) in st.history.iter_mut().enumerate() {
+                ui.push_id(("header-history", i), |ui| {
+                    let mut cross = |ui: &mut egui::Ui| {
+                        if ui.small_button("🗙").on_hover_text("Remove this line").clicked() {
+                            remove = Some(i);
+                        }
+                    };
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        ui.add(egui::TextEdit::singleline(&mut h.date).desired_width(76.0).hint_text("YYYY-MM-DD"));
+                        // What is left beside the cross.
+                        let rest = ui.available_width() - 36.0;
+                        ui.add(egui::TextEdit::singleline(&mut h.who).desired_width(if two_rows { rest.min(96.0) } else { 96.0 }).hint_text("[user]"));
+                        if !two_rows {
+                            let rest = ui.available_width() - 36.0;
+                            ui.add(egui::TextEdit::singleline(&mut h.text).desired_width(rest));
+                        }
+                        cross(ui);
+                    });
+                    if two_rows {
+                        wide(ui, &mut h.text, "What changed");
                     }
-                    ui.end_row();
-                }
-            });
+                });
+            }
             if let Some(i) = remove {
                 st.history.remove(i);
             }

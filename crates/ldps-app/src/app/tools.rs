@@ -420,7 +420,7 @@ impl App {
         }
     }
 
-    fn edits_for(&self, doc: &Document, t: &Target, xf: &Affine) -> Vec<TextEdit> {
+    pub(super) fn edits_for(&self, doc: &Document, t: &Target, xf: &Affine) -> Vec<TextEdit> {
         let p = self.config.precision;
         match t {
             Target::Verts(v) => transform_vertices(doc, v, xf, p).0,
@@ -1477,7 +1477,8 @@ impl App {
         self.draw_cursor3d(&painter, v);
         let hl = SELECTED;
         let (vp, rect) = (v.view_proj, v.rect);
-        let vert_mode = self.tools.mode == EditMode::Vertices;
+        // Also while adding or drawing: new points go on them (issue 20).
+        let vert_mode = self.tools.mode == EditMode::Vertices || self.tools.draw.on;
         let face_mode = self.tools.mode == EditMode::Primitives && self.tools.types == T_FACES;
         // As in Blender: vertex dots in vertex mode, face dots only in X-ray
         // (where every face can be picked through), none in the other modes

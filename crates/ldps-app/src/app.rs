@@ -29,6 +29,7 @@ mod panes;
 mod add;
 mod agent;
 mod cursor;
+mod measure;
 mod merge;
 mod modeling;
 mod prims;
@@ -887,7 +888,7 @@ impl App {
     }
 
     fn run(&mut self, ctx: &egui::Context, a: Action) {
-        if self.tools.grab.is_some() && !matches!(a, Action::FrameAll | Action::FrameSelection) {
+        if (self.tools.grab.is_some() || self.dragging_field()) && !matches!(a, Action::FrameAll | Action::FrameSelection) {
             return; // finish or cancel the move first
         }
         self.tidy_inner();
@@ -1497,6 +1498,7 @@ impl eframe::App for App {
         self.handed_over(ui.ctx());
         self.put_down_tools();
         self.frame_ui(ui);
+        self.drop_live(ui.ctx());
         self.agent_frame(&ui.ctx().clone());
     }
 

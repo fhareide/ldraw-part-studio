@@ -98,6 +98,11 @@ fn orthographic_rh(h: f64, aspect: f64, near: f64, far: f64) -> DMat4 {
     )
 }
 
+/// How close zooming in can come: the view is then about 0.01 LDU high, so a
+/// gap of 0.001 shows (issue 21). Much closer, the graphics card's numbers
+/// are too coarse and lines jump about.
+const NEAREST: f64 = 0.02;
+
 #[derive(Clone, Copy, Debug)]
 pub struct Camera {
     pub target: DVec3,
@@ -183,7 +188,7 @@ impl Camera {
             let near = self.distance - radius * 2.0 - 10.0;
             orthographic_rh(h, aspect.max(0.01), near, far) * view
         } else {
-            let near = (self.distance - radius * 2.0).max(self.distance * 0.01).max(0.01);
+            let near = (self.distance - radius * 2.0).max(self.distance * 0.01);
             perspective_rh(self.fov_y, aspect.max(0.01), near, far) * view
         }
     }
@@ -858,7 +863,7 @@ impl Viewport {
 
     /// Zoom: `f` below 1 comes closer.
     pub fn zoom_by(&mut self, f: f64) {
-        self.camera.distance = (self.camera.distance * f).max(0.5);
+        self.camera.distance = (self.camera.distance * f).max(NEAREST);
     }
 
     /// Switch between orthographic and perspective by hand (this sticks).
@@ -914,7 +919,7 @@ impl Viewport {
         let size = [((rect.width() * ppp) as u32).max(1), ((rect.height() * ppp) as u32).max(1)];
         let dark = ui.visuals().dark_mode;
         self.prepare(&rs.device, mesh, mesh_version, selection, copies, dark);
-        self.camera_input(ui, &response, rect);
+        self.camera_input(ui, &response, rect, mesh);
         let (vp, eye, forward) = self.render(&rs.device, &rs.queue, size, ppp, dark);
         let gpu = self.gpu.as_mut().unwrap();
         let targets = gpu.targets.as_ref().unwrap();
@@ -1077,8 +1082,34 @@ impl Viewport {
         image::RgbaImage::from_raw(w, h, out)
     }
 
+    /// Zoom to a distance towards the point under the mouse, which stays
+    /// there: move the target along with it. Zooming in goes to the surface
+    /// seen there, or the camera would pass anything nearer than the target
+    /// (issue 21); beside the part, and out, on the plane through the target.
+    fn zoom_at(&mut self, new: f64, rect: egui::Rect, pos: egui::Pos2, mesh: &Mesh) {
+        let old = self.camera.distance;
+        let aspect = rect.width() as f64 / rect.height().max(1.0) as f64;
+        let vp = self.camera.view_proj(aspect, scene_radius(&self.model, self.radius));
+        let (o, dir) = ray(&vp, rect, pos);
+        let surface = || {
+            let to_mesh = self.model.inverse();
+            // Not made one long, so the distances are the scene's.
+            let (o, d) = (to_mesh.transform_point3(o), to_mesh.transform_vector3(dir));
+            mesh.tris.iter().filter_map(|t| ldps_core::mesh::ray_triangle(o.into(), d.into(), &t.p)).min_by(f64::total_cmp)
+        };
+        let plane = || {
+            let fwd = (self.camera.target - self.camera.eye()).normalize();
+            let den = dir.dot(fwd);
+            (den.abs() > 1e-9).then(|| (self.camera.target - o).dot(fwd) / den)
+        };
+        if let Some(t) = (new < old).then(surface).flatten().or_else(plane) {
+            self.camera.target += (o + dir * t - self.camera.target) * (1.0 - new / old);
+        }
+        self.camera.distance = new;
+    }
+
     /// Orbit, pan and zoom from the mouse.
-    fn camera_input(&mut self, ui: &egui::Ui, response: &egui::Response, rect: egui::Rect) {
+    fn camera_input(&mut self, ui: &egui::Ui, response: &egui::Response, rect: egui::Rect, mesh: &Mesh) {
         // Camera controls.
         // Left button is for selecting. Orbit: right-drag or Alt+left-drag.
         // Pan: middle-drag, Shift+right-drag or Alt+Shift+left-drag.
@@ -1126,7 +1157,7 @@ impl Viewport {
             self.orbit_raw = None;
         }
         if zoom {
-            self.camera.distance = (self.camera.distance * (d.y as f64 * 0.01).exp()).max(0.5);
+            self.camera.distance = (self.camera.distance * (d.y as f64 * 0.01).exp()).max(NEAREST);
         } else if pan {
             let eye = self.camera.eye();
             let fwd = (self.camera.target - eye).normalize();
@@ -1142,19 +1173,9 @@ impl Viewport {
             }
             if scroll != 0.0 {
                 let old = self.camera.distance;
-                let new = (old * (-scroll as f64 * 0.002).exp()).max(0.5);
-                // Zoom towards the point under the mouse: move the target
-                // along with it, on the plane through the target.
+                let new = (old * (-scroll as f64 * 0.002).exp()).max(NEAREST);
                 if let Some(pos) = response.hover_pos().filter(|_| self.options.zoom_to_mouse) {
-                    let aspect = rect.width() as f64 / rect.height().max(1.0) as f64;
-                    let vp = self.camera.view_proj(aspect, scene_radius(&self.model, self.radius));
-                    let (o, dir) = ray(&vp, rect, pos);
-                    let fwd = (self.camera.target - self.camera.eye()).normalize();
-                    let den = dir.dot(fwd);
-                    if den.abs() > 1e-9 {
-                        let hit = o + dir * ((self.camera.target - o).dot(fwd) / den);
-                        self.camera.target += (hit - self.camera.target) * (1.0 - new / old);
-                    }
+                    self.zoom_at(new, rect, pos, mesh);
                 }
                 self.camera.distance = new;
             }
@@ -1298,6 +1319,56 @@ mod camera_tests {
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
             .validate(&module)
             .unwrap_or_else(|e| panic!("{e:?}"));
+    }
+
+    #[test]
+    fn zooming_in_shows_a_gap_of_a_thousandth() {
+        for ortho in [false, true] {
+            let mut v = Viewport::default();
+            v.camera.target = DVec3::new(20.0, -30.0, 10.0);
+            v.camera.ortho = ortho;
+            for _ in 0..200 {
+                v.zoom_by(0.8);
+            }
+            let vp = v.camera.view_proj(4.0 / 3.0, 100.0);
+            let at = |p: DVec3| project(&vp, rect(), p.to_array()).expect("in front of the camera, not cut off");
+            let gap = at(v.camera.target).distance(at(v.camera.target + DVec3::Y * 0.001));
+            assert!(gap > 15.0, "{gap}");
+        }
+    }
+
+    #[test]
+    fn zooming_in_goes_to_the_surface_under_the_mouse() {
+        // A face well in front of the target.
+        let t = ldps_core::Document::parse("3 16 -40 -40 -60 40 -40 -60 0 60 -60\n");
+        let mesh = ldps_core::mesh::MeshBuilder {
+            library: None,
+            colours: &Default::default(),
+            base_dir: None,
+            main_colour: ldps_core::model::Colour::Code(16),
+            cache: &mut Default::default(),
+            open: None,
+            focus: None,
+        }
+        .build(&t);
+        for ortho in [false, true] {
+            let mut v = Viewport::default();
+            v.set_view(StdView::Front);
+            v.camera.ortho = ortho;
+            let vp = |v: &Viewport| v.camera.view_proj(4.0 / 3.0, 100.0);
+            let p = DVec3::new(5.0, 3.0, -60.0);
+            let pos = project(&vp(&v), rect(), p.to_array()).unwrap();
+            for _ in 0..60 {
+                let new = (v.camera.distance * 0.8).max(NEAREST);
+                v.zoom_at(new, rect(), pos, &mesh);
+                let now = project(&vp(&v), rect(), p.to_array()).expect("still in front of the camera");
+                assert!(now.distance(pos) < 0.5, "it stays under the mouse: {now:?}");
+            }
+            assert!(v.camera.target.distance(p) < 0.1, "{:?}", v.camera.target);
+            // Out again beside or over it: the target stays as deep.
+            v.zoom_at(50.0, rect(), pos, &mesh);
+            assert!((v.camera.target.z + 60.0).abs() < 0.1);
+        }
     }
 
     #[test]

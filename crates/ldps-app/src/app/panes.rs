@@ -112,6 +112,28 @@ pub(super) fn colour_token(line: &str) -> Option<std::ops::Range<usize>> {
     tok(&mut k)
 }
 
+/// What a double-click on column `at` of a line selects, as a char range: a
+/// whole number with its sign and decimals, or a whole file name, also one
+/// with spaces in a reference. `None`: a word, as usual.
+fn token_at(line: &str, at: usize) -> Option<std::ops::Range<usize>> {
+    let chars: Vec<char> = line.chars().collect();
+    let on = |k: usize| chars.get(k).is_some_and(|c| !c.is_whitespace());
+    // The caret goes after a letter clicked on its right half.
+    let at = if on(at) { at } else { at.checked_sub(1).filter(|&k| on(k))? };
+    let start = (0..at).rev().find(|&k| !on(k)).map_or(0, |k| k + 1);
+    let end = (at..chars.len()).find(|&k| !on(k)).unwrap_or(chars.len());
+    let token: String = chars[start..end].iter().collect();
+    if let ldps_core::model::Kind::Ref(r) = ldps_core::model::Line::parse(line).kind {
+        let last = line.trim_end().chars().count();
+        let first = last - r.file.trim().chars().count().min(last);
+        if at >= first {
+            return Some(first..last);
+        }
+    }
+    let file = [".dat", ".ldr", ".mpd", ".png"].iter().any(|x| token.to_ascii_lowercase().ends_with(x));
+    (file || token.parse::<f64>().is_ok()).then_some(start..end)
+}
+
 /// The height of a row of the text box.
 /// The row at height `y` in the galley (rows may differ in height, so it is
 /// looked up, not worked out from the first row's height).
@@ -485,6 +507,17 @@ impl App {
                 // Where the text is, for an agent's clicks on a line.
                 self.agent.text = Some((out.galley.clone(), out.galley_pos, ui.clip_rect()));
                 let shown: &str = buf.as_deref().unwrap_or(&self.text);
+                // A double-click takes a whole number or file name (issue 19).
+                if out.response.double_clicked() && let Some(pos) = out.response.interact_pointer_pos() {
+                    let c = out.galley.cursor_from_pos(pos - out.galley_pos).index.0;
+                    let row = line_of_char(shown, c);
+                    let (start, end) = line_char_range(shown, row);
+                    let text: String = shown.chars().skip(start).take(end - start).collect();
+                    if let Some(t) = token_at(&text, c - start) {
+                        self.text_select = Some((start + t.start, start + t.end));
+                        ui.ctx().request_repaint();
+                    }
+                }
                 // A click on a colour number (its coloured box) opens the
                 // colour picker for that line.
                 let (command, pointer) = ui.input(|i| (i.modifiers.command, i.pointer.latest_pos()));
@@ -1051,7 +1084,7 @@ impl App {
         // the current state highlighted with a bar, steps to redo faint.
         let row = |ui: &mut egui::Ui, k: usize, current: bool, redo: bool, label: &str, when: String| -> bool {
             let h = 24.0;
-            let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width().max(240.0), h), egui::Sense::click());
+            let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width().max(100.0), h), egui::Sense::click());
             let v = ui.visuals();
             let p = ui.painter();
             if current {
@@ -1069,9 +1102,11 @@ impl App {
             // Italics for the steps that can be redone.
             let mut job = egui::text::LayoutJob::default();
             job.append(label, 0.0, egui::TextFormat { font_id: FontId::proportional(14.0), color: text, italics: redo, ..Default::default() });
+            let when = p.text(egui::pos2(rect.right() - 8.0, y), egui::Align2::RIGHT_CENTER, when, FontId::proportional(12.0), weak);
+            // Cut short rather than drawn over the time.
+            job.wrap = egui::text::TextWrapping::truncate_at_width((when.left() - rect.left() - num_w - 16.0).max(0.0));
             let g = ui.fonts_mut(|f| f.layout_job(job));
             p.galley(egui::pos2(rect.left() + num_w + 8.0, y - g.size().y / 2.0), g, text);
-            p.text(egui::pos2(rect.right() - 8.0, y), egui::Align2::RIGHT_CENTER, when, FontId::proportional(12.0), weak);
             let r = resp.on_hover_text(if current {
                 "This is where you are"
             } else if redo {

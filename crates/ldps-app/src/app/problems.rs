@@ -126,7 +126,7 @@ impl App {
             Severity::Info => Color32::GRAY,
         };
         let mut ask: Option<Ask> = None;
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(format!("{errors} errors")).color(if errors > 0 { p.error } else { Color32::GRAY }));
             ui.label(RichText::new(format!("{warnings} warnings")).color(if warnings > 0 { p.warning } else { Color32::GRAY }));
             if ui.checkbox(&mut self.settings.show_info_issues, format!("{infos} info")).changed() {
@@ -189,22 +189,18 @@ impl App {
                         let all_of_type = problems::similar(&self.issues, g.code).len();
                         ui.horizontal(|ui| {
                             let arrow = if folded { "⏵" } else { "⏷" };
-                            let head = ui
-                                .add(
-                                    egui::Label::new(
-                                        RichText::new(format!("{arrow} {}  {}", g.code, g.issues.len())).color(colour(g.severity)).strong(),
-                                    )
-                                    .sense(egui::Sense::click()),
-                                )
+                            let fix = (g.fixable > 0 && !review).then(|| format!("Fix {}", g.fixable));
+                            let room = button_width(ui, "Select") + fix.as_ref().map_or(0.0, |f| button_width(ui, f));
+                            let text = RichText::new(format!("{arrow} {}  {}", g.code, g.issues.len())).color(colour(g.severity)).strong();
+                            let head = short_label(ui, text, room)
                                 .on_hover_text(if folded { "Unfold" } else { "Fold" });
                             if head.clicked() {
                                 set(Ask::Fold(g.code));
                             }
                             head.context_menu(|ui| group_menu(ui, g.code, g.fixable > 0 && !review, all_of_type, &g.issues, &mut set));
-                            if g.fixable > 0
-                                && !review
+                            if let Some(fix) = fix
                                 && ui
-                                    .small_button(format!("Fix {}", g.fixable))
+                                    .small_button(fix)
                                     .on_hover_text("Fix similar: fix every problem of this type")
                                     .clicked()
                             {
@@ -226,8 +222,11 @@ impl App {
                             ui.add_space(14.0);
                             ui.label(RichText::new(problems::severity_word(is.severity)).color(colour(is.severity)).monospace());
                             let loc = is.line.map_or("file".to_string(), |l| format!("line {}", l + 1));
-                            let link =
-                                ui.link(format!("{loc}: {}", is.message)).on_hover_text(format!("[{}] Right-click for more", is.code));
+                            let room = is.fix.as_ref().filter(|_| !review).map_or(0.0, |f| button_width(ui, &f.label).min(ui.available_width() * 0.6));
+                            let text = format!("{loc}: {}", is.message);
+                            let link = short_label(ui, RichText::new(&text).color(ui.visuals().hyperlink_color), room)
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_text(format!("{text}\n[{}] Right-click for more", is.code));
                             if link.clicked()
                                 && let Some(l) = is.line
                             {
@@ -257,7 +256,7 @@ impl App {
                             });
                             if !review
                                 && let Some(f) = &is.fix
-                                && ui.small_button(&f.label).clicked()
+                                && ui.add(egui::Button::new(&f.label).small().truncate()).on_hover_text(&f.label).clicked()
                             {
                                 set(Ask::Fix(idx));
                             }
@@ -289,6 +288,23 @@ impl App {
             Some(Ask::Fold(_)) => {}
         }
     }
+}
+
+/// The room a small button takes in a row, with the space before it.
+fn button_width(ui: &egui::Ui, text: &str) -> f32 {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let w = ui.painter().layout_no_wrap(text.to_string(), font, Color32::GRAY).size().x;
+    w + 2.0 * ui.spacing().button_padding.x + ui.spacing().item_spacing.x
+}
+
+/// A text to click, cut short to leave `room` for the buttons after it.
+fn short_label(ui: &mut egui::Ui, text: RichText, room: f32) -> egui::Response {
+    let w = (ui.available_width() - room).max(30.0);
+    ui.scope(|ui| {
+        ui.set_max_width(w);
+        ui.add(egui::Label::new(text).truncate().sense(egui::Sense::click()))
+    })
+    .inner
 }
 
 /// The type-wide part of a right-click menu: Fix similar, Select similar,

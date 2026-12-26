@@ -2651,6 +2651,7 @@ fn saving_a_new_subfile_with_its_part_clears_the_note() {
 struct TextPane {
     app: App,
     ctx: egui::Context,
+    copied: String,
 }
 
 impl TextPane {
@@ -2658,7 +2659,7 @@ impl TextPane {
     fn new(n: usize) -> TextPane {
         let mut app = App::bare(Settings::default(), Keymap::default(), None, Dock::default(), None);
         app.set_text((0..n).map(|i| format!("0 line {i}\n")).collect(), true);
-        let mut t = TextPane { app, ctx: egui::Context::default() };
+        let mut t = TextPane { app, ctx: egui::Context::default(), copied: String::new() };
         t.frame(vec![], Modifiers::NONE);
         t.frame(vec![], Modifiers::NONE);
         t
@@ -2669,7 +2670,34 @@ impl TextPane {
         let events = std::iter::once(Event::ModifiersChanged(mods)).chain(events).collect();
         let raw = egui::RawInput { screen_rect: Some(rect), events, ..Default::default() };
         let app = &mut self.app;
-        self.ctx.run_ui(raw, |ui| app.editor(ui)).drop_without_applying_deltas();
+        let out = self.ctx.run_ui(raw, |ui| app.editor(ui));
+        for c in &out.platform_output.commands {
+            if let egui::OutputCommand::CopyText(t) = c {
+                self.copied = t.clone();
+            }
+        }
+        out.drop_without_applying_deltas();
+    }
+
+    /// A double-click on column `col` of a row; what it selected.
+    fn double_click(&mut self, row: usize, col: usize) -> String {
+        let at = {
+            let (galley, at, _) = self.app.agent.text.as_ref().unwrap();
+            let r = &galley.rows[row];
+            let g = &r.glyphs[col];
+            pos2(at.x + r.pos.x + g.pos.x + g.advance_width * 0.3, at.y + r.rect().center().y)
+        };
+        self.frame(vec![Event::PointerMoved(at)], Modifiers::NONE);
+        // Long enough after the last one not to be its third click.
+        for _ in 0..40 {
+            self.frame(vec![], Modifiers::NONE);
+        }
+        for pressed in [true, false, true, false] {
+            self.frame(vec![Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }], Modifiers::NONE);
+        }
+        self.frame(vec![], Modifiers::NONE);
+        self.frame(vec![Event::Copy], Modifiers::NONE);
+        std::mem::take(&mut self.copied)
     }
 
     /// The middle of the line number of an editor row.
@@ -2704,6 +2732,24 @@ impl TextPane {
         let (galley, at, clip) = self.app.agent.text.as_ref().unwrap();
         panes::row_at_y(galley, clip.top() - at.y)
     }
+}
+
+/// Issue 19.
+#[test]
+fn a_double_click_selects_a_whole_number_or_file_name() {
+    let mut t = TextPane::new(1);
+    let line = "1 16 -12.0107 0 3.5 1 0 0 0 1 0 0 0 1 s\\my part-1.dat";
+    t.app.set_text(format!("0 A 3-4 word\n{line}\n0 // see 3001s01.dat, -4.5\n"), true);
+    t.frame(vec![], Modifiers::NONE);
+    t.frame(vec![], Modifiers::NONE);
+    for col in [5, 6, 9, 12] {
+        assert_eq!(t.double_click(1, col), "-12.0107", "column {col}");
+    }
+    for part in ["s\\", "part", "-1.dat", "dat"] {
+        assert_eq!(t.double_click(1, line.find(part).unwrap()), "s\\my part-1.dat", "{part}");
+    }
+    assert_eq!(t.double_click(2, 24), "-4.5");
+    assert_eq!(t.double_click(0, 9), "word", "words as before");
 }
 
 #[test]
@@ -3075,6 +3121,41 @@ fn isecalc_on_one_face_inside_a_subfile() {
     assert_eq!(h.app.inner_count(), 1, "still selected");
 }
 
+/// Issue 20.
+#[test]
+fn adding_shows_the_vertices() {
+    let mut h = Harness::new(SQUARE);
+    h.key(Key::Num3);
+    let at = h.at([40.0, 40.0, 0.0]);
+    let shown = |h: &Harness| h.circles.iter().any(|c| c.distance(at) < 1.0);
+    assert!(!shown(&h), "not in face mode");
+    add(&mut h, Action::AddTriangle);
+    h.hover(pos2(5.0, 5.0));
+    assert!(shown(&h));
+    h.key(Key::Escape);
+    h.hover(pos2(6.0, 5.0));
+    assert!(!shown(&h), "and off again after it");
+}
+
+/// Issue 22.
+#[test]
+fn the_selection_panel_measures_and_copies() {
+    let mut h = Harness::new("2 24 0 0 0 3 0 4\n2 24 0 0 0 0 5 0\n");
+    let first = h.app.doc.lines.len() - 2;
+    h.app.sel.lines = [first].into();
+    for w in [200.0, 280.0, 400.0] {
+        let mut p = Panel::new(w);
+        p.frame(&mut h, vec![]);
+        p.frame(&mut h, vec![]);
+        assert!(p.over <= 0.5, "{w}: {} too wide", p.over);
+    }
+    h.app.run(&egui::Context::default(), Action::Measure);
+    assert_eq!(h.app.status, "Length 5 · Along X 3, Y 0, Z 4");
+    h.app.sel.lines = [first, first + 1].into();
+    h.app.run(&egui::Context::default(), Action::Measure);
+    assert_eq!(h.app.status, "Angle 90° · Projected XY 90°, XZ –, YZ 90°");
+}
+
 /// Issue 16: a file with nothing but subfiles.
 #[test]
 fn subfile_vertices_show_and_copy_as_helpers() {
@@ -3133,4 +3214,134 @@ fn delete_removes_a_helper_vertex() {
     h.app.sel.lines = [h.app.doc.lines.len() - 1].into();
     h.app.delete_selection();
     assert_eq!(h.body(), [SQUARE.trim()]);
+}
+
+/// Dragging X, Y or Z in the Selection panel moves the part all the way.
+#[test]
+fn dragging_a_coordinate_moves_the_part_at_once() {
+    for one_vertex in [true, false] {
+        let mut h = Harness::new("3 16 0 0 0 80 0 0 0 80 0\n");
+        let tri = h.app.doc.lines.len() - 1;
+        if one_vertex {
+            h.app.sel.verts = vec![h.app.doc.lines[tri].kind.vertices()[1]];
+        } else {
+            h.app.sel.lines = [tri].into();
+        }
+        let start = h.app.text.clone();
+        let mut p = Panel::new(280.0);
+        let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        let mut drag = |h: &mut Harness, end: Vec<Event>| {
+            p.frame(h, vec![]);
+            p.frame(h, vec![]);
+            // Right of "X", in the first of the three fields.
+            let top = p.ctx.data(|d| d.get_temp::<f32>(egui::Id::unique("ldps-x-field"))).expect("the X field");
+            let at = pos2(60.0, top + 16.0);
+            p.frame(h, vec![Event::PointerMoved(at)]);
+            p.frame(h, vec![button(at, true)]);
+            let mut seen = vec![h.app.text.clone()];
+            for i in 1..=4 {
+                p.frame(h, vec![Event::PointerMoved(at + egui::vec2(20.0 * i as f32, 0.0))]);
+                seen.push(h.app.text.clone());
+            }
+            assert_eq!(seen[0], start, "a press alone moves nothing");
+            assert!(seen[1..].windows(2).all(|w| w[0] != w[1]), "it follows the mouse: {seen:?}");
+            assert!(h.app.dragging_field());
+            p.frame(h, end);
+            p.frame(h, vec![button(at, false)]);
+            p.frame(h, vec![]);
+            assert!(!h.app.dragging_field());
+            seen.pop().unwrap()
+        };
+        let last = drag(&mut h, vec![]);
+        assert_eq!(h.app.text, last, "letting go keeps it");
+        assert!(if one_vertex { h.app.sel.verts.len() == 1 } else { h.app.sel.lines.contains(&tri) });
+        h.app.run(&egui::Context::default(), Action::Undo);
+        assert_eq!(h.app.text, start, "one undo step for the whole drag");
+        if one_vertex {
+            h.app.sel.verts = vec![h.app.doc.lines[tri].kind.vertices()[1]];
+        }
+        let steps = h.app.history.undo_labels().len();
+        let esc = Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+        drag(&mut h, vec![esc]);
+        assert_eq!(h.app.text, start, "Esc puts it back");
+        assert_eq!(h.app.history.undo_labels().len(), steps);
+    }
+}
+
+/// No button of a bar runs off its panel, however narrow.
+#[test]
+fn the_bars_wrap_in_a_narrow_panel() {
+    let mut h = Harness::new("3 16 0 0 0 80 0 0 0 80 0\n");
+    let mut bad = vec![];
+    for review in [false, true] {
+        if review {
+            h.app.set_workspace(crate::dock::Workspace::Review);
+        }
+        for w in (120..=900).step_by(13).map(|w| w as f32) {
+            for bar in ["text", "view", "draw"] {
+                h.app.tools.draw.on = bar == "draw";
+                let ctx = egui::Context::default();
+                let mut over = 0.0;
+                for _ in 0..3 {
+                    let raw = egui::RawInput { screen_rect: Some(h.rect), ..Default::default() };
+                    ctx.run_ui(raw, |ui| {
+                        let room = Rect::from_min_size(pos2(200.0, 10.0), egui::vec2(w, 560.0));
+                        let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(room));
+                        if bar == "text" { h.app.text_bar(&mut ui) } else { h.app.view_header(&mut ui) }
+                        let r = ui.min_rect();
+                        over = (r.right() - room.right()).max(room.left() - r.left());
+                    })
+                    .drop_without_applying_deltas();
+                }
+                if over > 0.5 {
+                    bad.push(format!("{bar} {w}: {over}"));
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{bad:?}");
+}
+
+/// Nor does anything in the other panels.
+#[test]
+fn every_panel_fits_a_narrow_sidebar() {
+    use crate::dock::Pane;
+    let mut h = Harness::new("3 16 0 0 0 80 0 0 0 80 0\n4 16 0 0 0 40 0 0 40 40 9 0 40 0\n");
+    h.app.sel.lines = [h.app.doc.lines.len() - 1].into();
+    h.app.run(&egui::Context::default(), Action::Flip);
+    h.app.find.open = true;
+    h.app.find.replace = true;
+    let mut bad = vec![];
+    for pane in [
+        Pane::Text,
+        Pane::Problems,
+        Pane::Selection,
+        Pane::Tools,
+        Pane::Library,
+        Pane::Colours,
+        Pane::Primitives,
+        Pane::History,
+        Pane::Header,
+        Pane::Review,
+    ] {
+        for w in [220.0, 260.0, 300.0, 340.0] {
+            let ctx = egui::Context::default();
+            settings_ui::install_fonts(&ctx);
+            let mut over = 0.0;
+            for _ in 0..3 {
+                let raw = egui::RawInput { screen_rect: Some(h.rect), ..Default::default() };
+                ctx.run_ui(raw, |ui| {
+                    let room = Rect::from_min_size(pos2(10.0, 10.0), egui::vec2(w, 560.0));
+                    let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(room));
+                    h.app.pane_ui(&mut ui, pane);
+                    over = ui.min_rect().right() - room.right();
+                })
+                .drop_without_applying_deltas();
+            }
+            if over > 0.5 {
+                bad.push(format!("{pane:?} {w}: {over}"));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{bad:?}");
 }

@@ -5,14 +5,15 @@
 //! replaced a second copy of these fields that floated over the 3D view.
 
 use super::App;
+use super::measure::{Measure, shown};
 use super::settings_ui::{ICON_X, Look, icon_button, inter, segments, strong};
 use super::tools::Selection;
 use crate::actions::Action;
 use crate::dock::Pane;
 use eframe::egui::{self, Align, Color32, Layout, Rect, RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
-use ldps_core::edit::{Axis, centre};
+use ldps_core::edit::{Axis, centre, transform_vertex};
 use ldps_core::mesh::Affine;
-use ldps_core::model::{Colour, Kind, Vertex};
+use ldps_core::model::{Colour, Document, Kind, Vertex};
 use std::collections::HashSet;
 
 const AXES: [&str; 3] = ["X", "Y", "Z"];
@@ -29,6 +30,17 @@ pub struct SelectionPanel {
     /// Goes up with each new selection, so a number half typed for the one
     /// before is dropped and not given to the new one.
     turn: u64,
+    /// While an X, Y or Z field is dragged.
+    live: Option<Live>,
+}
+
+/// The file and the selection as they were before the drag: each step of it
+/// starts from these, and all of it is one undo step.
+struct Live {
+    text: String,
+    doc: Document,
+    verts: Vec<Vertex>,
+    mid: [f64; 3],
 }
 
 #[derive(Clone, Default)]
@@ -41,7 +53,7 @@ struct Info {
     several: bool,
     /// Something here is the file's own, so it can move.
     movable: bool,
-    distance: Option<f64>,
+    measures: Vec<Measure>,
     /// Line, file name, mirrored.
     files: Vec<(usize, String, bool)>,
     more_files: usize,
@@ -56,7 +68,7 @@ fn count(n: usize, one: &str, many: &str) -> String {
 }
 
 /// A number as LDraw files have it: no zeros at the end.
-fn plain(n: f64, places: usize) -> String {
+pub(super) fn plain(n: f64, places: usize) -> String {
     let s = format!("{n:.places$}");
     let s = if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.') } else { &s };
     if s == "-0" { "0".into() } else { s.into() }
@@ -187,6 +199,10 @@ impl App {
                 ui.add_space(8.0);
                 self.position(ui, &k, &info, mid, can_edit);
             }
+            if !info.measures.is_empty() {
+                rule(ui, &k);
+                self.measured(ui, &k, &info.measures);
+            }
             if !info.files.is_empty() {
                 rule(ui, &k);
                 self.selected_files(ui, &k, &info);
@@ -215,13 +231,16 @@ impl App {
         let info = self.selection_info();
         let p = &mut self.tools.panel;
         p.of = Some((self.version, self.sel.clone()));
-        p.edit = info.mid.unwrap_or_default();
         p.info = info;
-        p.turn += 1;
+        // The field being dragged stays the same one, with its own number.
+        if p.live.is_none() {
+            p.edit = p.info.mid.unwrap_or_default();
+            p.turn += 1;
+        }
     }
 
     fn selection_info(&mut self) -> Info {
-        let mut info = Info::default();
+        let mut info = Info { measures: self.measures(), ..Default::default() };
         let points = self.target().map(|t| self.target_points(&t)).unwrap_or_default();
         info.mid = centre(points.iter().copied());
         info.several = points.len() > 1;
@@ -281,10 +300,6 @@ impl App {
             if fixed > 0 {
                 info.about += &format!(". {fixed} of them {} to subfiles and will not move", if fixed == 1 { "belongs" } else { "belong" });
             }
-        }
-        if let [a, b] = verts[..] {
-            let (a, b) = (a.f(), b.f());
-            info.distance = Some((0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f64>().sqrt());
         }
     }
 
@@ -347,15 +362,18 @@ impl App {
         // Beside each other, or below each other where they would not fit.
         let across = w >= 270.0;
         let size = vec2(if across { (w - 16.0) / 3.0 } else { w }, 32.0);
-        let mut apply = false;
+        let (mut apply, mut dragged) = (false, false);
         let turn = self.tools.panel.turn;
         let layout = if across { Layout::left_to_right(Align::Min) } else { Layout::top_down(Align::Min) };
         let height = if across { 32.0 } else { 3.0 * 32.0 + 8.0 };
+        #[cfg(test)]
+        ui.data_mut(|d| d.insert_temp(egui::Id::unique("ldps-x-field"), ui.cursor().top()));
         ui.push_id(("position", turn), |ui| {
             ui.allocate_ui_with_layout(vec2(w, height), layout, |ui| {
                 for a in 0..3 {
                     if can_edit {
                         let r = number(ui, k, &mut self.tools.panel.edit[a], size, places, Some((AXES[a], cols[a])), "", &format!("{} position", AXES[a]));
+                        dragged |= r.dragged();
                         apply |= r.drag_stopped() || r.lost_focus() && !ui.input(|i| i.key_pressed(egui::Key::Escape));
                     } else {
                         // To read, and to copy.
@@ -368,15 +386,107 @@ impl App {
                 }
             });
         });
-        if let Some(d) = info.distance {
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.label("Distance");
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(RichText::new(plain(d, places)).monospace()));
+        if self.tools.panel.live.is_some() && !dragged {
+            self.end_live(!ui.input(|i| i.key_pressed(egui::Key::Escape)));
+        } else if apply {
+            self.move_middle(mid);
+        } else if dragged {
+            self.drag_middle(mid);
+        }
+    }
+
+    /// One frame of dragging a field: the selection follows at once.
+    fn drag_middle(&mut self, mid: [f64; 3]) {
+        if self.tabs.current().locked {
+            return; // Letting go says why it cannot move.
+        }
+        let to = self.tools.panel.edit;
+        let places = self.config.precision.coords;
+        let mut live = match self.tools.panel.live.take() {
+            Some(l) => l,
+            None if to == mid => return,
+            None => Live { text: self.text.clone(), doc: self.doc.clone(), verts: self.sel.verts.clone(), mid },
+        };
+        // The target as it was, found in the file as it was.
+        self.sel.verts = std::mem::take(&mut live.verts);
+        let target = self.target();
+        live.verts = self.sel.verts.clone();
+        if let Some(t) = target {
+            let xf = Affine::translation(std::array::from_fn(|k| to[k] - live.mid[k]));
+            let edits = self.edits_for(&live.doc, &t, &xf);
+            let mut doc = live.doc.clone();
+            doc.apply(&edits);
+            self.sel.verts = live.verts.iter().map(|v| transform_vertex(v, &xf, places)).collect();
+            let text = doc.to_text();
+            if text != self.text {
+                self.text = text;
+                self.rebuild_from(doc, false);
+            }
+        }
+        self.status = format!("Move: {}", (0..3).map(|k| format!("{} {}", AXES[k], plain(to[k], places as usize))).collect::<Vec<_>>().join("  "));
+        self.tools.panel.live = Some(live);
+    }
+
+    /// The drag is over: keep it as one undo step, or put everything back.
+    pub(super) fn end_live(&mut self, keep: bool) {
+        let Some(live) = self.tools.panel.live.take() else { return };
+        if keep && self.text != live.text {
+            self.history.record(&live.text, "Move");
+            self.last_text = self.text.clone();
+            self.rebuild();
+            self.status = "Move done".into();
+        } else {
+            self.text = live.text;
+            self.sel.verts = live.verts;
+            self.rebuild();
+            self.status = "Move cancelled".into();
+        }
+        self.refresh_selection_panel();
+    }
+
+    pub(super) fn dragging_field(&self) -> bool {
+        self.tools.panel.live.is_some()
+    }
+
+    /// At the end of a frame: a drag whose field is no longer drawn (its
+    /// panel was closed, say) ends with the button.
+    pub(super) fn drop_live(&mut self, ctx: &egui::Context) {
+        if self.dragging_field() && !ctx.input(|i| i.pointer.any_down() || i.pointer.any_released()) {
+            self.end_live(true);
+        }
+    }
+
+    /// Lengths and angles; a click on a number copies it.
+    fn measured(&mut self, ui: &mut Ui, k: &Look, measures: &[Measure]) {
+        let mut copy = None;
+        for m in measures {
+            ui.horizontal_wrapped(|ui| {
+                let name = ui.allocate_ui_with_layout(vec2(62.0, 24.0), Layout::left_to_right(Align::Center), |ui| {
+                    ui.set_width(62.0);
+                    ui.label(m.name)
+                });
+                let name = name.inner;
+                if !m.tip.is_empty() {
+                    name.on_hover_text(m.tip);
+                }
+                for (part, v) in &m.values {
+                    let text = shown(*v);
+                    let mut job = egui::text::LayoutJob::default();
+                    if !part.is_empty() {
+                        RichText::new(format!("{part} ")).color(k.weak).append_to(&mut job, ui.style(), egui::FontSelection::Default, Align::Center);
+                    }
+                    let unit = if v.is_some() { m.unit } else { "" };
+                    RichText::new(format!("{text}{unit}")).monospace().append_to(&mut job, ui.style(), egui::FontSelection::Default, Align::Center);
+                    let r = ui.add_enabled(v.is_some(), egui::Button::new(job).frame_when_inactive(false));
+                    if r.on_hover_text("Click to copy").clicked() {
+                        copy = Some(text);
+                    }
+                }
             });
         }
-        if apply {
-            self.move_middle(mid);
+        if let Some(t) = copy {
+            self.status = format!("Copied {t}");
+            ui.ctx().copy_text(t);
         }
     }
 

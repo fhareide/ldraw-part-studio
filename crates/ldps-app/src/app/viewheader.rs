@@ -20,10 +20,48 @@ pub(super) fn more_menu(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
     });
 }
 
+/// Go to the next row of a wrapping bar when something this wide no longer
+/// fits. egui does it for plain widgets, but not for one inside a scope
+/// (`add_enabled_ui`, a combo box): that runs off the edge instead.
+pub(super) fn wrap_for(ui: &mut egui::Ui, width: f32) {
+    if ui.layout().main_wrap() && ui.available_size_before_wrap().x < width && width <= ui.max_rect().width() {
+        ui.end_row();
+    }
+}
+
+/// A line between two groups of a bar; where the next group starts a new row
+/// there is none.
+pub(super) fn divider(ui: &mut egui::Ui) {
+    if ui.layout().main_wrap() && ui.available_size_before_wrap().x < ICON.x + 16.0 {
+        ui.end_row();
+    } else {
+        ui.add_space(3.0);
+        ui.separator();
+    }
+}
+
+/// Some room between two buttons of a bar, unless the row ends there.
+fn gap(ui: &mut egui::Ui, width: f32) {
+    if !ui.layout().main_wrap() || ui.available_size_before_wrap().x >= width {
+        ui.add_space(width);
+    }
+}
+
+/// An [`icon_button`] that can be off.
+pub(super) fn icon_button_if(ui: &mut egui::Ui, enabled: bool, selected: bool, tip: &str, paint: impl FnOnce(&Painter, Rect, Color32, Color32)) -> Response {
+    wrap_for(ui, ICON.x);
+    ui.add_enabled_ui(enabled, |ui| icon_button(ui, selected, tip, paint)).inner
+}
+
+/// Room for a combo box of the bar.
+const COMBO: f32 = 100.0;
+/// How big an icon button is.
+const ICON: egui::Vec2 = vec2(26.0, 22.0);
+
 /// A square icon button, drawn rather than taken from a font so it looks
 /// the same everywhere.
 pub(super) fn icon_button(ui: &mut egui::Ui, selected: bool, tip: &str, paint: impl FnOnce(&Painter, Rect, Color32, Color32)) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(26.0, 22.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(ICON, Sense::click());
     let v = ui.style().interact_selectable(&resp, selected);
     let p = ui.painter();
     if selected {
@@ -257,13 +295,11 @@ impl App {
             };
             type_button(ui, self, T_FACES, Action::SelectFaces, "faces (triangles and quads)", "");
             type_button(ui, self, T_REFS, Action::SelectSubfiles, "subfiles (LDraw type 1)", "1");
-            ui.add_space(3.0);
-            ui.separator();
+            divider(ui);
             // The LDraw line types: 2 (edge lines) and 5 (conditional lines).
             type_button(ui, self, T_LINES, Action::SelectLines, "edge lines (LDraw type 2)", "2");
             type_button(ui, self, T_CONDS, Action::SelectConds, "conditional lines (LDraw type 5)", "5");
-            ui.add_space(3.0);
-            ui.separator();
+            divider(ui);
             // Draw: the poly tool, faces only; while on, where it draws.
             let tip = format!(
                 "Draw{}\nFaces only. Click from an open edge to add a triangle (the next one beside it makes a quad when flat); away from edges, three clicks are a triangle's corners. Drag an edge to extrude it. F fills along a hole, B bridges two edges, Shift+click deletes. Snaps to vertices, edges, then the grid; Ctrl flips snapping; X/Y/Z lock; type a length",
@@ -272,7 +308,7 @@ impl App {
             let drawing = self.tools.draw.on && self.tools.draw.add.is_none();
             // Draw, Add and the gizmos are off in Review mode.
             let edit = !self.reviewing();
-            if ui.add_enabled_ui(edit, |ui| icon_button(ui, drawing, &tip, paint_pen)).inner.clicked() {
+            if icon_button_if(ui, edit, drawing, &tip, paint_pen).clicked() {
                 self.queue(Action::ToggleDraw);
             }
             // Add (Shift+A): one button per kind; the running one is lit.
@@ -287,7 +323,7 @@ impl App {
                 ] {
                     let on = self.tools.draw.add == Some(kind);
                     let tip = format!("Add {}{}\nThe selected vertices first, then click the rest; stays on until Esc", kind.label().to_lowercase(), key(self, a));
-                    if ui.add_enabled_ui(edit, |ui| icon_button(ui, on, &tip, |p, r, fg, faint| paint_add(p, r, fg, faint, kind))).inner.clicked() {
+                    if icon_button_if(ui, edit, on, &tip, |p, r, fg, faint| paint_add(p, r, fg, faint, kind)).clicked() {
                         self.queue(a);
                     }
                 }
@@ -301,6 +337,7 @@ impl App {
                     PlaneChoice::World(_) => "Plane: XY (front)",
                     PlaneChoice::Fixed => "Plane: set",
                 };
+                wrap_for(ui, COMBO);
                 ui.menu_button(RichText::new(name).small(), |ui| {
                     let d = &mut self.tools.draw;
                     ui.radio_value(&mut d.plane_choice, PlaneChoice::Auto, "Auto: the face under the pointer, else the view's")
@@ -319,15 +356,13 @@ impl App {
                     }
                 });
             }
-            ui.add_space(3.0);
-            ui.separator();
+            divider(ui);
             let tip = format!("Select everything: lines, faces and subfiles{}", key(self, Action::ModePrimitives));
             let all = lines_mode && self.tools.types == ALL_TYPES;
             if icon_button(ui, all, &tip, |p, r, fg, faint| paint_type(p, r, fg, faint, ALL_TYPES, true)).clicked() {
                 self.queue(Action::ModePrimitives);
             }
-            ui.add_space(3.0);
-            ui.separator();
+            divider(ui);
             let tip = format!(
                 "Edit subfiles in place{}\nA click on a subfile of your own (not a library file or primitive) edits it inside the part; a click on the part goes back",
                 key(self, Action::ToggleInline)
@@ -343,8 +378,7 @@ impl App {
             {
                 self.queue(Action::ToggleInline);
             }
-            ui.add_space(3.0);
-            ui.separator();
+            divider(ui);
             // The gizmo on the selection: move, rotate or scale (a click on
             // the one shown hides it), and the orientation it uses.
             use super::xform::{Orient, Xform};
@@ -355,7 +389,7 @@ impl App {
             ] {
                 let tip = format!("{help}{}\nClick again to hide it", key(self, a));
                 let on = self.tools.gizmo == Some(kind);
-                if ui.add_enabled_ui(edit, |ui| icon_button(ui, on, &tip, |p, r, fg, faint| paint_gizmo(p, r, fg, faint, kind))).inner.clicked() {
+                if icon_button_if(ui, edit, on, &tip, |p, r, fg, faint| paint_gizmo(p, r, fg, faint, kind)).clicked() {
                     self.queue(a);
                 }
             }
@@ -363,6 +397,7 @@ impl App {
                 "Orientation of the gizmo and the second X/Y/Z press{}\nGlobal: the file's axes. Local: a selected subfile's own axes. Normal: along the selected faces' normal",
                 key(self, Action::NextOrientation)
             );
+            wrap_for(ui, COMBO);
             egui::ComboBox::from_id_salt("orientation")
                 .width(70.0)
                 .selected_text(RichText::new(self.tools.orient.label()).small())
@@ -374,6 +409,7 @@ impl App {
                 .response
                 .on_hover_text(tip);
             let pivot = if self.settings.pivot_cursor { "3D cursor" } else { "Middle" };
+            wrap_for(ui, COMBO);
             egui::ComboBox::from_id_salt("pivot")
                 .width(70.0)
                 .selected_text(RichText::new(pivot).small())
@@ -393,7 +429,7 @@ impl App {
                 if k.is_empty() { String::new() } else { format!("  ({k})") }
             };
                 self.shading_buttons(ui);
-                ui.add_space(4.0);
+                gap(ui, 4.0);
                 let tip = format!("X-ray: clicks and boxes also pick what is behind faces{}", key(self, Action::ToggleXray));
                 if icon_button(ui, self.settings.xray, &tip, |p, r, fg, faint| {
                     // Two overlapping squares, the back one showing through.
@@ -408,16 +444,17 @@ impl App {
                 {
                     self.queue(Action::ToggleXray);
                 }
-                ui.add_space(6.0);
+                gap(ui, 6.0);
                 self.overlays_button(ui);
-                ui.add_space(6.0);
+                gap(ui, 6.0);
                 let ortho = self.viewport.camera.ortho;
                 let tip = format!("Perspective or orthographic{}", key(self, Action::ToggleOrtho));
                 if ui.add(egui::Button::new(if ortho { "Ortho" } else { "Persp" }).frame_when_inactive(false)).on_hover_text(tip).clicked()
                 {
                     self.queue(Action::ToggleOrtho);
                 }
-                ui.add_space(4.0);
+                gap(ui, 4.0);
+                wrap_for(ui, COMBO);
                 egui::ComboBox::from_id_salt("grid")
                     .selected_text(if self.tools.grid > 0.0 { format!("{} LDU", self.tools.grid) } else { "No grid".into() })
                     .width(76.0)
@@ -429,7 +466,7 @@ impl App {
                     })
                     .response
                     .on_hover_text("Grid step for moving and snapping");
-                ui.add_space(2.0);
+                gap(ui, 2.0);
                 self.snap_buttons(ui);
     }
 

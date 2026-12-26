@@ -295,37 +295,6 @@ impl App {
         self.rebuild();
     }
 
-    /// Distance between two selected vertices, the angle at the middle of
-    /// three, or the length of / angle between selected edge lines.
-    fn measure(&mut self) {
-        let v: Vec<[f64; 3]> = self.sel.verts.iter().map(|v| v.f()).collect();
-        let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-        let len = |a: [f64; 3]| (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
-        let angle = |a: [f64; 3], b: [f64; 3]| {
-            let c = (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]) / (len(a) * len(b)).max(1e-300);
-            c.clamp(-1.0, 1.0).acos().to_degrees()
-        };
-        let segs: Vec<[[f64; 3]; 2]> = self
-            .sel
-            .lines
-            .iter()
-            .filter_map(|&i| match self.doc.lines.get(i).map(|l| &l.kind) {
-                Some(Kind::Line([a, b]) | Kind::Cond([a, b, _, _])) => Some([a.f(), b.f()]),
-                _ => None,
-            })
-            .collect();
-        self.status = match (v.as_slice(), segs.as_slice()) {
-            ([a, b], _) => {
-                let d = sub(*b, *a);
-                format!("Distance {:.4} (dx {:.4}, dy {:.4}, dz {:.4})", len(d), d[0], d[1], d[2])
-            }
-            ([a, b, c], _) => format!("Angle at the middle vertex: {:.4}°", angle(sub(*a, *b), sub(*c, *b))),
-            (_, [s]) => format!("Length {:.4}", len(sub(s[1], s[0]))),
-            (_, [s, t]) => format!("Angle between the lines: {:.4}°", angle(sub(s[1], s[0]), sub(t[1], t[0]))),
-            _ => "Measure: select 2 vertices (distance), 3 (angle) or 1-2 edge lines".into(),
-        };
-    }
-
     /// The options for the building tools, in the Geometry tools panel.
     pub(super) fn construct_ui(&mut self, ui: &mut egui::Ui) {
         let run = |ui: &mut egui::Ui, label: &str| ui.button(label).clicked();
@@ -338,7 +307,7 @@ impl App {
 
         ui.separator();
         ui.strong("Ytruder");
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             axis_picker(ui, &mut self.geo.build.y_axis);
             ui.selectable_value(&mut self.geo.build.y_mode, YMode::Distance, "by");
             ui.selectable_value(&mut self.geo.build.y_mode, YMode::ToPlane, "to");
@@ -356,7 +325,7 @@ impl App {
         ui.separator();
         ui.strong("PathTruder");
         ui.label("Draw the profile where the path starts; both are edge lines.");
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if ui
                 .button(format!("Profile ({})", self.geo.build.profile.len()))
                 .on_hover_text("Use the selected lines as the profile")
@@ -374,7 +343,7 @@ impl App {
 
         ui.separator();
         ui.strong("Lines2Pattern");
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label("Colour");
             ui.add(egui::TextEdit::singleline(&mut self.geo.build.pattern_colour).desired_width(50.0));
             ui.checkbox(&mut self.geo.build.pattern_quads, "Quads where flat");
@@ -385,11 +354,11 @@ impl App {
 
         ui.separator();
         ui.strong("Mesh");
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label("Reduce where flat within");
             ui.add(egui::DragValue::new(&mut self.geo.build.reduce_flat_deg).range(0.0..=10.0).speed(0.05).suffix("°"));
         });
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if run(ui, "Reduce") {
                 self.run_construct(Action::MeshReducer);
             }
@@ -400,7 +369,7 @@ impl App {
 
         ui.separator();
         ui.strong("Subfiles");
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if run(ui, "Inline") {
                 self.run_construct(Action::InlineSubfile);
             }
@@ -408,7 +377,7 @@ impl App {
                 self.run_construct(Action::MakeSubfile);
             }
         });
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label("Symmetric across");
             axis_picker(ui, &mut self.geo.build.sym_axis);
             ui.checkbox(&mut self.geo.build.sym_middle, "middle")
@@ -421,7 +390,7 @@ impl App {
                 ui.add(egui::DragValue::new(&mut self.geo.build.sym_at).speed(0.1).max_decimals(4));
             }
         });
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label("Near misses up to");
             ui.add(egui::DragValue::new(&mut self.geo.build.sym_near).range(0.0..=1.0).speed(0.005).max_decimals(3).suffix(" LDU"))
                 .on_hover_text("Lines whose mirror image is this close (each corner) still pair up, and the copy is made to mirror exactly. 0: exact matches only.");

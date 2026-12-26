@@ -2,7 +2,7 @@
 //! flip, inline, split), find and replace, and inserting lines.
 
 use super::App;
-use super::viewheader::icon_button;
+use super::viewheader::{divider, icon_button, icon_button_if};
 use crate::actions::Action;
 use crate::editor::line_char_range;
 use ldps_core::model::TextEdit;
@@ -93,16 +93,17 @@ impl App {
                 let key = keymap.shortcut(a).map(|s| format!(" ({})", ui.ctx().format_shortcut(&s))).unwrap_or_default();
                 format!("{tip}{key}")
             };
-            let b = |ui: &mut egui::Ui, text: &str, a: Action, paint: Icon| -> Option<Action> {
+            let b_if = |ui: &mut egui::Ui, on: bool, text: &str, a: Action, paint: Icon| -> Option<Action> {
                 let t = tip(ui, text, a);
                 // Editing buttons are off in Review mode.
-                ui.add_enabled_ui(!(review && a.edits()), |ui| icon_button(ui, false, &t, paint)).inner.clicked().then_some(a)
+                icon_button_if(ui, on && !(review && a.edits()), false, &t, paint).clicked().then_some(a)
             };
+            let b = |ui: &mut egui::Ui, text: &str, a: Action, paint: Icon| b_if(ui, true, text, a, paint);
             let undo_tip = self.history.undo_label().map_or("Nothing to undo".to_string(), |l| format!("Undo {l}"));
             let redo_tip = self.history.redo_label().map_or("Nothing to redo".to_string(), |l| format!("Redo {l}"));
             let (can_undo, can_redo) = (self.history.can_undo(), self.history.can_redo());
-            act = act.or(ui.add_enabled_ui(can_undo, |ui| b(ui, &undo_tip, Action::Undo, icon::undo)).inner);
-            act = act.or(ui.add_enabled_ui(can_redo, |ui| b(ui, &redo_tip, Action::Redo, icon::redo)).inner);
+            act = act.or(b_if(ui, can_undo, &undo_tip, Action::Undo, icon::undo));
+            act = act.or(b_if(ui, can_redo, &redo_tip, Action::Redo, icon::redo));
             let r = icon_button(ui, false, "History: every change to this file; a click goes back (or forward) to it", icon::history);
             egui::Popup::menu(&r).show(|ui| {
                 ui.set_min_width(320.0);
@@ -118,15 +119,15 @@ impl App {
                     ui.close();
                 }
             });
-            ui.separator();
+            divider(ui);
             act = act.or(b(ui, "Comment the selected lines out (0 //), or back in", Action::ToggleComment, icon::comment));
             act = act.or(b(ui, "Hide the selected lines in the 3D view (not saved)", Action::Hide, icon::hide));
             act = act.or(b(ui, "Show the hidden lines again", Action::ShowAll, icon::show));
             only = icon_button(ui, false, "Draw only the selected lines: hide the rest", icon::only).clicked();
-            ui.separator();
+            divider(ui);
             act = act.or(b(ui, "Find and replace in the text", Action::FindText, icon::find));
-            ui.separator();
-            let r = ui.add_enabled_ui(!review, |ui| icon_button(ui, false, "Round the selected lines (shared corners move together)", icon::round)).inner;
+            divider(ui);
+            let r = icon_button_if(ui, !review, false, "Round the selected lines (shared corners move together)", icon::round);
             egui::Popup::menu(&r).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
                 let key = tip(ui, "Round the selection", Action::RoundSelection);
                 if ui.button(key).clicked() {
@@ -147,7 +148,7 @@ impl App {
                     ui.close();
                 }
             });
-            let r = ui.add_enabled_ui(!review, |ui| icon_button(ui, false, "Sort the selected lines (all, with none selected)", icon::sort)).inner;
+            let r = icon_button_if(ui, !review, false, "Sort the selected lines (all, with none selected)", icon::sort);
             egui::Popup::menu(&r).show(|ui| {
                 if ui.button("By line type, then colour").clicked() {
                     sort = Some(SortBy::Type);
@@ -165,8 +166,8 @@ impl App {
             act = act.or(b(ui, "Inline: replace the selected subfile reference by its lines", Action::InlineSubfile, icon::inline));
             act = act.or(b(ui, "Split the selected quads into triangles", Action::SplitQuads, icon::split));
             act = act.or(b(ui, "Join triangle pairs into quads (Rectifier)", Action::Rectifier, icon::to_quads));
-            ui.separator();
-            let r = ui.add_enabled_ui(!review, |ui| icon_button(ui, false, "Insert a new line after the cursor", icon::insert)).inner;
+            divider(ui);
+            let r = icon_button_if(ui, !review, false, "Insert a new line after the cursor", icon::insert);
             egui::Popup::menu(&r).show(|ui| {
                 for (what, label) in [
                     (Insert::History, "History line (today, your name)"),
@@ -343,7 +344,7 @@ impl App {
                 }
             });
             if self.find.replace {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     let r = ui.add(egui::TextEdit::singleline(&mut self.find.with).hint_text("Replace with").desired_width(160.0));
                     if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {

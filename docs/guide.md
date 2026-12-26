@@ -57,7 +57,8 @@ cargo run --release -p ldps-app -- path/to/part.dat
   - orbiting stops at straight up and straight down. **Free rotation** (view
     menu, or Settings > Mouse and picking) turns the view any way, also upside down and
     tilted; a standard view puts it upright again;
-  - the wheel zooms towards the mouse.
+  - the wheel zooms towards the surface under the mouse, close enough to see a
+    gap of 0.001 LDU.
 
   Settings > Mouse and picking can switch to right-drag orbiting. Then Alt+left-drag also
   orbits and middle-drag pans. Help > Keyboard shortcuts lists everything.
@@ -211,7 +212,7 @@ cargo run --release -p ldps-app -- path/to/part.dat
   - **Points:** the selected vertices are used first, in pick order; clicks
     give the rest, with Draw's snapping (vertices and helper vertices, edges
     and their middles, the grid), X/Y/Z locks and typed lengths, and a
-    preview.
+    preview. The vertices show while adding or drawing, in any mode.
   - **Stays on:** one item after another, each its own undo step, until Esc
     or a right-click (the first Esc drops points already clicked). Lines
     chain.
@@ -328,6 +329,8 @@ cargo run --release -p ldps-app -- path/to/part.dat
   Alt+H shows it all again. Hidden lines are not drawn or picked and show
   grey in the text; nothing about hiding is saved. Editing a hidden line
   shows it again.
+- **Double-click** selects a whole number, with its sign and decimals, or a
+  whole file name with its `.dat`; elsewhere a word.
 - **Comment out:** Ctrl+/ puts `0 // ` in front of the selected lines, or
   takes it off.
 - **The bar over the text:** Undo and Redo (the tip names the step), History
@@ -469,8 +472,10 @@ Every 3D edit is written back to the text as line edits and is one undo step
 - **Selection panel** (T shows and hides it, with the other tabs beside it):
   - what is selected, and how many lines use the selected vertices;
   - X, Y and Z of a vertex, or of the middle of several vertices, faces or
-    subfiles. Enter, Tab or a drag moves them there; Esc leaves them. With two
-    vertices it also shows their distance. Vertices of subfiles are read-only;
+    subfiles. Enter or Tab moves them to a typed number; dragging a field
+    moves them as you drag, as one undo step. Esc leaves them where they were.
+    Vertices of subfiles are read-only;
+  - lengths and angles (Measuring, below); a click on a number copies it;
   - the selected subfiles, each with a button that opens it, and the colour,
     with a button to the Colours panel;
   - move, rotate, scale and mirror by numbers, about the selection's middle or
@@ -704,8 +709,18 @@ Two modes, switched in the middle of the menu bar (Ctrl+Alt+1 and Ctrl+Alt+2), e
 New subparts open in a tab drawn inside the part, unsaved until you save
 them; you stay in the file you were editing.
 
-- **Measure** (I): the distance between two selected vertices, the angle at
-  the middle of three, the length of an edge line or the angle between two.
+- **Measuring:** the Selection panel shows, and a click on a number copies:
+  - two vertices: their distance, and how far along X, Y and Z;
+  - three vertices: the angle at the second one picked, also flattened onto
+    the XY, XZ and YZ planes;
+  - an edge line: its length, and along each axis;
+  - two edge lines: the angle between them, from the corner they share, also
+    flattened. Without a shared corner it is the smaller angle;
+  - a conditional line: also the dihedral angle between the faces its control
+    points are on (180° is flat).
+
+  Lines and vertices inside subfiles count too. **Measure** (I) puts the same
+  in the status bar.
 - **Primgen** (Primitives panel): writes a primitive file for any fraction of
   edge, disc, negative disc, chord, cylinder, ring or cone, at 8, 16 or 48
   segments, with the official layout: the unit circle rounded to 4 decimals and

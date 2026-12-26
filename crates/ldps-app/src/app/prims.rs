@@ -221,11 +221,12 @@ impl App {
 
     pub(super) fn prims_pane(&mut self, ui: &mut egui::Ui) {
         let drag = |ui: &mut egui::Ui, v: &mut f64, speed: f64| ui.add(egui::DragValue::new(v).speed(speed).max_decimals(4)).changed();
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if ui.button("From selection").on_hover_text("Centre, radius, axis and arc from the selected vertices or lines").clicked() {
                 self.prims_from_selection();
             }
             let p = &mut self.panes.prims;
+            super::viewheader::wrap_for(ui, 110.0);
             egui::ComboBox::from_id_salt("prim-family").selected_text(p.shape.family.label()).show_ui(ui, |ui| {
                 for f in Family::ALL {
                     ui.selectable_value(&mut p.shape.family, f, f.label());
@@ -236,7 +237,7 @@ impl App {
         let p = &mut self.panes.prims;
         egui::Grid::new("prim-grid").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
             ui.label("Centre");
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 for c in &mut p.shape.centre {
                     drag(ui, c, 0.1);
                 }
@@ -246,7 +247,7 @@ impl App {
             });
             ui.end_row();
             ui.label("Axis").on_hover_text("Cylinders and cones extend this way; flat ones face it. LDraw's down is +Y.");
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 for (name, a) in AXES {
                     if ui.add(egui::Button::selectable(dot(a, p.shape.axis) > 0.9999, name)).clicked() {
                         p.shape.axis = a;
@@ -256,7 +257,7 @@ impl App {
             });
             ui.end_row();
             ui.label("Radius");
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if p.shape.family.has_inner() {
                     ui.label("inner");
                     drag(ui, &mut p.shape.inner, 0.1);
@@ -271,7 +272,7 @@ impl App {
                 ui.end_row();
             }
             ui.label("Arc");
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 for (label, deg) in [("¼", 90.0), ("½", 180.0), ("¾", 270.0), ("full", 360.0)] {
                     if ui.add(egui::Button::selectable((p.shape.sweep_deg - deg).abs() < 1e-9, label)).clicked() {
                         p.shape.sweep_deg = deg;
@@ -282,7 +283,7 @@ impl App {
             });
             ui.end_row();
             ui.label("Start at");
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 for deg in [0.0, 90.0, 180.0, 270.0] {
                     if ui.add(egui::Button::selectable((p.shape.start_deg - deg).abs() < 1e-9, format!("{deg}°"))).clicked() {
                         p.shape.start_deg = deg;
@@ -330,9 +331,9 @@ impl App {
             self.prims_insert();
         }
         ui.separator();
-        egui::CollapsingHeader::new("Find primitives in the geometry").default_open(true).show(ui, |ui| self.find_ui(ui));
+        egui::CollapsingHeader::new("Find primitives").default_open(true).show(ui, |ui| self.find_ui(ui));
         ui.separator();
-        let open = egui::CollapsingHeader::new("Generate a primitive file (Primgen)")
+        let open = egui::CollapsingHeader::new("New primitive (Primgen)")
             .open(self.panes.prims.show_primgen.then_some(true))
             .show(ui, |ui| self.primgen_ui(ui));
         if open.header_response.clicked() || self.panes.prims.show_primgen {
@@ -344,12 +345,13 @@ impl App {
     /// and open it in a tab.
     fn primgen_ui(&mut self, ui: &mut egui::Ui) {
         let p = &mut self.panes.prims;
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             egui::ComboBox::from_id_salt("gen-family").selected_text(p.gen_family.label()).show_ui(ui, |ui| {
                 for f in GENERATED {
                     ui.selectable_value(&mut p.gen_family, f, f.label());
                 }
             });
+            super::viewheader::wrap_for(ui, 110.0);
             egui::ComboBox::from_id_salt("gen-res").selected_text(p.gen_res.label()).show_ui(ui, |ui| {
                 for r in [Resolution::Standard, Resolution::High, Resolution::Low] {
                     ui.selectable_value(&mut p.gen_res, r, r.label());
@@ -358,7 +360,7 @@ impl App {
         });
         let seg = p.gen_res.segments();
         p.gen_n = p.gen_n.clamp(1, seg);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.add(egui::DragValue::new(&mut p.gen_n).range(1..=seg));
             ui.label(format!("of {seg} segments"));
             if p.gen_family.has_inner() {

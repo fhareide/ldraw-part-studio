@@ -227,18 +227,18 @@ impl App {
             self.find_start(ui.ctx());
         }
         let f = &mut self.panes.prims.find;
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label("Tolerance").on_hover_text("How far the geometry may be from the primitive");
             ui.add(egui::DragValue::new(&mut f.opts.tolerance).range(0.001..=1.0).speed(0.005).max_decimals(3).suffix(" LDU"));
         });
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.checkbox(&mut f.opts.odd_counts, "Odd segment counts")
                 .on_hover_text("Also find circles with 24, 32, ... sides. They are drawn with 16 or 48, which changes the shape a little.");
             ui.checkbox(&mut f.opts.studs, "Studs");
         });
         let what = if self.sel.lines.is_empty() { "Find in the part" } else { "Find in the selection" };
         let mut start = false;
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let busy = f.running.is_some();
             start = ui.add_enabled(!busy, egui::Button::new(what)).clicked();
             if busy {
