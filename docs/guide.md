@@ -284,7 +284,8 @@ cargo run --release -p ldps-app -- path/to/part.dat
 - **Subfile vertices:** in vertex mode the corners drawn by subfiles, library
   files and primitives included, show as hollow rings. With editing in place
   (Tab) on they can be picked to measure, build faces from or fit primitives
-  to, but they are read-only. With it off they show as faint small dots and
+  to, but they are read-only. Ctrl+C copies one as a helper vertex
+  (`0 !LPE VERTEX`). With it off they show as faint small dots and
   can't be picked: moves, Draw and the 3D cursor only snap to them.
 - **Adjust last tool:** after Edger, Unificator, Rectifier, Slice or
   Intersector runs from a menu, its options float over the bottom left of the
@@ -443,7 +444,8 @@ Every 3D edit is written back to the text as line edits and is one undo step
   exact point, so corners stay joined.
 - **Tools:** Add (Shift+A, below) for new lines and faces;
   Merge (M, below); Snap to grid; Flip (W) winding, or
-  INVERTNEXT for subfiles; Delete. A `0 BFC INVERTNEXT` goes with its subfile
+  INVERTNEXT for subfiles (a flat subfile gets a -1 scale on its flat axis
+  instead, as `BFC INVERTNEXT` is an error there); Delete. A `0 BFC INVERTNEXT` goes with its subfile
   when that is copied, cut, duplicated, deleted or moved to a new subfile.
 - **Copy, cut and paste** ([decisions](clipboard-decisions.md)):
   Ctrl+C, Ctrl+X and Ctrl+V in the 3D view (also in the Edit menu and the
@@ -597,7 +599,9 @@ only new points.
 - **Isecalc:** edge lines where the selected faces pass through each other or
   other faces, without cutting anything. Faces inside subfiles and primitives
   count too: select a face of the file itself, or single faces inside a
-  primitive (Face mode); there is no need to select the other one. The lines go in the file, the subfile stays as it is, and edge
+  primitive (Face mode); there is no need to select the other one. When selected faces cross each
+  other, only those crossings get lines, so select both sides to leave other
+  faces out. The lines go in the file, the subfile stays as it is, and edge
   lines that are there already are not added again.
 - **Ytruder:** extrudes the selected edge lines into faces along X, Y or Z: by
   a distance, down to a plane, or to their mirror image across a plane.

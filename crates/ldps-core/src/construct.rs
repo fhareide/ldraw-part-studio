@@ -76,7 +76,9 @@ fn polygon(colour: &str, pts: &[V3], p: Precision) -> Option<String> {
 
 /// Edge lines where the selected faces pass through each other, other faces
 /// or the faces of subfiles (`around`), without cutting anything (LDPE's
-/// Isecalc). Edge lines that are there already are not added again.
+/// Isecalc). When selected faces cross each other, only those crossings count:
+/// both sides were picked, so other faces are not meant. Edge lines that are
+/// there already are not added again.
 pub fn isecalc(doc: &Document, selected: &BTreeSet<usize>, around: Surroundings, p: Precision) -> ToolResult {
     if !selected.iter().any(|&i| matches!(doc.lines.get(i).map(|l| &l.kind), Some(Kind::Tri(_) | Kind::Quad(_)))) {
         let summary = "Isecalc: select a triangle or quad of this file; it is checked against all others, also those in subfiles";
@@ -89,8 +91,13 @@ pub fn isecalc(doc: &Document, selected: &BTreeSet<usize>, around: Surroundings,
     });
     let mut seen: HashSet<(QKey, QKey)> = own.chain(around.lines.iter().map(|s| key(s[0], s[1]))).collect();
     let mut lines = vec![];
-    let crossings = face_crossings(doc, selected).into_iter().map(|(_, _, s)| s);
-    for s in crossings.chain(crossings_around(doc, selected, around.faces)) {
+    let mut crossings = face_crossings(doc, selected);
+    let among = crossings.iter().any(|(_, b, _)| selected.contains(b));
+    if among {
+        crossings.retain(|(_, b, _)| selected.contains(b));
+    }
+    let others = if among { vec![] } else { crossings_around(doc, selected, around.faces) };
+    for s in crossings.into_iter().map(|(_, _, s)| s).chain(others) {
         let v = s.map(|q| new_vertex(q, p.coords));
         // One too short for the decimals would be a line to the same point.
         if v[0] != v[1] && seen.insert(key(v[0].f(), v[1].f())) {
@@ -99,7 +106,7 @@ pub fn isecalc(doc: &Document, selected: &BTreeSet<usize>, around: Surroundings,
     }
     let n = lines.len();
     let edits = if n == 0 { vec![] } else { vec![TextEdit { line: insert_point(doc, Some(selected)), remove: 0, insert: lines }] };
-    ToolResult { edits, summary: format!("Isecalc: added {n} edge line(s) where faces cross") }
+    ToolResult { edits, summary: format!("Isecalc: added {n} edge line(s) where {} cross", if among { "the selected faces" } else { "faces" }) }
 }
 
 // ---------------------------------------------------------------- ytruder
@@ -1138,6 +1145,26 @@ mod tests {
             let r = isecalc(&doc, &sel.iter().copied().collect(), Surroundings::default(), Precision::default());
             assert!(r.summary.contains("added 1 "), "{sel:?}: {}", r.summary);
         }
+    }
+
+    /// Issue 17.
+    #[test]
+    fn isecalc_keeps_to_the_selected_faces_when_they_cross() {
+        // Two walls through a floor and a shelf.
+        let flat = |y: f64| format!("4 16 -10 {y} -10 -10 {y} 10 10 {y} 10 10 {y} -10\n");
+        let wall = |x: f64| format!("4 16 {x} -5 -8 {x} 5 -8 {x} 5 8 {x} -5 8\n");
+        let doc = Document::parse(&(flat(0.0) + &flat(2.0) + &wall(3.0) + &wall(6.0)));
+        let below = [[[-10.0, -2.0, -10.0], [-10.0, -2.0, 10.0], [30.0, -2.0, 10.0]]];
+        let around = Surroundings { faces: &below, ..Default::default() };
+        let added = |sel: &[usize]| {
+            let r = isecalc(&doc, &sel.iter().copied().collect(), around, Precision::default());
+            r.edits.into_iter().flat_map(|e| e.insert).collect::<Vec<_>>()
+        };
+        assert_eq!(added(&[0, 2]), ["2 24 3 0 8 3 0 -8"], "not the shelf, nor the subfile's face");
+        assert_eq!(added(&[0, 2, 3]).len(), 2);
+        // Only one side selected: against everything, as before.
+        assert_eq!(added(&[2]).len(), 3);
+        assert_eq!(added(&[2, 3]).len(), 6);
     }
 
     #[test]

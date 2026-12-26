@@ -26,6 +26,8 @@ struct Harness {
     mods: Modifiers,
     /// The last text the app put on the clipboard.
     copied: Option<String>,
+    /// Where the last frame drew circles (vertex dots, for one).
+    circles: Vec<Pos2>,
 }
 
 fn part(body: &str) -> String {
@@ -58,6 +60,7 @@ impl Harness {
             pointer: pos2(5.0, 5.0),
             mods: Modifiers::NONE,
             copied: None,
+            circles: vec![],
         };
         h.frame(vec![Event::PointerMoved(h.pointer)]);
         h
@@ -83,6 +86,7 @@ impl Harness {
             let v = ViewResult { response, rect, view_proj: vp, eye, forward };
             app.view_interaction(ui, &v);
         });
+        self.circles = out.shapes.iter().filter_map(|s| if let egui::Shape::Circle(c) = &s.shape { Some(c.center) } else { None }).collect();
         for c in &out.platform_output.commands {
             if let egui::OutputCommand::CopyText(t) = c {
                 self.copied = Some(t.clone());
@@ -3069,6 +3073,38 @@ fn isecalc_on_one_face_inside_a_subfile() {
     let x: Vec<f64> = added[0].split(' ').skip(2).step_by(3).map(|n| n.parse().unwrap()).collect();
     assert!(x.iter().all(|&x| (-0.01..=20.01).contains(&x)), "only along the selected face: {added:?}");
     assert_eq!(h.app.inner_count(), 1, "still selected");
+}
+
+/// Issue 16: a file with nothing but subfiles.
+#[test]
+fn subfile_vertices_show_and_copy_as_helpers() {
+    let mut h = with_floor("verts");
+    h.app.settings.inline_edit = true;
+    h.app.set_text("1 2 0 0 5 1 0 0 0 1 0 0 0 1 s\\sub.dat\n".into(), false);
+    h.app.rebuild();
+    h.key(Key::Num1);
+    let at = h.at([40.0, 40.0, 5.0]);
+    assert!(h.circles.iter().any(|c| c.distance(at) < 1.0), "drawn without any vertex of the file's own");
+    // A click on a subfile of one's own edits it in place; on a primitive it
+    // picks the vertex.
+    h.app.sel.verts = vec![h.app.sub_vertices().iter().find(|(v, _)| v.f() == [40.0, 40.0, 5.0]).unwrap().0];
+    h.key_with(Key::C, Modifiers::COMMAND);
+    assert_eq!(h.copied.as_deref(), Some("0 !LPE VERTEX 40 40 5\n"));
+    h.app.paste_text("0 !LPE VERTEX 40 40 5\n");
+    assert!(h.app.text.contains("0 !LPE VERTEX 40 40 5"), "{}", h.app.status);
+}
+
+/// Issue 23.
+#[test]
+fn flipping_a_flat_subfile_changes_its_matrix() {
+    let mut h = with_floor("flip");
+    h.app.sel.lines = [h.app.doc.lines.iter().position(|l| matches!(l.kind, ldps_core::model::Kind::Ref(_))).unwrap()].into();
+    let before = h.body();
+    h.app.run(&egui::Context::default(), Action::Flip);
+    assert_eq!(h.body()[0], "1 2 0 0 5 1 0 0 0 1 0 0 0 -1 s\\sub.dat");
+    assert!(!h.app.text.contains("INVERTNEXT"));
+    h.app.run(&egui::Context::default(), Action::Flip);
+    assert_eq!(h.body(), before, "and back");
 }
 
 #[test]

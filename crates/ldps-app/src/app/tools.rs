@@ -17,7 +17,7 @@ use ldps_core::edit::{
 };
 use ldps_core::mesh::Affine;
 use ldps_core::mesh::ray_triangle;
-use ldps_core::model::{Colour, Kind, Line, TextEdit, Vertex};
+use ldps_core::model::{Colour, Kind, Line, SubfileRef, TextEdit, Vertex};
 use ldps_core::{Dec, Document};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
@@ -475,7 +475,9 @@ impl App {
 
     pub(super) fn flip_selection(&mut self) {
         let lines = self.target_lines();
-        let edits = flip_winding(&self.doc, &lines);
+        let base = self.base_dir();
+        let flat = |r: &SubfileRef| ldps_core::refcheck::flipped_flat(r, self.library.as_deref(), base.as_deref());
+        let edits = flip_winding(&self.doc, &lines, flat);
         self.commit_edits(&edits, "Flip winding");
     }
 
@@ -1525,7 +1527,7 @@ impl App {
         // Vertex mode: clear dots on every vertex, as in Blender: dark with a
         // light ring. Hidden ones are not drawn (X-ray shows them). Otherwise
         // (dots switched on in Overlays) smaller.
-        if !all.is_empty() {
+        if !all.is_empty() || !subs.is_empty() {
             let r = if vert_mode { (self.tools.marker_size * 0.55).max(1.8) } else { (self.tools.marker_size * 0.38).max(1.2) };
             let fill = Color32::from_gray(18);
             let ring = Color32::from_white_alpha(if vert_mode { 200 } else { 140 });

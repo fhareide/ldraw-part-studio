@@ -277,8 +277,7 @@ impl<'a> Subfiles<'a> {
         if let Some(inv) = invertnext
             && !flat.is_empty()
         {
-            // Mirror on a flat axis at 0 if there is one: no move needed then.
-            let k = flat.iter().copied().find(|&k| lo[k].abs() < FLAT).unwrap_or(flat[0]);
+            let k = mirror_axis(&flat, &lo);
             let fixed = flat_fix(r, k, lo[k], |v| -v);
             out.push(
                 issue(
@@ -290,6 +289,38 @@ impl<'a> Subfiles<'a> {
             );
         }
     }
+}
+
+/// Of the axes a subfile is flat on, the one to mirror it on: one where it
+/// is at 0 if there is one, as it need not move then.
+fn mirror_axis(flat: &[usize], lo: &[f64; 3]) -> usize {
+    flat.iter().copied().find(|&k| lo[k].abs() < FLAT).unwrap_or(flat[0])
+}
+
+/// The reference turned inside out by a -1 scale on an axis its subfile is
+/// flat on, drawing the same: `BFC INVERTNEXT` is an error there. `None` when
+/// the subfile is not flat, is not found, or the matrix has no inverse.
+pub fn flipped_flat(r: &SubfileRef, library: Option<&Library>, base_dir: Option<&Path>) -> Option<SubfileRef> {
+    if r.determinant().abs() < 1e-9 {
+        return None;
+    }
+    let mut files = Subfiles::new(library, base_dir, vec![]);
+    let (path, info) = files.get(&r.file)?;
+    let (bounds, complete) = files.bounds(&path, &info, &mut vec![]);
+    if !complete {
+        return None;
+    }
+    let Some([lo, hi]) = bounds else {
+        // As the check has it: an empty chord is flat on Y.
+        let empty = normalize_name(&r.file) != "empty.dat" && files.placeholder(&info, &mut vec![]);
+        return empty.then(|| flat_fix(r, 1, 0.0, |v| -v));
+    };
+    let flat: Vec<usize> = (0..3).filter(|&k| hi[k] - lo[k] < FLAT).collect();
+    if flat.is_empty() || flat.len() == 3 {
+        return None;
+    }
+    let k = mirror_axis(&flat, &lo);
+    Some(flat_fix(r, k, lo[k], |v| -v))
 }
 
 fn load(path: &Path) -> Option<Arc<Info>> {

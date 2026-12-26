@@ -208,18 +208,19 @@ fn flip_kind(kind: &Kind) -> Option<Kind> {
 }
 
 /// Reverse the winding of triangles and quads. For subfile references, add
-/// or remove a `0 BFC INVERTNEXT` line in front.
-pub fn flip_winding(doc: &Document, lines: &BTreeSet<usize>) -> Vec<TextEdit> {
+/// or remove a `0 BFC INVERTNEXT` line in front; or, for a flat subfile, turn
+/// it by its matrix. `flat` gives that turned reference
+/// ([`crate::refcheck::flipped_flat`]), or `None` when it is not flat.
+pub fn flip_winding(doc: &Document, lines: &BTreeSet<usize>, flat: impl Fn(&SubfileRef) -> Option<SubfileRef>) -> Vec<TextEdit> {
     let mut out = vec![];
     for &i in lines {
         let Some(l) = doc.lines.get(i) else { continue };
         match &l.kind {
-            Kind::Ref(_) => {
-                match invert_line(doc, i) {
-                    Some(k) => out.push(TextEdit::delete(k)),
-                    None => out.push(TextEdit::insert(i, "0 BFC INVERTNEXT")),
-                }
-            }
+            Kind::Ref(r) => out.push(match (invert_line(doc, i), flat(r)) {
+                (Some(k), _) => TextEdit::delete(k),
+                (None, Some(turned)) => TextEdit::replace(i, format_kind(&l.colour_raw, &Kind::Ref(turned))),
+                (None, None) => TextEdit::insert(i, "0 BFC INVERTNEXT"),
+            }),
             k => {
                 if let Some(f) = flip_kind(k) {
                     out.push(TextEdit::replace(i, format_kind(&l.colour_raw, &f)));
@@ -369,7 +370,7 @@ mod tests {
     fn flip_and_invertnext_toggle() {
         let text = "4 16 0 0 0 1 0 0 1 1 0 0 1 0\n0 BFC INVERTNEXT\n1 16 0 0 0 1 0 0 0 1 0 0 0 1 stud.dat\n1 16 0 0 0 1 0 0 0 1 0 0 0 1 stud.dat\n";
         let doc = Document::parse(text);
-        let edits = flip_winding(&doc, &[0, 2, 3].into());
+        let edits = flip_winding(&doc, &[0, 2, 3].into(), |_| None);
         assert_eq!(
             run(text, &edits),
             "4 16 0 0 0 0 1 0 1 1 0 1 0 0\n1 16 0 0 0 1 0 0 0 1 0 0 0 1 stud.dat\n0 BFC INVERTNEXT\n1 16 0 0 0 1 0 0 0 1 0 0 0 1 stud.dat\n"

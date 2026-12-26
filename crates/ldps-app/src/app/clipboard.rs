@@ -11,8 +11,8 @@ use super::App;
 use eframe::egui;
 use ldps_core::clipboard::{copy_text, paste_lines};
 use ldps_core::edit::with_inverts;
-use ldps_core::model::{Kind, TextEdit};
-use std::collections::BTreeSet;
+use ldps_core::model::{Kind, TextEdit, Vertex, format_kind};
+use std::collections::{BTreeSet, HashSet};
 
 #[derive(Default)]
 pub(super) struct Paste {
@@ -62,11 +62,20 @@ impl App {
         with_inverts(&self.doc, &lines)
     }
 
+    /// Selected vertices that only subfiles have, as helper vertices.
+    fn clip_vertices(&mut self) -> Vec<String> {
+        let subs: HashSet<Vertex> = self.sub_vertices().iter().map(|(v, _)| *v).collect();
+        self.sel.verts.iter().filter(|v| subs.contains(v)).map(|v| format_kind("", &Kind::Helper([*v])) + "\n").collect()
+    }
+
     pub(super) fn copy_selection(&mut self, ctx: &egui::Context, cut: bool) {
         let lines = self.clip_lines();
         let what = if cut { "Cut" } else { "Copy" };
         // Out of a subfile things can be copied, not cut.
-        let inner: Vec<String> = if cut { vec![] } else { self.inner_selected().into_iter().flat_map(|(_, l)| l).map(|l| l.raw + "\n").collect() };
+        let mut inner: Vec<String> = if cut { vec![] } else { self.inner_selected().into_iter().flat_map(|(_, l)| l).map(|l| l.raw + "\n").collect() };
+        if !cut {
+            inner.extend(self.clip_vertices());
+        }
         if lines.is_empty() && inner.is_empty() {
             self.status = format!("{what}: select something first");
             return;

@@ -943,6 +943,23 @@ mod tests {
         assert_eq!(issues.iter().map(|i| (i.code, i.severity)).collect::<Vec<_>>(), [("flat-invertnext", Severity::Error)]);
         assert_eq!(fixed(text, &issues[0]).trim_end(), "0 BFC CERTIFY CCW\n1 16 0 0 0 1 0 0 0 -1 0 0 0 1 disc.dat");
         assert!(codes("0 BFC CERTIFY CCW\n0 BFC INVERTNEXT\n1 16 0 0 0 1 0 0 0 1 0 0 0 1 solid.dat").is_empty());
+        // Flipping one gives that -1 scale at once, and back (issue 23).
+        let flip = |text: &str| {
+            let doc = Document::parse(text);
+            let flat = |r: &crate::model::SubfileRef| crate::refcheck::flipped_flat(r, Some(&lib), None);
+            crate::edit::flip_winding(&doc, &[0].into(), flat).iter().map(|e| (e.remove, e.insert.join("|"))).collect::<Vec<_>>()
+        };
+        for (from, to) in [
+            ("1 16 0 0 0 1 0 0 0 1 0 0 0 1 disc.dat", (1, "1 16 0 0 0 1 0 0 0 -1 0 0 0 1 disc.dat")),
+            ("1 16 0 0 0 1 0 0 0 -1 0 0 0 1 disc.dat", (1, "1 16 0 0 0 1 0 0 0 1 0 0 0 1 disc.dat")),
+            // Flat at Y = 1: moved, to stay where it is.
+            ("1 16 0 0 0 1 0 0 0 1 0 0 0 1 raised.dat", (1, "1 16 0 2 0 1 0 0 0 -1 0 0 0 1 raised.dat")),
+            ("1 16 0 0 0 1 0 0 0 1 0 0 0 1 chord.dat", (1, "1 16 0 0 0 1 0 0 0 -1 0 0 0 1 chord.dat")),
+            ("1 16 0 0 0 1 0 0 0 1 0 0 0 1 solid.dat", (0, "0 BFC INVERTNEXT")),
+            ("1 16 0 0 0 1 0 0 0 1 0 0 0 1 gone.dat", (0, "0 BFC INVERTNEXT")),
+        ] {
+            assert_eq!(flip(from), [(to.0, to.1.to_string())], "{from}");
+        }
         // Also on a flat primitive that is empty on purpose (issue 15).
         let text = "0 BFC CERTIFY CCW\n0 BFC INVERTNEXT\n1 16 -8.8202 7 8.8202 19.53 0 -.20248 0 1 0 .20248 0 -19.53 chord.dat\n";
         let issues = run(text);
