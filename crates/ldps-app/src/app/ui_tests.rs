@@ -3345,3 +3345,19 @@ fn every_panel_fits_a_narrow_sidebar() {
     }
     assert!(bad.is_empty(), "{bad:?}");
 }
+
+/// Issue 21: vertices of the file and of a subfile that almost meet.
+#[test]
+fn near_misses_show_and_the_unificator_joins_them() {
+    let mut h = with_floor("near");
+    h.app.set_text("1 16 0 0 5 1 0 0 0 1 0 0 0 1 s\\sub.dat\n3 16 40.004 40 5 80 40 5 80 80 5\n".into(), false);
+    h.app.rebuild();
+    assert_eq!(h.app.near_misses().len(), 1, "{:?}", h.app.near_misses());
+    h.app.geo.near_miss = 0.003;
+    assert!(h.app.near_misses().is_empty());
+    h.app.geo.near_miss = 0.01;
+    h.app.geo.unify_tolerance = 0.01;
+    h.app.run(&egui::Context::default(), Action::Unificator);
+    assert!(h.app.text.contains("3 16 40 40 5 80 40 5 80 80 5"), "{} {}", h.app.text, h.app.status);
+    assert!(h.app.near_misses().is_empty());
+}

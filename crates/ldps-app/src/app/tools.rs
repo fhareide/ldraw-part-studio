@@ -1505,6 +1505,7 @@ impl App {
             }
         }
         let subs: Vec<[f64; 3]> = if vert_mode { self.sub_vertices().iter().map(|(x, _)| x.f()).collect() } else { vec![] };
+        let near = if self.settings.show_near_misses { self.near_misses().to_vec() } else { vec![] };
         // What hides what, worked out only when something needs it.
         let occ_cell: std::cell::OnceCell<Option<Occluder>> = std::cell::OnceCell::new();
         let inline = self.settings.inline_edit;
@@ -1550,6 +1551,19 @@ impl App {
             // The same vertices in the other copies of this subfile, fainter.
             for &p in copy_dots {
                 painter.circle_filled(p, r * 0.7, fill.gamma_multiply(0.5));
+            }
+        }
+        // Vertices that almost meet: a ring round both, over everything, as
+        // they are what one looks for.
+        if !near.is_empty() {
+            for [a, b] in &near {
+                let (Some(a), Some(b)) = (project(&vp, rect, *a), project(&vp, rect, *b)) else { continue };
+                let col = Color32::from_rgb(255, 150, 40);
+                painter.circle_stroke(a + (b - a) * 0.5, 8.0 + a.distance(b) * 0.5, Stroke::new(2.0, col));
+                if a.distance(b) > 6.0 {
+                    painter.circle_filled(a, 2.0, col);
+                    painter.circle_filled(b, 2.0, col);
+                }
             }
         }
         // Face mode in X-ray: a dot in the middle of every face of this file.

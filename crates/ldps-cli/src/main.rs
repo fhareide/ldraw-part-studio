@@ -140,6 +140,12 @@ enum Cmd {
         /// Edger: do not add lines along open boundaries
         #[arg(long)]
         no_boundary: bool,
+        /// Edger: vertices closer than this (LDU) are the same one
+        #[arg(long, default_value_t = ldps_core::tools::MATCH_DIST)]
+        match_distance: f64,
+        /// Edger: edge lines on the open edges of subfiles too
+        #[arg(long)]
+        subfile_boundary: bool,
         /// Unify: merge vertices closer than this (LDU)
         #[arg(long, default_value_t = 0.001)]
         tolerance: f64,
@@ -372,13 +378,13 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             }
             Ok(ExitCode::SUCCESS)
         }
-        Cmd::Tool { tool, file, lib, precision, hard, no_boundary, tolerance, plane, write } => {
+        Cmd::Tool { tool, file, lib, precision, hard, no_boundary, match_distance, subfile_boundary, tolerance, plane, write } => {
             use ldps_core::tools;
             let mut doc = read_doc(&file)?;
             let p = precision.get();
             let t0 = Instant::now();
             let result = match tool {
-                ToolName::Edger | ToolName::HeadLines => {
+                ToolName::Edger | ToolName::HeadLines | ToolName::Unify => {
                     // Edges inside referenced primitives already exist.
                     let library = open_library(&lib)?;
                     let colours = library.as_ref().map(|l| l.colours.clone()).unwrap_or_default();
@@ -393,17 +399,19 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                         focus: None,
                     }
                     .build(&doc);
-                    let (lines, conds, faces) = surroundings(&doc, &mesh);
-                    let around = tools::Surroundings { lines: &lines, conds: &conds, faces: &faces };
-                    if matches!(tool, ToolName::HeadLines) {
+                    let (lines, conds, faces, owners) = surroundings(&doc, &mesh);
+                    let around = tools::Surroundings { lines: &lines, conds: &conds, faces: &faces, owners: &owners };
+                    if matches!(tool, ToolName::Unify) {
+                        let fixed: Vec<_> = faces.iter().flatten().chain(lines.iter().flatten()).copied().collect();
+                        tools::unify(&doc, None, &fixed, tolerance, p)
+                    } else if matches!(tool, ToolName::HeadLines) {
                         ldps_core::head::head_lines(&doc, None, around, p)
                     } else {
                         let head = ldps_core::head::is_head_name(&file.to_string_lossy()) || ldps_core::head::is_head_shape(&doc);
-                        let opts = tools::EdgerOptions { hard_deg: hard, boundary: !no_boundary, head, ..Default::default() };
+                        let opts = tools::EdgerOptions { hard_deg: hard, boundary: !no_boundary, head, match_dist: match_distance, sub_boundary: subfile_boundary, ..Default::default() };
                         tools::edger(&doc, None, around, opts, p)
                     }
                 }
-                ToolName::Unify => tools::unify(&doc, None, tolerance),
                 ToolName::Rectify => tools::rectify(&doc, None, Default::default()),
                 ToolName::Slice => {
                     let spec = plane.ok_or("slice needs --plane, for example --plane x=10")?;
@@ -522,12 +530,13 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
 }
 
 /// What referenced subfiles draw: their lines and faces, for the edger.
-fn surroundings(doc: &Document, mesh: &ldps_core::mesh::Mesh) -> (ldps_core::tools::Segments, ldps_core::tools::CondLines, ldps_core::tools::Triangles) {
+#[allow(clippy::type_complexity)]
+fn surroundings(doc: &Document, mesh: &ldps_core::mesh::Mesh) -> (ldps_core::tools::Segments, ldps_core::tools::CondLines, ldps_core::tools::Triangles, Vec<u32>) {
     let from_ref = |s: u32| matches!(doc.lines.get(s as usize).map(|l| &l.kind), Some(ldps_core::Kind::Ref(_)));
     let lines = mesh.lines.iter().filter(|l| from_ref(l.source)).map(|l| l.p).collect();
     let conds = mesh.conds.iter().filter(|c| from_ref(c.source)).map(|c| c.p).collect();
-    let faces = mesh.tris.iter().filter(|t| from_ref(t.source)).map(|t| t.p).collect();
-    (lines, conds, faces)
+    let (faces, owners) = mesh.tris.iter().filter(|t| from_ref(t.source)).map(|t| (t.p, t.source)).unzip();
+    (lines, conds, faces, owners)
 }
 
 fn bytecount_lines(b: &[u8]) -> usize {

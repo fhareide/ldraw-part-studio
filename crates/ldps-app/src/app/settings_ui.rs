@@ -585,6 +585,7 @@ fn view_page(r: &mut Rows, d: &mut Settings) {
         r.switch("Axis gizmo", "", "axes indicator xyz orientation", &mut d.show_axes);
         r.switch("Statistics", "View, file and selection in the corner.", "count", &mut d.show_stats);
         r.switch("Dots on all vertices", "Otherwise only in vertex mode.", "points", &mut d.show_vertex_dots);
+        r.switch("Vertices that almost meet", "Orange rings where two vertices are close but not the same.", "gap mismatch near", &mut d.show_near_misses);
         r.num("Vertex marker size", "", "dot point", &mut d.vertex_marker_size, 2.0..=12.0, 0.05, " px");
     });
     r.section("Background", |r| {
@@ -642,6 +643,7 @@ fn tools_page(r: &mut Rows, d: &mut Settings) {
     r.section("Edger", |r| {
         r.num("Edger hard angle", "Faces meeting at more than this get an edge line.", "sharp", &mut d.edger_hard_deg, 0.0..=90.0, 0.1, "°");
         r.num("Edger flat angle", "Below this, faces count as flat: no line at all.", "smooth conditional", &mut d.edger_flat_deg, 0.0..=10.0, 0.01, "°");
+        r.num("Edger matching distance", "Vertices closer than this count as the same one.", "precision gap unmatched", &mut d.edger_match, 0.0001..=0.1, 0.0001, " LDU");
     });
     r.section("Cleanup", |r| {
         r.num("Unificator distance", "Vertices closer than this are merged.", "merge tolerance", &mut d.unify_tolerance, 0.0..=1.0, 0.0001, " LDU");
@@ -707,10 +709,10 @@ fn copy_page(page: Page, s: &Settings, dst: &mut Settings) {
         Page::Editor => copy!(editor_font_size, editor_line_numbers, editor_highlight_line, editor_group_colours),
         Page::View3D => copy!(
             fov_deg, show_edges, show_conds, line_width, cond_width, edge_own_colour, edge_colour, cond_own_colour, cond_colour, show_bfc, show_bfc_back,
-            show_face_wires, main_colour, show_floor, show_axes, show_stats, show_vertex_dots, vertex_marker_size, background_dark, background_light,
+            show_face_wires, main_colour, show_floor, show_axes, show_stats, show_vertex_dots, show_near_misses, vertex_marker_size, background_dark, background_light,
         ),
         Page::Mouse => copy!(mouse, free_orbit, ortho_views, emulate_numpad, zoom_to_mouse, invert_zoom, pick_radius, xray, inline_edit),
-        Page::Tools => copy!(grid_step, move_adjacent, edger_hard_deg, edger_flat_deg, unify_tolerance, merge_limit, rectifier_flat_deg),
+        Page::Tools => copy!(grid_step, move_adjacent, edger_hard_deg, edger_flat_deg, edger_match, unify_tolerance, merge_limit, rectifier_flat_deg),
     }
 }
 

@@ -583,7 +583,7 @@ impl App {
         let groups: [(&str, &[Action]); 5] = [
             ("Lines", &[ToggleEdges, ToggleConds, ToggleAllConds]),
             ("Faces", &[ToggleFaceWires, ToggleBfc, ToggleBfcBack]),
-            ("Vertices", &[ToggleVertexDots]),
+            ("Vertices", &[ToggleVertexDots, ToggleNearMisses]),
             ("Guides", &[ToggleFloor, ToggleAxes]),
             ("Context", &[ToggleContext, ToggleStats]),
         ];

@@ -80,11 +80,66 @@ pub struct EdgerOptions {
     /// On the surface of a minifig head, conditional lines only on the
     /// folds of the plain head ([`crate::head`]), not on the print's.
     pub head: bool,
+    /// Vertices closer than this count as the same one.
+    pub match_dist: f64,
+    /// Edge lines also on the open edges of subfiles, not only on those of
+    /// the document's own faces.
+    pub sub_boundary: bool,
+}
+
+/// The usual distance under which vertices count as the same.
+pub const MATCH_DIST: f64 = 0.001;
+
+/// Gives points closer together than a distance the same number.
+struct Weld {
+    dist: f64,
+    points: Vec<V3>,
+    grid: HashMap<[i64; 3], Vec<usize>>,
+}
+
+impl Weld {
+    fn new(dist: f64) -> Weld {
+        // Points exactly the distance apart are not the same, whatever the
+        // last bits of their coordinates say.
+        Weld { dist: (dist * (1.0 - 1e-6)).max(1e-9), points: vec![], grid: HashMap::new() }
+    }
+
+    /// The number of the nearest point seen before that is close enough, or a new one.
+    fn id(&mut self, p: V3) -> usize {
+        let cell = |v: f64| (v / self.dist).floor() as i64;
+        let c = p.map(cell);
+        let mut best: Option<(f64, usize)> = None;
+        for x in -1..=1 {
+            for y in -1..=1 {
+                for z in -1..=1 {
+                    for &i in self.grid.get(&[c[0] + x, c[1] + y, c[2] + z]).into_iter().flatten() {
+                        let d = len(sub(self.points[i], p));
+                        if d < self.dist && best.is_none_or(|b| d < b.0) {
+                            best = Some((d, i));
+                        }
+                    }
+                }
+            }
+        }
+        best.map_or_else(
+            || {
+                self.points.push(p);
+                self.grid.entry(c).or_default().push(self.points.len() - 1);
+                self.points.len() - 1
+            },
+            |b| b.1,
+        )
+    }
+
+    fn edge(&mut self, a: V3, b: V3) -> (usize, usize) {
+        let (a, b) = (self.id(a), self.id(b));
+        (a.min(b), a.max(b))
+    }
 }
 
 impl Default for EdgerOptions {
     fn default() -> Self {
-        EdgerOptions { hard_deg: 50.0, flat_deg: 0.5, conditional: true, boundary: true, head: false }
+        EdgerOptions { hard_deg: 50.0, flat_deg: 0.5, conditional: true, boundary: true, head: false, match_dist: MATCH_DIST, sub_boundary: false }
     }
 }
 
@@ -94,9 +149,13 @@ struct EdgeUse {
     b: Vertex,
     /// A point on each face using this edge, off the edge.
     others: Vec<Vertex>,
-    /// At least one face using it is in scope.
+    /// The line of the document each face comes from, or [`NO_OWNER`].
+    owners: Vec<u32>,
+    /// At least one of the document's own faces using it is in scope.
     wanted: bool,
 }
+
+const NO_OWNER: u32 = u32::MAX;
 
 /// Geometry around the document's own lines, in the document's coordinates:
 /// usually everything that referenced subfiles draw.
@@ -108,42 +167,50 @@ pub struct Surroundings<'a> {
     pub conds: &'a [[V3; 4]],
     /// Faces (as triangles) that neighbour the document's faces.
     pub faces: &'a [[V3; 3]],
+    /// For each of `faces`, the line of the document (a reference) that draws
+    /// it. Empty when not known: then nothing is added between subfiles.
+    pub owners: &'a [u32],
 }
 
 /// Add the missing edge and conditional lines for the faces in scope.
 ///
 /// Faces from `around` and faces outside the scope count as neighbours, so an
 /// edge where a face meets a primitive is judged by its real fold, and lines
-/// that already exist there are not drawn twice.
+/// that already exist there are not drawn twice. An edge where two subfiles
+/// meet is judged the same way; edges inside one subfile are its own affair.
 pub fn edger(doc: &Document, scope: Scope, around: Surroundings, opts: EdgerOptions, p: Precision) -> ToolResult {
     let mut existing: Vec<[V3; 2]> = around.lines.to_vec();
-    existing.extend(around.conds.iter().map(|c| [c[0], c[1]]));
-    let mut have: HashSet<(QKey, QKey)> = existing.iter().map(|s| edge_key(s[0], s[1])).collect();
-    for l in &doc.lines {
-        if let Kind::Line([a, b]) | Kind::Cond([a, b, _, _]) = &l.kind {
-            have.insert(edge_key(a.f(), b.f()));
-        }
-    }
-    let mut edges: HashMap<(QKey, QKey), EdgeUse> = HashMap::new();
-    let mut order: Vec<(QKey, QKey)> = vec![];
-    let own = faces(doc, None).map(|(i, _, v)| (in_scope(scope, i), v.to_vec()));
-    let extra = around.faces.iter().map(|t| (false, t.map(|x| new_vertex(x, p.coords)).to_vec()));
-    for (wanted, v) in own.chain(extra) {
+    // The document's own faces first, so its own vertices are the ones kept.
+    let mut weld = Weld::new(opts.match_dist);
+    let tol = opts.match_dist;
+    let mut edges: HashMap<(usize, usize), EdgeUse> = HashMap::new();
+    let mut order: Vec<(usize, usize)> = vec![];
+    let own = faces(doc, None).map(|(i, _, v)| (in_scope(scope, i), i as u32, v.to_vec()));
+    let owner = |i: usize| around.owners.get(i).copied().unwrap_or(NO_OWNER);
+    let extra = around.faces.iter().enumerate().map(|(i, t)| (false, owner(i), t.map(|x| new_vertex(x, p.coords)).to_vec()));
+    for (wanted, from, v) in own.chain(extra) {
         let n = v.len();
         for i in 0..n {
             let (a, b) = (v[i], v[(i + 1) % n]);
             // The corner next to `b` along the face: never on the edge itself.
             let other = v[(i + 2) % n];
-            let k = edge_key(a.f(), b.f());
+            let k = weld.edge(a.f(), b.f());
             if k.0 == k.1 {
                 continue;
             }
             let e = edges.entry(k).or_insert_with(|| {
                 order.push(k);
-                EdgeUse { a, b, others: vec![], wanted: false }
+                EdgeUse { a, b, others: vec![], owners: vec![], wanted: false }
             });
             e.others.push(other);
+            e.owners.push(from);
             e.wanted |= wanted;
+        }
+    }
+    let mut have: HashSet<(usize, usize)> = existing.iter().map(|s| weld.edge(s[0], s[1])).collect();
+    for l in &doc.lines {
+        if let Kind::Line([a, b]) | Kind::Cond([a, b, _, _]) = &l.kind {
+            have.insert(weld.edge(a.f(), b.f()));
         }
     }
     // Lines and face edges often meet at T-junctions: one long edge along
@@ -152,30 +219,59 @@ pub fn edger(doc: &Document, scope: Scope, around: Surroundings, opts: EdgerOpti
         Kind::Line([a, b]) | Kind::Cond([a, b, _, _]) => Some([a.f(), b.f()]),
         _ => None,
     }));
-    let existing = SegIndex::new(existing);
-    let edge_segs = SegIndex::new(order.iter().map(|k| [edges[k].a.f(), edges[k].b.f()]).collect());
+    let existing = SegIndex::new(existing, tol);
+    let sub_conds = SegIndex::new(around.conds.iter().map(|c| [c[0], c[1]]).collect(), tol);
+    let edge_segs = SegIndex::new(order.iter().map(|k| [edges[k].a.f(), edges[k].b.f()]).collect(), tol);
     let (mut hard, mut conds, mut bounds) = (vec![], vec![], 0);
     for (n, k) in order.iter().enumerate() {
         if have.contains(k) {
             continue;
         }
         let e = &edges[k];
-        if !e.wanted {
+        let from_refs = !e.wanted;
+        // Of an edge only subfiles use: where two of them meet, or (asked
+        // for) an open one.
+        let ours = |o: &u32| *o != NO_OWNER && in_scope(scope, *o as usize);
+        let meet = |a: &[u32], b: &[u32]| {
+            let first = a[0];
+            first != NO_OWNER && a.iter().chain(b).all(|o| *o != NO_OWNER) && a.iter().chain(b).any(|o| *o != first) && a.iter().chain(b).any(ours)
+        };
+        let alone = e.others.len() == 1;
+        if from_refs && !meet(&e.owners, &[]) && !(alone && ours(&e.owners[0])) {
             continue;
         }
         let seg = [e.a.f(), e.b.f()];
-        if existing.near(seg).any(|j| covers(existing.segs[j], seg)) {
+        if existing.near(seg).any(|j| covers(existing.segs[j], seg, tol)) {
             continue;
         }
+        // Conditional lines of subfiles there, which may not be enough.
+        let drawn: Vec<[V3; 2]> =
+            sub_conds.near(seg).filter(|&j| covers(sub_conds.segs[j], seg, tol)).map(|j| [around.conds[j][2], around.conds[j][3]]).collect();
         let mut others = e.others.clone();
-        if others.len() == 1 {
-            // A neighbour whose edge runs along part of this one.
-            let found = edge_segs.near(seg).find(|&j| j != n && overlap_len(seg, edge_segs.segs[j]) > COLLINEAR_TOL);
+        if alone {
+            // A neighbour whose edge runs along part of this one (all of it
+            // between subfiles, so that only the shorter one gets a line).
+            let found = edge_segs.near(seg).find(|&j| {
+                j != n
+                    && if from_refs {
+                        let o = &edges[&order[j]];
+                        meet(&e.owners, &o.owners) && covers(edge_segs.segs[j], seg, tol)
+                    } else {
+                        overlap_len(seg, edge_segs.segs[j], tol) > tol
+                    }
+            });
             if let Some(j) = found {
                 others.push(edges[&order[j]].others[0]);
+            } else if from_refs && !(opts.sub_boundary && opts.boundary) {
+                continue;
+            } else if from_refs && edge_segs.near(seg).any(|j| j != n && overlap_len(seg, edge_segs.segs[j], tol) > tol) {
+                continue; // Shorter edges along it: not open.
             }
         }
-        let e = EdgeUse { others, ..*e };
+        let e = EdgeUse { others, owners: vec![], ..*e };
+        if !drawn.is_empty() && !(e.others.len() == 2 && lacks_outline(seg, [e.others[0].f(), e.others[1].f()], &drawn)) {
+            continue;
+        }
         match e.others.len() {
             1 => {
                 if opts.boundary {
@@ -190,7 +286,9 @@ pub fn edger(doc: &Document, scope: Scope, around: Surroundings, opts: EdgerOpti
                 let n1 = cross(dir, sub(p, a));
                 let n2 = cross(sub(q, a), dir);
                 let fold = angle_deg(n1, n2);
-                if fold >= opts.hard_deg {
+                if fold >= opts.hard_deg && !drawn.is_empty() {
+                    // Left as the subfile has it.
+                } else if fold >= opts.hard_deg {
                     hard.push(format_kind("24", &Kind::Line([e.a, e.b])));
                 } else if opts.head && crate::head::on_head_surface(&[e.a, e.b, e.others[0], e.others[1]]) {
                     // Below, from where the plain head has its folds.
@@ -212,12 +310,42 @@ pub fn edger(doc: &Document, scope: Scope, around: Surroundings, opts: EdgerOpti
     ToolResult { edits, summary }
 }
 
-/// Distance under which points count as on a line, for overlap tests.
-const COLLINEAR_TOL: f64 = 1e-3;
+/// Whether the conditional lines with control points `drawn` leave out some
+/// of the views in which a fold is an outline. A curved primitive's own last
+/// line is made for a surface that goes on straight, or on the same curve:
+/// where it bends away more, the outline is missing from some sides.
+fn lacks_outline(edge: [V3; 2], fold: [V3; 2], drawn: &[[V3; 2]]) -> bool {
+    let axis = sub(edge[1], edge[0]);
+    let l = len(axis);
+    if l < 1e-9 {
+        return false;
+    }
+    let axis = axis.map(|x| x / l);
+    // Two directions across the edge, and the angle of a point about it.
+    let some = if axis[0].abs() < 0.6 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
+    let u = cross(axis, some);
+    let u = u.map(|x| x / len(u));
+    let w = cross(axis, u);
+    let angle = |p: V3| {
+        let d = sub(p, edge[0]);
+        dot(d, w).atan2(dot(d, u))
+    };
+    // Seen along `view`, both points on the same side: the line is drawn.
+    let shows = |c: &[f64; 2], view: f64| (c[0] - view).sin() * (c[1] - view).sin() > 0.0;
+    let fold = fold.map(angle);
+    let drawn: Vec<[f64; 2]> = drawn.iter().map(|c| c.map(angle)).collect();
+    const STEPS: usize = 720;
+    let missing = (0..STEPS)
+        .map(|k| (k as f64 + 0.5) * std::f64::consts::PI / STEPS as f64)
+        .filter(|&v| shows(&fold, v) && !drawn.iter().any(|c| shows(c, v)))
+        .count();
+    // More than about 1.5 degrees: not only rounding.
+    missing > 6
+}
 
 /// The part of segment `s` that `t` lies along, as a range of distances
-/// from `s[0]`; `None` when they are not on one line.
-fn overlap_range(s: [V3; 2], t: [V3; 2]) -> Option<(f64, f64)> {
+/// from `s[0]`; `None` when they are not on one line (within `tol`).
+fn overlap_range(s: [V3; 2], t: [V3; 2], tol: f64) -> Option<(f64, f64)> {
     let d = sub(s[1], s[0]);
     let l = len(d);
     if l < 1e-12 {
@@ -230,33 +358,35 @@ fn overlap_range(s: [V3; 2], t: [V3; 2]) -> Option<(f64, f64)> {
         (along, len(sub(w, u.map(|x| x * along))))
     };
     let ((t0, d0), (t1, d1)) = (off(t[0]), off(t[1]));
-    if d0 > COLLINEAR_TOL || d1 > COLLINEAR_TOL {
+    if d0 > tol || d1 > tol {
         return None;
     }
     Some((t0.min(t1).max(0.0), t0.max(t1).min(l)))
 }
 
-fn overlap_len(s: [V3; 2], t: [V3; 2]) -> f64 {
-    overlap_range(s, t).map_or(0.0, |(a, b)| b - a)
+fn overlap_len(s: [V3; 2], t: [V3; 2], tol: f64) -> f64 {
+    overlap_range(s, t, tol).map_or(0.0, |(a, b)| b - a)
 }
 
 /// `t` covers all of `s`.
-fn covers(t: [V3; 2], s: [V3; 2]) -> bool {
+fn covers(t: [V3; 2], s: [V3; 2], tol: f64) -> bool {
     let l = len(sub(s[1], s[0]));
-    overlap_range(s, t).is_some_and(|(a, b)| a <= COLLINEAR_TOL && b >= l - COLLINEAR_TOL)
+    overlap_range(s, t, tol).is_some_and(|(a, b)| a <= tol && b >= l - tol)
 }
 
 /// Segments bucketed in a grid, to find the ones near a segment quickly.
 struct SegIndex {
     segs: Vec<[V3; 2]>,
     cell: f64,
+    /// How far off a line still counts as along it.
+    tol: f64,
     grid: HashMap<[i64; 3], Vec<usize>>,
     /// Segments too long to bucket: always checked.
     long: Vec<usize>,
 }
 
 impl SegIndex {
-    fn new(segs: Vec<[V3; 2]>) -> SegIndex {
+    fn new(segs: Vec<[V3; 2]>, tol: f64) -> SegIndex {
         let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
         for s in &segs {
             for p in s {
@@ -267,7 +397,7 @@ impl SegIndex {
             }
         }
         let extent = (0..3).map(|k| hi[k] - lo[k]).fold(0.0, f64::max);
-        let mut ix = SegIndex { segs: vec![], cell: (extent / 48.0).max(0.5), grid: HashMap::new(), long: vec![] };
+        let mut ix = SegIndex { segs: vec![], cell: (extent / 48.0).max(0.5), tol, grid: HashMap::new(), long: vec![] };
         for (i, s) in segs.iter().enumerate() {
             let (a, b) = ix.cells(*s);
             let count: i64 = (0..3).map(|k| b[k] - a[k] + 1).product();
@@ -289,7 +419,7 @@ impl SegIndex {
 
     fn cells(&self, s: [V3; 2]) -> ([i64; 3], [i64; 3]) {
         let c = |v: f64| (v / self.cell).floor() as i64;
-        let pad = COLLINEAR_TOL * 2.0;
+        let pad = self.tol * 2.0;
         ([0, 1, 2].map(|k| c(s[0][k].min(s[1][k]) - pad)), [0, 1, 2].map(|k| c(s[0][k].max(s[1][k]) + pad)))
     }
 
@@ -320,7 +450,10 @@ impl SegIndex {
 /// Merge vertices closer than `tolerance` into one point, then remove lines
 /// that collapse. Each group moves to its member with the fewest decimals
 /// (ties: the one used most), so clean values win over noisy ones.
-pub fn unify(doc: &Document, scope: Scope, tolerance: f64) -> ToolResult {
+///
+/// Vertices in `fixed` (what subfiles draw) and those of lines outside the
+/// scope cannot move: vertices near one go onto the nearest of them.
+pub fn unify(doc: &Document, scope: Scope, fixed: &[V3], tolerance: f64, p: Precision) -> ToolResult {
     let mut uses: HashMap<Vertex, usize> = HashMap::new();
     for (i, l) in doc.lines.iter().enumerate() {
         if in_scope(scope, i) {
@@ -331,12 +464,48 @@ pub fn unify(doc: &Document, scope: Scope, tolerance: f64) -> ToolResult {
     }
     let mut verts: Vec<Vertex> = uses.keys().copied().collect();
     verts.sort_by(|a, b| a.f().partial_cmp(&b.f()).unwrap_or(std::cmp::Ordering::Equal));
+    // Vertices exactly that far apart are merged, whatever the last bits of
+    // their coordinates say.
+    let tolerance = tolerance * (1.0 + 1e-6);
     // Grid buckets the size of the tolerance; neighbours are in adjacent cells.
     let cell = tolerance.max(1e-9);
     let cell_of = |p: V3| p.map(|v| (v / cell).floor() as i64);
     let mut grid: HashMap<[i64; 3], Vec<usize>> = HashMap::new();
     for (i, v) in verts.iter().enumerate() {
         grid.entry(cell_of(v.f())).or_default().push(i);
+    }
+    // Where the nearest point that stays put is, for the vertices near one.
+    // One that only differs by the rounding of the file is there already.
+    let rounding = 0.5 * 0.1f64.powi(p.coords as i32) * 3f64.sqrt() + 1e-9;
+    let mut near: HashMap<Vertex, (f64, Vertex)> = HashMap::new();
+    let mut offer = |q: V3, to: Option<Vertex>| {
+        let c = cell_of(q);
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                for dz in -1..=1 {
+                    for &i in grid.get(&[c[0] + dx, c[1] + dy, c[2] + dz]).into_iter().flatten() {
+                        let v = verts[i];
+                        let d = len(sub(v.f(), q));
+                        if d <= tolerance && near.get(&v).is_none_or(|n| d < n.0) {
+                            let there = to.is_none() && d <= rounding;
+                            near.insert(v, (d, if there { v } else { to.unwrap_or_else(|| new_vertex(q, p.coords)) }));
+                        }
+                    }
+                }
+            }
+        }
+    };
+    if scope.is_some() {
+        for (_, l) in doc.lines.iter().enumerate().filter(|(i, _)| !in_scope(scope, *i)) {
+            // Control points of conditional lines are no corners of anything.
+            let vs = l.kind.vertices();
+            for v in if matches!(l.kind, Kind::Cond(_)) { &vs[..2] } else { vs } {
+                offer(v.f(), Some(*v));
+            }
+        }
+    }
+    for &q in fixed {
+        offer(q, None);
     }
     // Union-find over close pairs.
     let mut parent: Vec<usize> = (0..verts.len()).collect();
@@ -379,7 +548,23 @@ pub fn unify(doc: &Document, scope: Scope, tolerance: f64) -> ToolResult {
     }
     let mut to: HashMap<Vertex, Vertex> = HashMap::new();
     let mut merged = 0;
-    for g in groups.values().filter(|g| g.len() > 1) {
+    let mut onto = 0;
+    for g in groups.values() {
+        let anchors: Vec<Vertex> = g.iter().filter_map(|v| near.get(v)).map(|n| n.1).collect();
+        if !anchors.is_empty() {
+            for v in g {
+                let d = |a: &Vertex| len(sub(a.f(), v.f()));
+                let t = near.get(v).map_or_else(|| *anchors.iter().min_by(|a, b| d(a).total_cmp(&d(b))).unwrap(), |n| n.1);
+                if *v != t {
+                    to.insert(*v, t);
+                    onto += 1;
+                }
+            }
+            continue;
+        }
+        if g.len() < 2 {
+            continue;
+        }
         let best = *g.iter().min_by_key(|v| (v.max_decimals(), std::cmp::Reverse(uses[*v]))).unwrap();
         for v in g {
             if *v != best {
@@ -412,11 +597,60 @@ pub fn unify(doc: &Document, scope: Scope, tolerance: f64) -> ToolResult {
     }
     ToolResult {
         summary: format!(
-            "Unificator: merged {merged} vertex(es), changed {} line(s), removed {removed} collapsed line(s)",
+            "Unificator: merged {merged} vertex(es){}, changed {} line(s), removed {removed} collapsed line(s)",
+            if onto > 0 { format!(", moved {onto} onto vertices of subfiles or unselected lines") } else { String::new() },
             edits.len() - removed
         ),
         edits,
     }
+}
+
+/// Pairs of vertices that nearly meet: at least `from` and at most `to`
+/// apart. Each vertex has a number for the subfile that draws it, or `None`
+/// for one of the document's own lines. Vertices of one subfile are not
+/// compared, nor the two ends of one of the document's own edges.
+pub fn near_misses(doc: &Document, points: &[(V3, Option<u32>)], from: f64, to: f64) -> Vec<[V3; 2]> {
+    let cell = to.max(1e-9);
+    let key = |p: V3| p.map(|v| (v / cell).floor() as i64);
+    let mut grid: HashMap<[i64; 3], Vec<usize>> = HashMap::new();
+    let mut out: Vec<(usize, usize)> = vec![];
+    for (i, &(p, o)) in points.iter().enumerate() {
+        let c = key(p);
+        for x in -1..=1 {
+            for y in -1..=1 {
+                for z in -1..=1 {
+                    for &j in grid.get(&[c[0] + x, c[1] + y, c[2] + z]).into_iter().flatten() {
+                        let (q, r) = points[j];
+                        let d = len(sub(p, q));
+                        if d >= from * (1.0 - 1e-6) && d <= to && (o != r || o.is_none()) {
+                            out.push((j, i));
+                        }
+                    }
+                }
+            }
+        }
+        grid.entry(c).or_default().push(i);
+    }
+    if out.is_empty() {
+        return vec![];
+    }
+    let mut edges: HashSet<(QKey, QKey)> = HashSet::new();
+    for l in &doc.lines {
+        let v = l.kind.vertices();
+        let n = if matches!(l.kind, Kind::Cond(_)) { 2 } else { v.len() };
+        for i in 0..n {
+            edges.insert(edge_key(v[i].f(), v[(i + 1) % n].f()));
+        }
+    }
+    let mut seen = HashSet::new();
+    out.into_iter()
+        .map(|(i, j)| (points[i], points[j]))
+        .filter(|(a, b)| {
+            let k = edge_key(a.0, b.0);
+            !(a.1.is_none() && b.1.is_none() && edges.contains(&k)) && seen.insert(k)
+        })
+        .map(|(a, b)| [a.0, b.0])
+        .collect()
 }
 
 /// A line after its vertices moved: `None` if it has collapsed, a triangle if
@@ -1016,15 +1250,97 @@ mod tests {
         assert_eq!(out.lines().filter(|l| l.starts_with("2 ")).count(), 2, "{out}");
     }
 
+    const NO_LINES: EdgerOptions = EdgerOptions { hard_deg: 50.0, flat_deg: 0.5, conditional: true, boundary: false, head: false, match_dist: MATCH_DIST, sub_boundary: false };
+
+    /// Issue 24: folds between two references, and not those inside one.
+    #[test]
+    fn edger_between_subfiles() {
+        let text = "1 16 0 0 0 1 0 0 0 1 0 0 0 1 a.dat\n1 16 0 0 0 1 0 0 0 1 0 0 0 1 b.dat\n";
+        let doc = Document::parse(text);
+        let a = [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 0.0, 10.0]];
+        let b = [[10.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 1.0, -10.0]];
+        let faces = [a, b];
+        let go = |owners: &[u32], scope: Scope, o: EdgerOptions| {
+            edger(&doc, scope, Surroundings { faces: &faces, owners, ..Default::default() }, o, Precision::default()).edits.into_iter().flat_map(|e| e.insert).collect::<Vec<_>>()
+        };
+        let one = go(&[0, 1], None, NO_LINES);
+        assert!(one.len() == 1 && one[0].starts_with("5 24 "), "{one:?}");
+        assert!(go(&[0, 0], None, NO_LINES).is_empty(), "inside one subfile");
+        assert!(go(&[], None, NO_LINES).is_empty(), "not known");
+        assert_eq!(go(&[0, 1], Some(&[1].into()), NO_LINES), one);
+        assert!(go(&[0, 1], Some(&[7].into()), NO_LINES).is_empty());
+        assert_eq!(go(&[0, 1], None, EdgerOptions { boundary: true, ..NO_LINES }).len(), 1, "open edges only when asked for");
+        assert_eq!(go(&[0, 1], None, EdgerOptions { boundary: true, sub_boundary: true, ..NO_LINES }).len(), 5);
+    }
+
+    /// Issue 21: how close vertices must be is a setting.
+    #[test]
+    fn edger_matching_distance() {
+        let t = "3 16 0 0 0 10 0 0 0 0 10\n3 16 10 0.002 0 0 0.002 0 0 1 -10\n";
+        let count = |d: f64| {
+            let r = edger(&Document::parse(t), None, Surroundings::default(), EdgerOptions { boundary: true, match_dist: d, ..NO_LINES }, Precision::default());
+            let out = run(t, &r);
+            (out.lines().filter(|l| l.starts_with("2 ")).count(), out.lines().filter(|l| l.starts_with("5 ")).count())
+        };
+        assert_eq!(count(0.001), (6, 0));
+        assert_eq!(count(0.003), (4, 1));
+    }
+
+    /// A primitive's own border line fits what goes on straight; a surface
+    /// that bends away more needs one on top (as Edger2 does).
+    #[test]
+    fn edger_completes_a_primitives_own_line() {
+        let own = [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 0.0, 10.0], [0.0, 0.0, -10.0]];
+        let face = [[[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 0.0, 10.0]]];
+        let count = |text: &str| {
+            let around = Surroundings { lines: &[], conds: &[own], faces: &face, owners: &[9] };
+            let r = edger(&Document::parse(text), None, around, NO_LINES, Precision::default());
+            let out = run(text, &r);
+            assert!(edger(&Document::parse(&out), None, around, NO_LINES, Precision::default()).edits.is_empty(), "a second run adds nothing");
+            out.lines().filter(|l| l.starts_with("5 ")).count()
+        };
+        assert_eq!(count("3 16 10 0 0 0 0 0 0 0.1 -10\n"), 0, "goes on straight");
+        assert_eq!(count("3 16 10 0 0 0 0 0 0 4 -10\n"), 1, "bends away");
+    }
+
+    /// Issue 21: onto what cannot move.
+    #[test]
+    fn unify_onto_subfiles_and_unselected_lines() {
+        let t = "3 16 0 0 0 10 0 0 0 0 10\n3 16 10.004 0 0 0 0 0 10 10 10\n";
+        let doc = Document::parse(t);
+        let p = Precision::default();
+        let out = run(t, &unify(&doc, None, &[[10.005, 0.0, 0.0]], 0.01, p));
+        assert_eq!(out, "3 16 0 0 0 10.005 0 0 0 0 10\n3 16 10.005 0 0 0 0 0 10 10 10\n");
+        let out = run(t, &unify(&doc, Some(&[0].into()), &[], 0.01, p));
+        assert_eq!(out, "3 16 0 0 0 10.004 0 0 0 0 10\n3 16 10.004 0 0 0 0 0 10 10 10\n");
+        // Already there but for the rounding: more decimals are kept.
+        let t = "2 24 0.12345678 0 0 1 0 0\n";
+        assert!(unify(&Document::parse(t), None, &[[0.1234567812, 0.0, 0.0]], 0.01, p).edits.is_empty());
+    }
+
+    #[test]
+    fn near_misses_are_neither_joined_nor_an_edge() {
+        let doc = Document::parse("2 24 0 0 0 0.005 0 0\n2 24 5 0 0 9 0 0\n");
+        let own = |x: f64| ([x, 0.0, 0.0], None);
+        let sub = |x: f64, s: u32| ([x, 0.0, 0.0], Some(s));
+        let find = |p: &[(V3, Option<u32>)]| near_misses(&doc, p, 0.001, 0.01).len();
+        assert_eq!(find(&[own(0.0), own(0.005)]), 0, "the two ends of an edge");
+        assert_eq!(find(&[own(5.0), sub(5.004, 0)]), 1);
+        assert_eq!(find(&[own(5.0), sub(5.0004, 0)]), 0, "the same vertex");
+        assert_eq!(find(&[own(5.0), sub(5.02, 0)]), 0, "too far apart");
+        assert_eq!(find(&[sub(5.0, 0), sub(5.004, 0)]), 0, "inside one subfile");
+        assert_eq!(find(&[sub(5.0, 0), sub(5.004, 1)]), 1);
+    }
+
     #[test]
     fn unify_snaps_to_clean_value() {
         let t = "3 16 0 0 0 10 0 0 0 0 10\n3 16 10.0003 0 0 0 0 0.0002 10 10 10\n";
         let doc = Document::parse(t);
-        let out = run(t, &unify(&doc, None, 0.01));
+        let out = run(t, &unify(&doc, None, &[], 0.01, Precision::default()));
         assert_eq!(out, "3 16 0 0 0 10 0 0 0 0 10\n3 16 10 0 0 0 0 0 10 10 10\n");
         // A triangle squeezed to a line is removed.
         let t = "3 16 0 0 0 0.001 0 0 0 0 10\n";
-        assert_eq!(run(t, &unify(&Document::parse(t), None, 0.01)), "");
+        assert_eq!(run(t, &unify(&Document::parse(t), None, &[], 0.01, Precision::default())), "");
     }
 
     #[test]

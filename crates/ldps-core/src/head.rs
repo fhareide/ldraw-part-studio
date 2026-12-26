@@ -397,9 +397,9 @@ mod tests {
         let text = patch(4..5, 0..2, false);
         let [a, b] = [at(1, rings()[4]), at(1, rings()[5])];
         // An edge line in a subfile covers it all, or half of it.
-        assert!(conds(&run(&text, Surroundings { lines: &[[a, b]], conds: &[], faces: &[] })).is_empty());
+        assert!(conds(&run(&text, Surroundings { lines: &[[a, b]], conds: &[], faces: &[], owners: &[] })).is_empty());
         let half = [a[0], 10.0, a[2]];
-        let out = run(&text, Surroundings { lines: &[[a, half]], conds: &[], faces: &[] });
+        let out = run(&text, Surroundings { lines: &[[a, half]], conds: &[], faces: &[], owners: &[] });
         assert_eq!(conds(&out).len(), 1);
         assert!(conds(&out)[0].contains(" 10 ") && conds(&out)[0].contains(" 17 "), "{out}");
     }
@@ -432,7 +432,7 @@ mod tests {
         assert!(conds(&run(&text, Surroundings::default())).is_empty());
         let r = rings();
         let tri = [at(1, r[4]), at(2, r[4]), at(1, r[5])];
-        assert_eq!(conds(&run(&text, Surroundings { lines: &[], conds: &[], faces: &[tri] })).len(), 1);
+        assert_eq!(conds(&run(&text, Surroundings { lines: &[], conds: &[], faces: &[tri], owners: &[] })).len(), 1);
         let d = Document::parse(&patch(4..5, 0..4, false));
         let r = head_lines(&d, Some(&[0].into()), Surroundings::default(), Precision::default());
         assert_eq!(r.edits[0].insert.len(), 1);

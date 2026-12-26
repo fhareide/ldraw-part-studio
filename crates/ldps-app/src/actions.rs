@@ -147,6 +147,7 @@ actions! {
     ToggleFreeOrbit: "Free rotation", "View", None;
     ToggleFaceWires: "Wires on faces", "View", k(SHIFT, Key::W);
     ToggleVertexDots: "Dots on all vertices", "View", k(NONE, Key::V);
+    ToggleNearMisses: "Vertices that almost meet", "View", None;
     ToggleStats: "Statistics", "View", None;
     ToggleSidebar: "Selection panel", "View", k(NONE, Key::T);
     ToggleXray: "X-ray: pick through faces", "Edit", k(ALT, Key::Z);

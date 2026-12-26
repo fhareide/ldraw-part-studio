@@ -121,6 +121,8 @@ pub struct Settings {
     pub show_face_wires: bool,
     /// A dot on every vertex, not only in vertex mode.
     pub show_vertex_dots: bool,
+    /// Rings where two vertices almost meet.
+    pub show_near_misses: bool,
     /// Statistics (view, file, counts) in the 3D view's corner.
     pub show_stats: bool,
     /// Clicks and boxes also pick what is hidden behind faces.
@@ -164,6 +166,8 @@ pub struct Settings {
     pub grid_step: f64,
     pub edger_hard_deg: f64,
     pub edger_flat_deg: f64,
+    /// Vertices closer than this are the same one to the Edger.
+    pub edger_match: f64,
     pub unify_tolerance: f64,
     /// How far Merge to nearest vertex, edge or face reaches (LDU, 0 = no limit).
     pub merge_limit: f64,
@@ -219,6 +223,7 @@ impl Default for Settings {
             show_axes: true,
             show_face_wires: true,
             show_vertex_dots: false,
+            show_near_misses: false,
             show_stats: true,
             xray: false,
             inline_edit: true,
@@ -247,6 +252,7 @@ impl Default for Settings {
             grid_step: 1.0,
             edger_hard_deg: 50.0,
             edger_flat_deg: 0.5,
+            edger_match: ldps_core::tools::MATCH_DIST,
             unify_tolerance: 0.001,
             merge_limit: 1.0,
             rectifier_flat_deg: 0.5,

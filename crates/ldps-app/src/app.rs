@@ -400,6 +400,7 @@ impl App {
         self.tools.grid = s.grid_step;
         self.geo.edger.hard_deg = s.edger_hard_deg;
         self.geo.edger.flat_deg = s.edger_flat_deg;
+        self.geo.edger.match_dist = s.edger_match.clamp(0.0001, 0.1);
         self.geo.unify_tolerance = s.unify_tolerance;
         self.geo.rectifier.coplanar_deg = s.rectifier_flat_deg;
 
@@ -870,6 +871,7 @@ impl App {
             Action::SelectSubfiles => self.tools.selects(tools::T_REFS),
             Action::ToggleFaceWires => o.face_wires,
             Action::ToggleVertexDots => self.settings.show_vertex_dots,
+            Action::ToggleNearMisses => self.settings.show_near_misses,
             Action::ToggleStats => self.settings.show_stats,
             Action::ToggleSidebar => self.dock.is_front(Pane::Selection),
             Action::ToggleXray => self.settings.xray,
@@ -1043,6 +1045,10 @@ impl App {
             Action::ToggleFaceWires => {
                 self.settings.show_face_wires ^= true;
                 self.viewport.options.face_wires = self.settings.show_face_wires;
+                self.save_settings();
+            }
+            Action::ToggleNearMisses => {
+                self.settings.show_near_misses ^= true;
                 self.save_settings();
             }
             Action::ToggleVertexDots => {

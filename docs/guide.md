@@ -583,6 +583,15 @@ only new points.
   and edge lines on open boundaries. Faces inside referenced primitives count
   as neighbours, and lines that already exist, including ones that cover several
   face edges at a T-junction, are not repeated.
+  - Where **two subfiles meet**, the fold between them gets its line too.
+  - A curved primitive's own line on its border only fits a surface that goes on
+    straight or on the same curve. Where yours bends away more, the outline would
+    be missing from some sides, so a second conditional line is added on top.
+  - **Same vertex within** (0.001 LDU; also in Settings, Tools): vertices closer
+    than this count as one. Make it smaller to get edge lines along small gaps,
+    larger to have them taken as joined.
+  - **Also on open edges of subfiles** draws an edge line wherever a subfile is
+    not joined to anything: a way to find gaps and T-junctions. Undo it after.
   In a **minifig head** (a file named 3626... or 28621..., or any file whose
   faces lie on the plain head) the conditional lines go only where the plain
   head folds, not on the folds of the print. The option is in the Geometry
@@ -594,7 +603,12 @@ only new points.
   primitive's own last line covers only its side of the fold, so the
   complementary line is added there. The Edger does the same on a head.
 - **Unificator:** merges vertices closer than a tolerance onto the cleanest
-  value of each group, and removes lines that collapse.
+  value of each group, and removes lines that collapse. Vertices close to one a
+  subfile draws, or (with Selection only) to one of a line that is not selected,
+  move onto that one instead, as those cannot move.
+- **Mark vertices that almost meet** (under Unificator, or Overlays): orange rings
+  where two vertices are farther apart than the Edger's "Same vertex within" but
+  no more than a distance you choose (0.01 LDU).
 - **Rectifier:** joins flat neighbouring triangles of the same colour into
   convex quads with the same winding, and removes the conditional line inside.
 - **Slice:** splits faces, edges and conditional lines along an X, Y or Z plane.

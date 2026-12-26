@@ -15,6 +15,8 @@ pub struct GeoState {
     pub selection_only: bool,
     pub edger: EdgerOptions,
     pub unify_tolerance: f64,
+    /// Vertices closer than this, but not the same, are marked in the 3D view.
+    pub near_miss: f64,
     pub rectifier: RectifierOptions,
     pub slice_axis: usize,
     pub slice_at: f64,
@@ -35,6 +37,35 @@ pub struct GeoState {
     pub mesh_input: Option<MeshInput>,
     /// Running the last tool again from its box.
     rerun: bool,
+    near_cache: Option<NearCache>,
+}
+
+/// The pairs of vertices that almost meet, and what they were found for: the
+/// file's version and the two distances.
+type NearCache = ((u64, [u64; 2]), Vec<[[f64; 3]; 2]>);
+
+/// What subfiles draw: see [`Surroundings`].
+pub(super) struct SubGeometry {
+    lines: tools::Segments,
+    conds: tools::CondLines,
+    pub faces: tools::Triangles,
+    owners: Vec<u32>,
+}
+
+impl SubGeometry {
+    fn get(&self) -> Surroundings<'_> {
+        Surroundings { lines: &self.lines, conds: &self.conds, faces: &self.faces, owners: &self.owners }
+    }
+}
+
+const SUB_OPTION: &str = "Also on open edges of subfiles";
+const SUB_HOVER: &str = "Shows where a subfile or primitive is not joined to anything: a gap, or a T-junction.";
+const NEAR_HOVER: &str = "Orange rings in the 3D view where two vertices are this close without being the same: farther apart than the Edger's \"Same vertex within\". The ends of one edge do not count.";
+
+fn match_field(ui: &mut egui::Ui, v: &mut f64) -> bool {
+    ui.add(egui::DragValue::new(v).range(0.0001..=0.1).speed(0.0002).max_decimals(4).suffix(" LDU"))
+        .on_hover_text("Vertices closer than this count as one. Larger: small gaps are taken as joined. Smaller: they get edge lines as open boundaries.")
+        .changed()
 }
 
 /// The geometry a split, subdivide or smooth acts on.
@@ -55,6 +86,7 @@ impl Default for GeoState {
             selection_only: false,
             edger: EdgerOptions { head: true, ..Default::default() },
             unify_tolerance: 0.001,
+            near_miss: 0.01,
             rectifier: RectifierOptions::default(),
             slice_axis: 0,
             slice_at: 0.0,
@@ -67,6 +99,7 @@ impl Default for GeoState {
             smooth: SmoothOptions::default(),
             mesh_input: None,
             rerun: false,
+            near_cache: None,
         }
     }
 }
@@ -107,12 +140,58 @@ impl App {
 
     /// What referenced subfiles draw, so the edger sees primitives as
     /// neighbours and does not repeat their lines.
-    pub(super) fn surroundings(&self) -> (tools::Segments, tools::CondLines, tools::Triangles) {
+    pub(super) fn surroundings(&self) -> SubGeometry {
         let from_ref = |s: u32| matches!(self.doc.lines.get(s as usize).map(|l| &l.kind), Some(Kind::Ref(_)));
         let lines = self.mesh.lines.iter().filter(|l| from_ref(l.source)).map(|l| l.p).collect();
         let conds = self.mesh.conds.iter().filter(|c| from_ref(c.source)).map(|c| c.p).collect();
-        let faces = self.mesh.tris.iter().filter(|t| from_ref(t.source)).map(|t| t.p).collect();
-        (lines, conds, faces)
+        let (faces, owners) = self.mesh.tris.iter().filter(|t| from_ref(t.source)).map(|t| (t.p, t.source)).unzip();
+        SubGeometry { lines, conds, faces, owners }
+    }
+
+    fn run_edger(&mut self) {
+        let around = self.surroundings();
+        let (opts, p) = (self.edger_options(), self.config.precision);
+        self.run_tool("Edger", |app, scope| tools::edger(&app.doc, scope, around.get(), opts, p));
+    }
+
+    fn run_unificator(&mut self) {
+        let (tol, p) = (self.geo.unify_tolerance, self.config.precision);
+        let (fixed, _) = self.tjunction_around();
+        self.run_tool("Unificator", |app, scope| tools::unify(&app.doc, scope, &fixed, tol, p));
+    }
+
+    /// Pairs of vertices that nearly meet: too far apart for the Edger to
+    /// match them, but closer than the distance set in Geometry tools.
+    pub(super) fn near_misses(&mut self) -> &[[[f64; 3]; 2]] {
+        let key = (self.version, [self.geo.edger.match_dist, self.geo.near_miss].map(f64::to_bits));
+        if self.geo.near_cache.as_ref().is_none_or(|c| c.0 != key) {
+            let mut points: Vec<([f64; 3], Option<u32>)> = self.vertices().iter().map(|v| (v.f(), None)).collect();
+            let from_ref = |s: u32| matches!(self.doc.lines.get(s as usize).map(|l| &l.kind), Some(Kind::Ref(_)));
+            let mut seen = std::collections::HashSet::new();
+            let corners = self.mesh.tris.iter().filter(|t| from_ref(t.source)).flat_map(|t| t.p.map(|p| (p, Some(t.source))));
+            points.extend(corners.filter(|(p, s)| seen.insert((p.map(f64::to_bits), *s))));
+            let found = tools::near_misses(&self.doc, &points, self.geo.edger.match_dist, self.geo.near_miss);
+            self.geo.near_cache = Some((key, found));
+        }
+        &self.geo.near_cache.as_ref().unwrap().1
+    }
+
+    /// Mark the vertices that almost meet: the switch, and how many there are.
+    fn near_miss_row(&mut self, ui: &mut egui::Ui) {
+        let n = if self.settings.show_near_misses { self.near_misses().len() } else { 0 };
+        let text = if self.settings.show_near_misses { format!("Mark vertices that almost meet ({n})") } else { "Mark vertices that almost meet".into() };
+        ui.horizontal_wrapped(|ui| {
+            if ui.checkbox(&mut self.settings.show_near_misses, text).on_hover_text(NEAR_HOVER).changed() {
+                self.save_settings();
+            }
+        });
+        if self.settings.show_near_misses {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Up to");
+                let from = self.geo.edger.match_dist;
+                ui.add(egui::DragValue::new(&mut self.geo.near_miss).range(from..=1.0).speed(0.001).max_decimals(4).suffix(" LDU")).on_hover_text(NEAR_HOVER);
+            });
+        }
     }
 
     /// What referenced subfiles draw, for the T-junction tools: their
@@ -195,12 +274,13 @@ impl App {
                         self.run_geo_now(crate::actions::Action::HeadLines);
                     }
                 }
+                ui.add_enabled(self.geo.edger.boundary, egui::Checkbox::new(&mut self.geo.edger.sub_boundary, SUB_OPTION)).on_hover_text(SUB_HOVER);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Same vertex within");
+                    match_field(ui, &mut self.geo.edger.match_dist);
+                });
                 if ui.button("Add missing edges").clicked() {
-                    let (lines, conds, faces) = self.surroundings();
-                    let (opts, p) = (self.edger_options(), self.config.precision);
-                    self.run_tool("Edger", |app, scope| {
-                        tools::edger(&app.doc, scope, Surroundings { lines: &lines, conds: &conds, faces: &faces }, opts, p)
-                    });
+                    self.run_edger();
                 }
                 ui.separator();
 
@@ -209,10 +289,14 @@ impl App {
                     ui.label("Merge vertices closer than");
                     ui.add(egui::DragValue::new(&mut self.geo.unify_tolerance).range(0.0001..=1.0).speed(0.001).max_decimals(4));
                 });
-                if ui.button("Merge close vertices").clicked() {
-                    let tol = self.geo.unify_tolerance;
-                    self.run_tool("Unificator", |app, scope| tools::unify(&app.doc, scope, tol));
+                if ui
+                    .button("Merge close vertices")
+                    .on_hover_text("Vertices near one of a subfile, or of a line that is not selected, move onto it; the others onto the cleanest of each group")
+                    .clicked()
+                {
+                    self.run_unificator();
                 }
+                self.near_miss_row(ui);
                 ui.separator();
 
                 ui.strong("Rectifier");
@@ -341,6 +425,15 @@ impl App {
                                 ui.label("");
                                 changed |= ui.checkbox(&mut g.edger.boundary, "Border lines").changed();
                                 ui.end_row();
+                                ui.label("");
+                                changed |= ui
+                                    .add_enabled(g.edger.boundary, egui::Checkbox::new(&mut g.edger.sub_boundary, "Also of subfiles"))
+                                    .on_hover_text(SUB_HOVER)
+                                    .changed();
+                                ui.end_row();
+                                ui.label("Same vertex within");
+                                changed |= match_field(ui, &mut g.edger.match_dist);
+                                ui.end_row();
                                 if head {
                                     ui.label("");
                                     changed |= ui.checkbox(&mut g.edger.head, HEAD_OPTION).on_hover_text(HEAD_HOVER).changed();
@@ -456,20 +549,15 @@ impl App {
         use crate::actions::Action;
         match a {
             Action::Edger => {
-                let (lines, conds, faces) = self.surroundings();
-                let (opts, p) = (self.edger_options(), self.config.precision);
-                self.run_tool("Edger", |app, scope| tools::edger(&app.doc, scope, Surroundings { lines: &lines, conds: &conds, faces: &faces }, opts, p));
+                self.run_edger();
             }
             Action::HeadLines => {
-                let (lines, conds, faces) = self.surroundings();
+                let around = self.surroundings();
                 let p = self.config.precision;
-                self.run_tool("Head lines", |app, scope| {
-                    ldps_core::head::head_lines(&app.doc, scope, Surroundings { lines: &lines, conds: &conds, faces: &faces }, p)
-                });
+                self.run_tool("Head lines", |app, scope| ldps_core::head::head_lines(&app.doc, scope, around.get(), p));
             }
             Action::Unificator => {
-                let tol = self.geo.unify_tolerance;
-                self.run_tool("Unificator", |app, scope| tools::unify(&app.doc, scope, tol));
+                self.run_unificator();
             }
             Action::Rectifier => {
                 let opts = self.geo.rectifier;
