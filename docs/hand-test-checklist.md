@@ -265,3 +265,15 @@ the line says (a screenshot helps), and I fix it.
     is; Cancel stops it. Afterwards the day is shown and a part only on the
     Parts Tracker draws without Save or a restart. Update says it is already
     the newest. Remove: the part is missing again.
+94. Select an edge line, then two, then a conditional line: the Selection panel
+    shows the length, the angle and the dihedral angle. Click a number: it is
+    copied.
+95. Drag X in the Selection panel: the part moves with the mouse. Undo takes the
+    whole drag back; Esc during a drag does too.
+96. Make the side panels narrow: every button of the bars moves to the next row,
+    and nothing in the panels runs off the edge.
+97. Double-click a number with a minus sign and decimals in the text: all of it
+    is selected. The same for a file name.
+98. Zoom in on a corner as far as it goes: the camera does not pass through it.
+99. Overlays > Vertices that almost meet, on a part with a corner 0.004 LDU from a
+    primitive's: an orange ring. Unificator with 0.01: the ring is gone.
