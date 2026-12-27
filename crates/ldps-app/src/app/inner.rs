@@ -177,7 +177,7 @@ impl App {
             }
         }
         let drawn: Vec<(usize, Rc<Vec<Line>>)> = refs.into_iter().map(|l| (l as usize, self.drawn_by(l as usize))).collect();
-        let occ = (!self.settings.xray).then(|| Occluder::with_context(&self.mesh, v, self.settings.inline_edit));
+        let occ = (!self.settings.xray).then(|| Occluder::with_context(&self.mesh, v, self.settings.part_around.solid()));
         let inside = |p: [f64; 3]| at(p).is_some_and(|s| r.contains(s));
         let (eye, dir) = ray(&v.view_proj, v.rect, r.center());
         let mut hits = vec![];

@@ -272,7 +272,7 @@ impl App {
         let places = self.config.precision.coords;
         egui::Area::new(egui::Id::unique("ldps-last-add"))
             .pivot(egui::Align2::LEFT_BOTTOM)
-            .fixed_pos(view.left_bottom() + egui::vec2(10.0, -10.0))
+            .fixed_pos(self.box_corner(view))
             .constrain_to(view)
             .show(ui.ctx(), |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {

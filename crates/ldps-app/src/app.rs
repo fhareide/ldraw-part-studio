@@ -53,7 +53,7 @@ mod xform;
 use crate::actions::{Action, Keymap};
 use crate::dock::{Dock, Pane, Workspace};
 use crate::history::History;
-use crate::settings::{Settings, Theme, config_dir};
+use crate::settings::{PartAround, Settings, Theme, config_dir};
 use crate::viewport::{StdView, Viewport};
 use eframe::egui;
 use ldps_core::check::apply_fixes;
@@ -96,6 +96,9 @@ pub struct App {
     /// Editing a subfile in context: its other copies in the part, as mesh
     /// owners, and the placement of each in mesh coordinates.
     copies: Vec<(u32, ldps_core::mesh::Affine)>,
+    /// Edit in place, and how the part around a subfile is drawn, as they
+    /// were when the mesh was last placed.
+    placed_as: (bool, PartAround),
     /// The text cursor is in an unfolded subfile: its tab, and the lines of
     /// it the cursor is on.
     inline_focus: Option<(u64, Vec<usize>)>,
@@ -258,6 +261,7 @@ impl App {
             marks: HashMap::new(),
             mesh: Mesh::default(),
             copies: Vec::new(),
+            placed_as: (true, PartAround::default()),
             inline_focus: None,
             inline_host: None,
             inline_cache: None,
@@ -416,9 +420,9 @@ impl App {
         // One that could not be read may be there by now.
         let from = (open_library_root(&s), s.other_libraries.clone());
         let library_changed = from != self.library_from || (self.library.is_none() && from.0.is_some());
-        // Edit in place changes how the mesh is placed and drawn.
-        let inline_changed = self.viewport.options.fade_context == s.inline_edit;
-        let rebuild = config != self.config || s.main_colour != self.main_colour || library_changed || inline_changed;
+        // These change how the mesh is placed and drawn.
+        let placing_changed = self.placed_as != (s.inline_edit, s.part_around);
+        let rebuild = config != self.config || s.main_colour != self.main_colour || library_changed || placing_changed;
         self.config = config;
         self.main_colour = s.main_colour;
         if library_changed {
@@ -743,7 +747,7 @@ impl App {
 
     /// Editing in place, a subfile is drawn where its copy sits in the part
     /// (the camera keeps looking at the part); otherwise in its own
-    /// coordinates. The part around it is drawn solid when editing in place.
+    /// coordinates.
     fn place_in_scene(&mut self) {
         let inline = self.settings.inline_edit;
         let xf = self.mesh.active_instance.filter(|_| inline).map(|k| self.mesh.instances[k].xf.0);
@@ -753,10 +757,14 @@ impl App {
             ]),
             None => glam::DMat4::IDENTITY,
         };
-        self.viewport.options.fade_context = !inline;
+        self.placed_as = (inline, self.settings.part_around);
+        self.viewport.options.fade_context = !self.settings.part_around.solid();
         // The other copies of the subfile being edited, so they can show
         // the selection and vertices too.
         self.copies.clear();
+        if !self.part_shown() {
+            return;
+        }
         if let (Some(k), Some(i)) = (self.mesh.active_owner, self.mesh.active_instance)
             && let Some(back) = self.mesh.instances[i].xf.inverse()
         {
@@ -861,7 +869,7 @@ impl App {
             Action::ToggleAllConds => o.all_conds,
             Action::ToggleLighting => o.lighting,
             Action::ToggleSmooth => o.smooth,
-            Action::ToggleContext => o.context,
+            Action::ToggleContext => self.settings.part_around != PartAround::Hidden,
             Action::ModePrimitives => self.tools.mode == EditMode::Primitives && self.tools.types == tools::ALL_TYPES,
             Action::ModeVertices => self.tools.mode == EditMode::Vertices,
             Action::ModeEdges => self.tools.mode == EditMode::Edges,
@@ -934,17 +942,8 @@ impl App {
             }
             Action::NextCopy => self.cycle_instance(1),
             Action::ToggleContext => {
-                // A subfile opened on its own gets its part back; otherwise
-                // the part is shown or hidden for every subfile.
-                let t = self.tabs.current_mut();
-                if t.alone {
-                    t.alone = false;
-                    self.viewport.options.context = true;
-                } else {
-                    self.viewport.options.context ^= true;
-                }
-                self.rebuild();
-                self.viewport.reframe();
+                use PartAround::*;
+                self.set_part_around(if self.settings.part_around == Hidden { Faded } else { Hidden });
             }
             Action::Reload => {
                 if let Some(p) = self.path.clone() {

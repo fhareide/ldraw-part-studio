@@ -11,7 +11,7 @@
 use super::App;
 use super::unofficial::{self, Unofficial};
 use crate::actions::{Action, Keymap, shortcut_text};
-use crate::settings::{MouseScheme, Settings, Theme};
+use crate::settings::{MouseScheme, PartAround, Settings, Theme};
 use eframe::egui::{self, Align, Color32, FontFamily, FontId, Layout, Pos2, Rect, Response, RichText, Sense, Stroke, StrokeKind, TextStyle, Ui, pos2, vec2};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -583,7 +583,12 @@ fn view_page(r: &mut Rows, d: &mut Settings) {
         r.num("Field of view", desc, "camera angle fov lens perspective", &mut d.fov_deg, 10.0..=120.0, 0.2, "°");
         r.switch("Floor", "A grid of studs (20 LDU) under the part, with its X and Z axes.", "grid", &mut d.show_floor);
         r.switch("Axis gizmo", "", "axes indicator xyz orientation", &mut d.show_axes);
-        r.switch("Statistics", "View, file and selection in the corner.", "count", &mut d.show_stats);
+        let now = PartAround::ALL.iter().position(|a| *a == d.part_around).unwrap_or(1);
+        let desc = "Also in the bar over the view while a subfile is edited.";
+        if let Some(i) = r.choice("Part around a subfile", desc, "context fade hide solid see-through", &PartAround::ALL.map(|a| a.label()), now, 190.0) {
+            d.part_around = PartAround::ALL[i];
+        }
+        r.switch("Statistics", "What a click picks and how much is selected, in the corner.", "count", &mut d.show_stats);
         r.switch("Dots on all vertices", "Otherwise only in vertex mode.", "points", &mut d.show_vertex_dots);
         r.switch("Vertices that almost meet", "Orange rings where two vertices are close but not the same.", "gap mismatch near", &mut d.show_near_misses);
         r.num("Vertex marker size", "", "dot point", &mut d.vertex_marker_size, 2.0..=12.0, 0.05, " px");
@@ -709,7 +714,7 @@ fn copy_page(page: Page, s: &Settings, dst: &mut Settings) {
         Page::Editor => copy!(editor_font_size, editor_line_numbers, editor_highlight_line, editor_group_colours),
         Page::View3D => copy!(
             fov_deg, show_edges, show_conds, line_width, cond_width, edge_own_colour, edge_colour, cond_own_colour, cond_colour, show_bfc, show_bfc_back,
-            show_face_wires, main_colour, show_floor, show_axes, show_stats, show_vertex_dots, show_near_misses, vertex_marker_size, background_dark, background_light,
+            show_face_wires, main_colour, show_floor, show_axes, part_around, show_stats, show_vertex_dots, show_near_misses, vertex_marker_size, background_dark, background_light,
         ),
         Page::Mouse => copy!(mouse, free_orbit, ortho_views, emulate_numpad, zoom_to_mouse, invert_zoom, pick_radius, xray, inline_edit),
         Page::Tools => copy!(grid_step, move_adjacent, edger_hard_deg, edger_flat_deg, edger_match, unify_tolerance, merge_limit, rectifier_flat_deg),

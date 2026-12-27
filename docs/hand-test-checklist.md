@@ -19,11 +19,11 @@ the line says (a screenshot helps), and I fix it.
 6. Type a number during G (e.g. `G X 20 Enter`): moves exactly 20 LDU.
 7. R rotates around the selection's middle; S scales. Ctrl = no snapping,
    Shift = fine.
-8. Comma, or the header combo, cycles Global / Local / Normal.
+8. Comma cycles (or the menu in the view's bar picks) Global / Local / Normal.
 9. Ctrl+Z undoes each move in one step.
 
 ## Gizmo
-10. Shift+G (or the header gizmo button): arrows on the selection. Drag an
+10. The Move tool (left of the view): arrows on the selection. Drag an
     arrow: moves along it. Drag a plane square: moves in that plane.
 11. Shift+R: rings; Shift+S: scale handles. The pill under the gizmo switches
     the orientation when clicked.
@@ -279,3 +279,12 @@ the line says (a screenshot helps), and I fix it.
     primitive's: an orange ring. Unificator with 0.01: the ring is gone.
 100. With one file open, click the cross on its tab: a new, empty part. With
     changes, it asks first. The same with a subfile unfolded in the text.
+101. The bar over the 3D view stays one row while you drag the panels wider and
+    narrower, and nothing in it moves when you turn on Draw, change the grid
+    step or the orientation.
+102. Cmd/Ctrl+click a subfile: a bar at the top of the view with its name and
+    its copies. Solid, Faded, Hidden: the part around it changes, the bar stays
+    where it is. Faded: a click through the part selects in the subfile. The
+    arrow goes back to the part. The next subfile opens the same way.
+103. The tools at the left: Select hides the gizmo; Draw, then Move, ends
+    drawing. A click between two buttons does nothing to the selection.

@@ -247,7 +247,8 @@ impl App {
         let view = self.viewport.ui(ui, &rs, &self.mesh, self.version, &selected, &copies);
         self.agent.view = Some((view.view_proj, view.rect));
         self.view_interaction(ui, &view);
-        self.context_strip(ui, view.rect);
+        self.tool_column(ui, view.rect);
+        self.subfile_bar(ui, view.rect);
         self.last_tool_box(ui, view.rect);
         self.last_select_box(ui, view.rect);
         self.last_bevel_box(ui, view.rect);

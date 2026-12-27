@@ -22,8 +22,10 @@ pub struct ShellState {
     /// bar over the text of the file they belong to (or its part), and under
     /// File > Recover unsaved work.
     pub recovery: Vec<Autosave>,
-    /// The widths of the 3D view bar's two halves, last frame.
-    pub view_bar: [f32; 2],
+    /// How far the tool column reaches into the 3D view, and how high the
+    /// statistics are, last frame.
+    pub tools_right: f32,
+    pub stats_h: f32,
     /// The Build | Review switch: its width last frame, and where its
     /// middle goes this frame.
     switch_w: f32,

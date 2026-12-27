@@ -79,7 +79,7 @@ cargo run --release -p ldps-app -- path/to/part.dat
   Colours and Parts library are tabs that can be dragged, split, stacked and
   closed. The Window menu reopens them and resets the layout, which is saved
   between sessions.
-- **Small windows:** the window can be as small as 720 x 440. The 3D view's bar is one row when it fits. When it doesn't, the view's own tools (shading, overlays, grid, snapping) move to a second row, and a row that is still too wide wraps. In the menu bar, Build | Review moves next to the menus when the middle is taken, and the search field shrinks to its icon. Panels keep their content to their own width: rows wrap, and long paths and status messages are cut short, whole on hover.
+- **Small windows:** the window can be as small as 720 x 440. The 3D view's bar stays one row: with less room its words go, then the select and shading buttons become menus. Only below about 380 points does it wrap. In the menu bar, Build | Review moves next to the menus when the middle is taken, and the search field shrinks to its icon. Panels keep their content to their own width: rows wrap, and long paths and status messages are cut short, whole on hover.
 - **Menus:** File (with Open recent), Edit, Select, View, Geometry, Tools,
   Window and Help. There is no tool bar: the search box at the right of the
   menu bar opens the command palette (Ctrl+Shift+P). Every command has one
@@ -148,25 +148,38 @@ cargo run --release -p ldps-app -- path/to/part.dat
   conditional line (Shift+C), BFC colours (B), red back faces with
   the front ones in their own colours (Shift+B), smooth shading (curved where
   conditional lines say so), lighting.
-- **3D view header** (as in Blender): what a click picks (vertices, edges,
-  faces, subfiles (a brick icon), edge lines, conditional lines, everything;
-  Shift-click combines types), grid step, X-ray (Alt+Z: faces half
-  see-through, picking goes through them, and in face mode every face shows a
-  dot in its middle to click, as in Blender),
-  Persp/Ortho (O), an **Overlays** popover (edge and conditional lines, wires
-  on faces, BFC colours, dots on all vertices (V), axis gizmo, the part around
-  a subfile, statistics) and shading buttons: wireframe, solid, solid smooth
-  (Unlit is in View > Shading). The normal view is solid with thin wires on
-  every face.
+- **The bar over the 3D view** (as in Blender) is one row, and nothing in it
+  moves when you choose something else. In a narrow view the words go first,
+  then the select buttons become a menu.
+  - **Left, what a click picks:** everything; vertices, edges, faces;
+    subfiles (a brick), edge lines, conditional lines (dashed). Shift-click
+    combines types. Beside them, Edit subfiles in place.
+  - **Middle, how things move:** the orientation, the pivot (the middle of the
+    selection or the 3D cursor), and the magnet with its menu: grid step, what
+    to snap to and with which point. While you draw, the drawing plane takes
+    the place of the orientation and the pivot.
+  - **Right, how the part is drawn:** the **Overlays** menu (edge and
+    conditional lines, wires on faces, BFC colours, dots on all vertices (V),
+    floor, axis gizmo, statistics), X-ray (Alt+Z: faces half see-through,
+    picking goes through them, and in face mode every face shows a dot in its
+    middle to click, as in Blender), and shading: wireframe, solid, solid
+    smooth (Unlit is in View > Shading). The normal view is solid with thin
+    wires on every face.
+- **The tools** are in a column at the left of the view: Select (no gizmo,
+  nothing is drawn), Move, Rotate and Scale, Draw, and the five Add tools.
+- **Perspective or orthographic** (O): the round button under the axis gizmo.
+- **Statistics** (what a click picks, how much is selected) are at the bottom
+  left.
 - **Dots, as in Blender:** vertex mode shows a dot on every vertex; edge and
   line modes show none; face dots show only in X-ray. Overlays > dots on all
   vertices shows them in every mode.
-- **Edit in place** (Tab, the header button after the select icons): a click
+- **Edit in place** (Tab, the button after the select icons): a click
   on a subfile of your own (open in a tab, next to the part or in your own library; never a library
   file or primitive) switches the editor to that file and selects there; the
   text editor, selection and undo follow, and the camera stays where it is.
-  The subfile is drawn where its copy sits, with the rest of the part solid
-  around it. A click on the part goes back; a click on another copy of the
+  The subfile is drawn where its copy sits, with the rest of the part around
+  it (faded, solid or hidden: see [the bar inside a subfile](#subfiles-in-context)).
+  A click on the part goes back; a click on another copy of the
   same subfile edits that copy. Library files and primitives belong to the
   file that references them.
   Every copy of the subfile changes as you edit, and shows the selection
@@ -183,7 +196,7 @@ cargo run --release -p ldps-app -- path/to/part.dat
   - **Axis locks:** X, Y or Z locks to that axis in the file's own axes. Pressing it again locks to the same axis in the chosen orientation (Normal while that is Global), and a third press removes the lock. Shift+X/Y/Z locks to the plane of the other two axes.
   - **Guide line:** a locked axis shows a line through the selection, with ticks where a move can land and longer ticks every stud (20 LDU).
   - **Snapping** ([decisions](snapping-decisions.md)), as in Blender: the magnet in the 3D view's header (Shift+Tab) turns it on or off, and Ctrl flips it while held. The menu beside it picks what to snap to, any mix: grid steps, vertices, edges and their middles, faces. A move lands on a vertex, edge or face under the pointer (the part's own or a subfile's), shown by a circle, along a locked axis or plane if there is one; elsewhere it goes in grid steps. "Snap with" picks which point of what moves lands there: the closest (the default), the middle, the average or the vertex selected last. Turns go in 15° steps and scales in steps of 0.1. Shift gives finer steps (a tenth of the grid, 1°, 0.01).
-- **Draw** (D, or the pen button), a poly tool like Blender's Poly Build. It makes faces only, never edge or conditional lines:
+- **Draw** (D, or the pen in the tool column), a poly tool like Blender's Poly Build. It makes faces only, never edge or conditional lines:
   - **Faces from edges:** a click near an open edge (a face's border, or an edge line with no face) adds a triangle from it, with a preview. The next click on the triangle's new side makes the pair a quad when the four points are flat.
   - **Free faces:** away from open edges, three clicks are a new triangle's corners (with a preview); a fourth beside its new side makes it a quad when flat. Esc or a right-click drops corners already clicked. As in Add, 1 to 3 selected vertices are the first corners when Draw starts, and the box at the bottom left changes the last face's points, colour and winding.
   - **Extrude:** dragging an open edge pulls out a quad.
@@ -275,7 +288,7 @@ cargo run --release -p ldps-app -- path/to/part.dat
   - New points are rounded to the coordinate decimals; points that don't move
     keep their text.
 - **Gizmo** on the selection: arrows to move, rings to rotate, or handles to scale. Drag one to work along that axis; the middle handle moves freely, scales evenly, or (the outer ring) turns about the view.
-  - **Switching:** the header buttons, or Shift+R/S for rotate and scale, pick the gizmo, and picking the one shown hides it. (Shift+G is Select similar, as in Blender.)
+  - **Switching:** the tool column, or Shift+R/S for rotate and scale, pick the gizmo, and picking the one shown hides it. (Shift+G is Select similar, as in Blender.)
   - **Orientation:** Global (the file's axes), Local (a selected subfile's own axes) or Normal (along the selected faces' normal, with X along a selected edge). Pick it in the header, press comma, or click its name under the gizmo.
 - **Select modes change the view** (as in Blender): vertex mode puts a clear
   dot on every vertex (faint where hidden behind faces); edge line and
@@ -389,11 +402,17 @@ have no unsaved changes.
 on its line in the text (also a line inside an unfolded block), or on its
 geometry in 3D.
 
+Inside a subfile a bar at the top of the view shows where you are: an arrow
+back to the part, the subfile's name, `<` and `>` to step through its copies
+(mirrored ones say so in their tooltip), and how the **part around it** is
+drawn: Solid, Faded (see-through, and clicks go through it to the subfile) or
+Hidden. The choice is kept for the next subfile.
+
 To work on a subfile in its own coordinates, click "In context" after its line
 or press Alt+Enter on it: it opens in its own tab. The 3D
-view then draws the whole part faded around one copy of the subfile, in that
-copy's coordinates, so every tool works on the subfile while you see where it
-sits. `<` and `>` step through the copies; mirrored copies are marked. Edits
+view then draws the part around one copy of the subfile, in that
+copy's coordinates (its own place in the part with Edit in place on), so every tool works on the subfile while you see where it
+sits. Edits
 show in every copy and in the part's tab at once, before anything is saved
 (File > Save all writes them). Library files open locked until you choose
 "Edit anyway".

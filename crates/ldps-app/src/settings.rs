@@ -14,6 +14,41 @@ pub enum Theme {
     System,
 }
 
+/// How the part around a subfile being edited is drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PartAround {
+    /// As solid as the subfile.
+    Solid,
+    /// See-through: it hides nothing.
+    #[default]
+    Faded,
+    Hidden,
+}
+
+impl PartAround {
+    pub const ALL: [PartAround; 3] = [PartAround::Solid, PartAround::Faded, PartAround::Hidden];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PartAround::Solid => "Solid",
+            PartAround::Faded => "Faded",
+            PartAround::Hidden => "Hidden",
+        }
+    }
+
+    pub fn about(self) -> &'static str {
+        match self {
+            PartAround::Solid => "drawn as it is",
+            PartAround::Faded => "see-through, so the subfile stands out",
+            PartAround::Hidden => "not drawn, only the subfile",
+        }
+    }
+
+    pub fn solid(self) -> bool {
+        self == PartAround::Solid
+    }
+}
+
 /// Which point of what moves goes onto the snap target (Blender's "Snap With").
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SnapWith {
@@ -130,6 +165,8 @@ pub struct Settings {
     /// Edit in place: a click on a subfile of your own (not a library file)
     /// switches to editing it, inside the part.
     pub inline_edit: bool,
+    /// How the part around a subfile being edited is drawn.
+    pub part_around: PartAround,
     /// Snapping (the magnet, Shift+Tab); Ctrl flips it while held.
     pub snap: bool,
     pub snap_to: SnapTo,
@@ -227,6 +264,7 @@ impl Default for Settings {
             show_stats: true,
             xray: false,
             inline_edit: true,
+            part_around: PartAround::default(),
             snap: true,
             snap_to: SnapTo::default(),
             snap_with: SnapWith::default(),

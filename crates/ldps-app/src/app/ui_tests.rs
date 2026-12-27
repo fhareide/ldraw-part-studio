@@ -1817,18 +1817,26 @@ fn a_face_box_skips_faces_underneath_that_share_a_corner() {
 }
 
 #[test]
-fn ctrl_click_opens_a_subfile_without_its_part() {
+fn ctrl_click_opens_a_subfile_and_the_part_around_it_can_be_hidden() {
+    use crate::settings::PartAround;
+    use ldps_core::mesh::CONTEXT;
+    let around = |h: &Harness| h.app.mesh.lines.iter().any(|l| l.source == CONTEXT);
     let mut h = with_subfile("alone");
     h.app.settings.inline_edit = true;
     h.frame(vec![]);
     h.click_with(h.at([10.0, 10.0, 0.0]), Modifiers::COMMAND);
     assert!(h.app.tabs.current().root.is_some(), "the subfile's tab");
-    assert!(h.app.tabs.current().alone);
-    assert!(h.app.mesh.lines.iter().all(|l| l.source != ldps_core::mesh::CONTEXT), "the part around it is not drawn");
-    // Showing the part brings it back for this subfile.
+    assert!(around(&h) && h.app.viewport.options.fade_context, "the part is there, faded");
     h.app.run(&h.ctx.clone(), Action::ToggleContext);
-    assert!(!h.app.tabs.current().alone);
-    assert!(h.app.mesh.lines.iter().any(|l| l.source == ldps_core::mesh::CONTEXT), "the part's edge line is drawn again");
+    assert_eq!(h.app.settings.part_around, PartAround::Hidden);
+    assert!(!around(&h), "the part around it is not drawn");
+    assert_eq!(h.app.mesh.active_instance, Some(0), "but its place in it is known");
+    h.app.run(&h.ctx.clone(), Action::ToggleContext);
+    assert!(around(&h), "the part's edge line is drawn again");
+    h.app.set_part_around(PartAround::Solid);
+    assert!(around(&h) && !h.app.viewport.options.fade_context);
+    h.app.back_to_part();
+    assert!(h.app.tabs.current().root.is_none());
 }
 
 #[test]
@@ -3383,4 +3391,204 @@ fn the_only_file_tab_has_a_close_cross() {
     frame(&mut app, vec![press(true)]);
     frame(&mut app, vec![press(false)]);
     assert!(app.queued.contains(&Action::CloseTab));
+}
+
+/// The bars of the 3D view, driven on their own: every named control and
+/// where it is.
+struct Bars {
+    ctx: egui::Context,
+    width: f32,
+    time: f64,
+}
+
+impl Bars {
+    fn new(width: f32) -> Bars {
+        let ctx = egui::Context::default();
+        settings_ui::install_fonts(&ctx);
+        ctx.enable_accesskit();
+        Bars { ctx, width, time: 0.0 }
+    }
+
+    /// The view's rectangle, under the bar.
+    fn view(&self) -> Rect {
+        Rect::from_min_size(pos2(50.0, 38.0), egui::vec2(self.width, 500.0))
+    }
+
+    fn frame(&mut self, app: &mut App, events: Vec<Event>) -> std::collections::BTreeMap<String, Rect> {
+        self.time += 0.05;
+        let screen = Rect::from_min_size(Pos2::ZERO, egui::vec2(1400.0, 700.0));
+        let raw = egui::RawInput { screen_rect: Some(screen), time: Some(self.time), events, ..Default::default() };
+        let view = self.view();
+        let out = self.ctx.run_ui(raw, |ui| {
+            let room = Rect::from_min_max(pos2(view.left(), 5.0), view.right_top());
+            app.view_header(&mut ui.new_child(egui::UiBuilder::new().max_rect(room)));
+            app.tool_column(ui, view);
+            app.subfile_bar(ui, view);
+        });
+        let mut found = std::collections::BTreeMap::new();
+        let nodes = out.platform_output.accesskit_update.as_ref().map(|u| u.nodes.as_slice()).unwrap_or_default();
+        for (_, n) in nodes {
+            if let (Some(name), Some(b)) = (n.label(), n.bounds()) {
+                found.insert(name.to_string(), Rect::from_min_max(pos2(b.x0 as f32, b.y0 as f32), pos2(b.x1 as f32, b.y1 as f32)));
+            }
+        }
+        out.drop_without_applying_deltas();
+        found
+    }
+
+    /// The controls, once laid out.
+    fn all(&mut self, app: &mut App) -> std::collections::BTreeMap<String, Rect> {
+        self.frame(app, vec![]);
+        self.frame(app, vec![])
+    }
+
+    fn click(&mut self, app: &mut App, name: &str) {
+        let all = self.all(app);
+        let p = all.get(name).unwrap_or_else(|| panic!("no {name:?} in {:?}", all.keys())).center();
+        let press = |pressed| Event::PointerButton { pos: p, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        self.frame(app, vec![Event::PointerMoved(p)]);
+        self.frame(app, vec![press(true)]);
+        self.frame(app, vec![press(false)]);
+        for a in std::mem::take(&mut app.queued) {
+            app.run(&self.ctx.clone(), a);
+        }
+    }
+}
+
+/// The bar stays one row and inside the view, and nothing in the bars moves
+/// when something else is chosen.
+#[test]
+fn nothing_in_the_bars_moves() {
+    use crate::settings::PartAround;
+    for width in [1200.0, 950.0, 720.0, 620.0, 480.0, 430.0] {
+        let mut h = with_subfile(&format!("bars{width}"));
+        h.app.settings.inline_edit = true;
+        h.frame(vec![]);
+        h.click_with(h.at([10.0, 10.0, 0.0]), Modifiers::COMMAND);
+        assert!(h.app.tabs.current().root.is_some());
+        let mut bars = Bars::new(width);
+        let start = bars.all(&mut h.app);
+        assert!(start.contains_key("Part around it: Hidden") && start.contains_key("Overlays") && start.contains_key("Draw"), "{:?}", start.keys());
+        type Change = (&'static str, fn(&mut App));
+        let changes: [Change; 12] = [
+            ("vertices", |a| a.tools.mode = EditMode::Vertices),
+            ("faces", |a| a.tools.select_only(tools::T_FACES)),
+            ("normal", |a| a.tools.orient = Orient::Normal),
+            ("cursor", |a| a.settings.pivot_cursor = true),
+            ("grid", |a| a.tools.grid = 0.01),
+            ("no grid", |a| a.tools.grid = 0.0),
+            ("draw", |a| a.tools.draw.on = true),
+            ("plane", |a| a.tools.draw.plane_choice = draw::PlaneChoice::World(1)),
+            ("no snap", |a| a.settings.snap = false),
+            ("solid", |a| a.set_part_around(PartAround::Solid)),
+            ("hidden", |a| a.set_part_around(PartAround::Hidden)),
+            ("faded", |a| a.set_part_around(PartAround::Faded)),
+        ];
+        for (what, change) in changes {
+            change(&mut h.app);
+            let now = bars.all(&mut h.app);
+            for (name, r) in &now {
+                if let Some(was) = start.get(name) {
+                    assert!((was.min - r.min).length() < 0.6 && (was.max - r.max).length() < 0.6, "{width}, {what}: {name} moved from {was} to {r}");
+                }
+                let v = bars.view();
+                assert!(r.left() >= v.left() - 0.6 && r.right() <= v.right() + 0.6, "{width}, {what}: {name} at {r} is outside");
+                let header = r.top() < v.top();
+                assert!(!header || (r.top() >= 4.9 && r.bottom() <= 33.1), "{width}, {what}: {name} at {r} is on another row");
+            }
+            if what != "draw" && what != "plane" {
+                let gone: Vec<_> = start.keys().filter(|k| !now.contains_key(*k) && !["Orientation", "Pivot"].contains(&k.as_str())).collect();
+                assert!(gone.is_empty(), "{width}, {what}: {gone:?} went away");
+            }
+        }
+        // Nor do two controls of the header or the subfile bar overlap.
+        let names: Vec<_> = start.iter().collect();
+        for (i, (a, ra)) in names.iter().enumerate() {
+            for (b, rb) in &names[i + 1..] {
+                let shared = ra.intersect(**rb);
+                assert!(shared.width() <= 0.6 || shared.height() <= 0.6, "{width}: {a} {ra} is over {b} {rb}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_bars_buttons_do_what_they_say() {
+    use crate::settings::PartAround;
+    let mut h = with_subfile("barclicks");
+    h.app.settings.inline_edit = true;
+    h.frame(vec![]);
+    h.click_with(h.at([10.0, 10.0, 0.0]), Modifiers::COMMAND);
+    let mut bars = Bars::new(950.0);
+    // The tools: one at a time, Select puts them away.
+    let app = &mut h.app;
+    bars.click(app, "Rotate");
+    assert_eq!(app.tools.gizmo, Some(Xform::Rotate));
+    bars.click(app, "Draw");
+    assert!(app.tools.draw.on && app.tools.draw.add.is_none());
+    bars.click(app, "Move");
+    assert!(!app.tools.draw.on, "another tool ends drawing");
+    assert_eq!(app.tools.gizmo, Some(Xform::Move));
+    bars.click(app, "Select");
+    assert_eq!(app.tools.gizmo, None);
+    // The bar.
+    bars.click(app, "Faces");
+    assert!(app.tools.selects(tools::T_FACES));
+    let snap = app.settings.snap;
+    bars.click(app, "Snapping");
+    assert_ne!(app.settings.snap, snap);
+    bars.click(app, "Snapping options");
+    bars.click(app, "0.5");
+    assert_eq!(app.tools.grid, 0.5);
+    bars.click(app, "Snapping options"); // it stays open until then
+    // Inside the subfile.
+    for a in PartAround::ALL {
+        bars.click(app, &format!("Part around it: {}", a.label()));
+        assert_eq!(app.settings.part_around, a);
+    }
+    let back = bars.all(app).into_keys().find(|k| k.starts_with("Back to")).unwrap();
+    bars.click(app, &back);
+    assert!(app.tabs.current().root.is_none(), "back in the part");
+    assert!(!bars.all(app).contains_key("Part around it: Hidden"), "and the bar is gone");
+}
+
+/// A click on the subfile through the faded part stays in the subfile; with
+/// the part solid it goes back to the part.
+#[test]
+fn a_faded_part_hides_nothing_from_a_click() {
+    use crate::settings::PartAround;
+    for (a, stays) in [(PartAround::Faded, true), (PartAround::Solid, false)] {
+        let mut h = with_subfile(&format!("through{stays}"));
+        // The part's own face is in front of the subfile's (nearer the eye).
+        h.app.set_text(part("1 16 0 0 0 1 0 0 0 1 0 0 0 1 s\\sub.dat\n3 16 0 0 -5 40 0 -5 0 40 -5\n2 24 0 0 0 0 0 1"), true);
+        h.app.settings.inline_edit = true;
+        h.app.tools.mode = EditMode::Primitives;
+        h.app.tools.select_only(tools::T_FACES);
+        h.app.settings.part_around = a;
+        let i = h.app.doc.lines.iter().position(|l| l.raw.starts_with("1 16")).unwrap();
+        h.app.open_subfile(i);
+        assert!(h.app.tabs.current().root.is_some());
+        h.frame(vec![]);
+        h.click(h.at([12.0, 12.0, 0.0]));
+        assert_eq!(h.app.tabs.current().root.is_some(), stays, "{a:?}");
+    }
+}
+
+/// Hidden leaves only the copy being edited, in its place.
+#[test]
+fn a_hidden_part_takes_the_other_copies_with_it() {
+    use crate::settings::PartAround;
+    let mut h = with_subfile("copies");
+    h.app.set_text(part("1 16 5 0 0 1 0 0 0 1 0 0 0 1 s\\sub.dat\n1 16 60 0 0 1 0 0 0 1 0 0 0 1 s\\sub.dat\n"), true);
+    h.app.settings.inline_edit = true;
+    let i = h.app.doc.lines.iter().rposition(|l| l.raw.starts_with("1 16")).unwrap();
+    h.app.open_subfile(i);
+    assert_eq!(h.app.mesh.tris.len(), 2);
+    let shown = h.app.mesh.owners[h.app.mesh.active_owner.unwrap() as usize].clone();
+    let place = h.app.viewport.model;
+    h.app.set_part_around(PartAround::Hidden);
+    assert_eq!(h.app.mesh.tris.len(), 1, "one copy");
+    assert_eq!((h.app.mesh.active_instance, h.app.mesh.instances.len()), (Some(1), 2));
+    assert_eq!(h.app.viewport.model, place, "where it was");
+    assert_eq!(h.app.mesh.owners[h.app.mesh.active_owner.unwrap() as usize], shown);
 }

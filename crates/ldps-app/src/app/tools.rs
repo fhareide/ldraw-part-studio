@@ -856,7 +856,7 @@ impl App {
                     })
                     .collect();
                 near.sort_by(|a, b| (a.0, a.1).partial_cmp(&(b.0, b.1)).unwrap());
-                let occ = (!xray).then(|| Occluder::with_context(&self.mesh, v, self.settings.inline_edit));
+                let occ = (!xray).then(|| Occluder::with_context(&self.mesh, v, self.settings.part_around.solid()));
                 near.into_iter().find(|(_, _, x)| occ.as_ref().is_none_or(|o| o.visible(x.f()))).map(|(_, _, x)| PickHit::Vertex(x))
             }
             EditMode::Edges => {
@@ -875,7 +875,7 @@ impl App {
                     })
                     .collect();
                 near.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
-                let occ = (!xray).then(|| Occluder::with_context(&self.mesh, v, self.settings.inline_edit));
+                let occ = (!xray).then(|| Occluder::with_context(&self.mesh, v, self.settings.part_around.solid()));
                 near.into_iter().find(|(_, _, p)| occ.as_ref().is_none_or(|o| o.visible(*p))).map(|(_, e, _)| PickHit::Edge(e.0, e.1))
             }
             EditMode::Primitives => {
@@ -902,7 +902,7 @@ impl App {
                     })
                     .collect();
                 near.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
-                let occ = (!xray).then(|| Occluder::with_context(&self.mesh, v, self.settings.inline_edit));
+                let occ = (!xray).then(|| Occluder::with_context(&self.mesh, v, self.settings.part_around.solid()));
                 let near_line = near.into_iter().find(|(_, _, p)| occ.as_ref().is_none_or(|o| o.visible(*p))).map(|(_, s, _)| s);
                 let (o, d) = ray(&v.view_proj, v.rect, pos);
                 // The front face only: a face of a type that is not picked does
@@ -934,7 +934,15 @@ impl App {
     /// The editable file (and its line) drawn under the pointer, and the
     /// point of it there (mesh coordinates).
     fn owner_at(&self, v: &ViewResult, pos: Pos2) -> Option<(ldps_core::mesh::OwnerRef, [f64; 3])> {
-        let occ = Occluder::with_context(&self.mesh, v, true);
+        // A faded part hides nothing: the subfile seen through it comes first.
+        let faded = self.mesh.active_instance.is_some() && !self.settings.part_around.solid();
+        faded.then(|| self.owner_among(v, pos, false)).flatten().or_else(|| self.owner_among(v, pos, true))
+    }
+
+    /// As [`Self::owner_at`], `with` the part around the subfile or without.
+    fn owner_among(&self, v: &ViewResult, pos: Pos2, with: bool) -> Option<(ldps_core::mesh::OwnerRef, [f64; 3])> {
+        let counts = |source: u32| with || source != ldps_core::mesh::CONTEXT;
+        let occ = Occluder::with_context(&self.mesh, v, with);
         let seen = |p: [f64; 3]| self.settings.xray || occ.visible(p);
         // In vertex and edge modes, the file whose corner or edge the click
         // picks (a corner is often off every face); at the same distance, the
@@ -946,7 +954,7 @@ impl App {
             let first = near.first()?.0;
             near.iter().filter(|x| x.0 <= first + 1.0).min_by_key(|x| own(&x.1)).map(|x| (x.1, x.2))
         };
-        let tri_edges = || self.mesh.tris.iter().flat_map(|t| [(t.p[0], t.p[1], t.owner), (t.p[1], t.p[2], t.owner), (t.p[2], t.p[0], t.owner)]);
+        let tri_edges = || self.mesh.tris.iter().filter(|t| counts(t.source)).flat_map(|t| [(t.p[0], t.p[1], t.owner), (t.p[1], t.p[2], t.owner), (t.p[2], t.p[0], t.owner)]);
         match self.tools.mode {
             EditMode::Vertices => {
                 let radius = self.tools.pick_radius + 2.0;
@@ -954,8 +962,9 @@ impl App {
                     .mesh
                     .tris
                     .iter()
+                    .filter(|t| counts(t.source))
                     .flat_map(|t| t.p.iter().map(move |p| (*p, t.owner)))
-                    .chain(self.mesh.lines.iter().flat_map(|l| l.p.iter().map(move |p| (*p, l.owner))))
+                    .chain(self.mesh.lines.iter().filter(|l| counts(l.source)).flat_map(|l| l.p.iter().map(move |p| (*p, l.owner))))
                     .filter_map(|(p, o)| {
                         let d = project(&v.view_proj, v.rect, p)?.distance(pos);
                         (d < radius).then_some((d, o, p))
@@ -968,7 +977,7 @@ impl App {
             EditMode::Edges => {
                 let radius = (self.tools.pick_radius * 0.6).max(2.0);
                 let near = tri_edges()
-                    .chain(self.mesh.lines.iter().map(|l| (l.p[0], l.p[1], l.owner)))
+                    .chain(self.mesh.lines.iter().filter(|l| counts(l.source)).map(|l| (l.p[0], l.p[1], l.owner)))
                     .filter_map(|(a3, b3, o)| {
                         let (a, b) = (project(&v.view_proj, v.rect, a3)?, project(&v.view_proj, v.rect, b3)?);
                         let ab = b - a;
@@ -988,8 +997,9 @@ impl App {
             .mesh
             .lines
             .iter()
+            .filter(|l| counts(l.source))
             .map(|l| (l.p[0], l.p[1], l.owner))
-            .chain(self.mesh.conds.iter().map(|c| (c.p[0], c.p[1], c.owner)))
+            .chain(self.mesh.conds.iter().filter(|c| counts(c.source)).map(|c| (c.p[0], c.p[1], c.owner)))
             .filter_map(|(a3, b3, owner)| {
                 let (a, b) = (project(&v.view_proj, v.rect, a3)?, project(&v.view_proj, v.rect, b3)?);
                 let d = dist_to_segment(pos, a, b);
@@ -1006,6 +1016,7 @@ impl App {
         self.mesh
             .tris
             .iter()
+            .filter(|t| counts(t.source))
             .filter_map(|t| ray_triangle(o.into(), d.into(), &t.p).map(|dist| (dist, t.owner)))
             .min_by(|a, b| a.0.partial_cmp(&b.0).unwrap())
             .map(|(dist, k)| (k, (o + d * dist).into()))
@@ -1022,7 +1033,7 @@ impl App {
         let inside = |p: [f64; 3]| project(&v.view_proj, v.rect, p).is_some_and(|s| r.contains(s));
         if self.tools.mode == EditMode::Edges {
             let edges = self.mesh_edges().to_vec();
-            let occ = (!self.settings.xray).then(|| Occluder::with_context(&self.mesh, v, self.settings.inline_edit));
+            let occ = (!self.settings.xray).then(|| Occluder::with_context(&self.mesh, v, self.settings.part_around.solid()));
             let found: Vec<(Vertex, Vertex)> = edges
                 .into_iter()
                 .filter(|(a, b)| {
@@ -1052,7 +1063,7 @@ impl App {
         } else {
             vec![]
         };
-        let occ = (!self.settings.xray).then(|| Occluder::with_context(&self.mesh, v, self.settings.inline_edit));
+        let occ = (!self.settings.xray).then(|| Occluder::with_context(&self.mesh, v, self.settings.part_around.solid()));
         let seen = |p: [f64; 3]| occ.as_ref().is_none_or(|o| o.visible(p));
         match self.tools.mode {
             EditMode::Vertices | EditMode::Edges => {
@@ -1327,16 +1338,16 @@ impl App {
             let click = match click {
                 _ if carried.is_some() => carried,
                 Some((pos, c, s)) => match self.owner_at(v, pos) {
-                    // Ctrl+click: the subfile in its own tab, on its own (the
-                    // part around it is not drawn until "Show the part around
-                    // a subfile" brings it back).
+                    // Ctrl+click: the subfile in its own tab. The bar over the
+                    // view says how the part around it is drawn.
                     Some((o, _)) if Some(o.owner) != self.mesh.active_owner && c => {
+                        let camera = self.viewport.camera;
                         self.edit_owner(o.owner);
-                        let t = self.tabs.current_mut();
-                        t.in_background = false;
-                        if t.root.is_some() && !t.alone {
-                            t.alone = true;
-                            self.rebuild();
+                        self.tabs.current_mut().in_background = false;
+                        // With the part in view, it stays where it is.
+                        if self.tabs.current().root.is_none() || (self.settings.inline_edit && self.part_shown()) {
+                            self.viewport.keep_camera(camera);
+                        } else {
                             self.viewport.reframe();
                         }
                         None
@@ -1508,7 +1519,7 @@ impl App {
         let near = if self.settings.show_near_misses { self.near_misses().to_vec() } else { vec![] };
         // What hides what, worked out only when something needs it.
         let occ_cell: std::cell::OnceCell<Option<Occluder>> = std::cell::OnceCell::new();
-        let inline = self.settings.inline_edit;
+        let inline = self.settings.part_around.solid();
         let mesh = &self.mesh;
         let seen = |p: [f64; 3]| occ_cell.get_or_init(|| need_occ.then(|| Occluder::with_context(mesh, v, inline))).as_ref().is_none_or(|o| o.visible(p));
         let dots_key = {

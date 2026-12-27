@@ -316,9 +316,7 @@ pub struct ViewOptions {
     pub edge_colour: [u8; 3],
     /// A floor with a stud grid under the part.
     pub floor: bool,
-    /// Draw the part around a subfile that is being edited.
-    pub context: bool,
-    /// ... see-through, or (when editing in place) as solid as the rest.
+    /// Draw the part around a subfile being edited see-through.
     pub fade_context: bool,
     /// X-ray (as Blender's): every face half see-through.
     pub xray: bool,
@@ -367,7 +365,6 @@ impl Default for ViewOptions {
             edge_own_colour: true,
             edge_colour: [12, 12, 14],
             floor: true,
-            context: true,
             fade_context: true,
             xray: false,
             smooth: true,

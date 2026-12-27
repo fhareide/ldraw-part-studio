@@ -57,8 +57,6 @@ pub(super) struct Tab {
     /// A subfile open only to be edited in its part's text (unfolded, or
     /// edited in place): not in the tab strip until opened on purpose.
     pub in_background: bool,
-    /// Drawn on its own, without the part around it (opened by Ctrl+click).
-    pub alone: bool,
 }
 
 pub(super) struct Tabs {
@@ -87,7 +85,6 @@ impl Tab {
             inline: Vec::new(),
             hidden: HashSet::new(),
             in_background: false,
-            alone: false,
         }
     }
 }
@@ -378,7 +375,7 @@ impl App {
         }
         (t.root, t.ref_name, t.root_line) = (None, None, None);
         (t.instance, t.instance_xf) = (None, None);
-        (t.in_background, t.alone) = (false, false);
+        t.in_background = false;
         // Subfiles unfolded in it are drawn with it from now on.
         let (id, folds) = (t.id, t.inline.clone());
         for f in folds {
@@ -550,7 +547,6 @@ impl App {
             t.instance = None;
             t.instance_xf = Some(xf);
             t.root_line = root_line;
-            t.alone = false;
         };
         if let Some(i) = found {
             place(&mut self.tabs.list[i]);
@@ -623,7 +619,6 @@ impl App {
         }
         let root = cur
             .root
-            .filter(|_| self.viewport.options.context && !cur.alone)
             .and_then(|id| self.tabs.list.iter().find(|t| t.id == id))
             .and_then(|t| t.stash.as_deref());
         let focus =
@@ -640,8 +635,21 @@ impl App {
         };
         if let Some(root) = root {
             let mesh = builder.build(&root.doc);
-            if mesh.active_instance.is_some() {
-                return mesh;
+            if let Some(i) = mesh.active_instance {
+                if self.settings.part_around != PartAround::Hidden {
+                    return mesh;
+                }
+                // Only this copy: the subfile on its own, which still knows
+                // its place in the part.
+                let name = builder.focus.take().map(|f| f.name);
+                let mut own = builder.build(&self.doc);
+                let at = mesh.instances[i];
+                for o in &mut own.owners {
+                    o.file = o.file.take().or_else(|| name.clone());
+                    (o.xf, o.root_line) = (at.xf.mul(&o.xf), Some(at.root_line));
+                }
+                (own.instances, own.active_instance) = (mesh.instances, mesh.active_instance);
+                return own;
             }
         }
         // On its own (or the part no longer uses it).
@@ -705,49 +713,28 @@ impl App {
         }
     }
 
-    /// The bar at the top of the 3D view while a subfile is drawn inside its
-    /// part: floating over the view, so the view does not move when it comes
-    /// and goes.
-    pub(super) fn context_strip(&mut self, ui: &egui::Ui, view: egui::Rect) {
-        let Some(part) = self.context_title() else { return };
-        if self.mesh.active_instance.is_none() && !(self.viewport.options.context && !self.tabs.current().alone) {
-            return;
+    /// From a subfile to the part it was opened from.
+    pub(super) fn back_to_part(&mut self) {
+        let Some(i) = self.tabs.current().root.and_then(|r| self.tabs.index_of(r)) else { return };
+        // Edited in place, the view stays; from a tab of its own, the part's
+        // view comes back.
+        let camera = self.hosted().map(|_| self.viewport.camera);
+        self.activate(i);
+        if let Some(c) = camera {
+            self.viewport.keep_camera(c);
         }
-        let name = self.tab_title(self.tabs.active);
-        let fill = ui.visuals().panel_fill.gamma_multiply(0.9);
-        let stroke = egui::Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color.gamma_multiply(0.6));
-        egui::Area::new(egui::Id::unique("ldps-context-strip"))
-            .pivot(egui::Align2::CENTER_TOP)
-            .fixed_pos(view.center_top() + egui::vec2(0.0, 6.0))
-            .constrain_to(view)
-            .show(ui.ctx(), |ui| {
-                egui::Frame::new().fill(fill).stroke(stroke).corner_radius(6).inner_margin(egui::Margin::symmetric(8, 3)).show(ui, |ui| {
-                    self.context_strip_row(ui, &name, &part);
-                });
-            });
     }
 
-    fn context_strip_row(&mut self, ui: &mut egui::Ui, name: &str, part: &str) {
-        ui.horizontal(|ui| {
-            if let Some(k) = self.mesh.active_instance {
-                ui.label(egui::RichText::new(format!("{name} in {part}")).strong());
-                let n = self.mesh.instances.len();
-                if n > 1 {
-                    if ui.small_button("<").on_hover_text("Previous copy").clicked() {
-                        self.cycle_instance(-1);
-                    }
-                    ui.label(format!("copy {} of {n}", k + 1));
-                    if ui.small_button(">").on_hover_text("Next copy").clicked() {
-                        self.cycle_instance(1);
-                    }
-                }
-                if self.mesh.instances[k].xf.det() < 0.0 {
-                    ui.label(egui::RichText::new("mirrored").weak());
-                }
-            } else if self.viewport.options.context {
-                ui.label(egui::RichText::new(format!("{part} does not use {name}")).weak());
-            }
-        });
+    /// How the part around a subfile is drawn, for this one and the next.
+    pub(super) fn set_part_around(&mut self, a: PartAround) {
+        self.settings.part_around = a;
+        self.save_settings();
+        self.rebuild();
+    }
+
+    /// Is the part drawn around the subfile being edited?
+    pub(super) fn part_shown(&self) -> bool {
+        self.settings.part_around != PartAround::Hidden && self.mesh.active_instance.is_some()
     }
 }
 

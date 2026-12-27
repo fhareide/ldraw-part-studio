@@ -4,11 +4,12 @@
 //! statistics drawn over the view.
 
 use super::App;
+use super::settings_ui::{Look, inter, strong};
 use super::tools::{ALL_TYPES, EditMode, T_CONDS, T_FACES, T_LINES, T_REFS};
 use crate::actions::Action;
+use crate::settings::PartAround;
 use crate::viewport::{StdView, ViewResult, project};
 use eframe::egui;
-use egui::containers::menu::{MenuButton, MenuConfig};
 use egui::{Color32, Painter, Pos2, Rect, Response, RichText, Sense, Stroke, vec2};
 use glam::DVec3;
 
@@ -40,21 +41,12 @@ pub(super) fn divider(ui: &mut egui::Ui) {
     }
 }
 
-/// Some room between two buttons of a bar, unless the row ends there.
-fn gap(ui: &mut egui::Ui, width: f32) {
-    if !ui.layout().main_wrap() || ui.available_size_before_wrap().x >= width {
-        ui.add_space(width);
-    }
-}
-
 /// An [`icon_button`] that can be off.
 pub(super) fn icon_button_if(ui: &mut egui::Ui, enabled: bool, selected: bool, tip: &str, paint: impl FnOnce(&Painter, Rect, Color32, Color32)) -> Response {
     wrap_for(ui, ICON.x);
     ui.add_enabled_ui(enabled, |ui| icon_button(ui, selected, tip, paint)).inner
 }
 
-/// Room for a combo box of the bar.
-const COMBO: f32 = 100.0;
 /// How big an icon button is.
 const ICON: egui::Vec2 = vec2(26.0, 22.0);
 
@@ -79,513 +71,963 @@ fn tri(r: Rect) -> [Pos2; 3] {
     [r.left_bottom(), r.right_bottom(), egui::pos2(r.center().x, r.top())]
 }
 
-/// The gizmo icons: arrows, a ring, or handles with boxes.
+/// One button of the 3D view's bars: `r` is where it goes, the icon is
+/// painted in an 18-point square in its middle.
+fn cell(ui: &mut egui::Ui, r: Rect, what: &str, on: bool, enabled: bool, tip: &str, paint: impl FnOnce(&Painter, Rect, Color32, Color32)) -> Response {
+    let id = ui.scope_id().with(("view-bar", what));
+    let resp = ui.interact(r, id, if enabled { Sense::click() } else { Sense::hover() });
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, on, what));
+    let k = Look::of(ui.visuals());
+    let fg = match (enabled, on) {
+        (false, _) => k.faint.gamma_multiply(0.45),
+        (true, true) => ui.visuals().strong_text_color(),
+        (true, false) => k.text,
+    };
+    if on {
+        ui.painter().rect_filled(r, 4.0, ui.visuals().selection.bg_fill);
+    } else if enabled && (resp.hovered() || resp.has_focus()) {
+        ui.painter().rect_filled(r, 4.0, k.border);
+    }
+    paint(ui.painter(), Rect::from_center_size(r.center(), vec2(18.0, 18.0)), fg, fg.gamma_multiply(0.45));
+    resp.on_hover_text(tip)
+}
+
+/// The small arrow of a button that opens a menu.
+fn chevron(p: &Painter, c: Pos2, col: Color32) {
+    p.line(vec![c + vec2(-2.7, -1.3), c + vec2(0.0, 1.4), c + vec2(2.7, -1.3)], Stroke::new(1.3, col));
+}
+
+/// A button that opens a menu: an icon, a word where there is room, an arrow.
+fn drop_button(ui: &mut egui::Ui, r: Rect, what: &str, text: &str, tip: &str, icon: Option<IconPaint>) -> Response {
+    let resp = ui.interact(r, ui.scope_id().with(("view-bar", what)), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, what));
+    let k = Look::of(ui.visuals());
+    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
+    let fill = if open || resp.hovered() || resp.has_focus() { k.border } else { k.raised };
+    let p = ui.painter();
+    p.rect(r, 6.0, fill, Stroke::new(1.0, k.border), egui::StrokeKind::Inside);
+    let mut x = r.left() + 7.0;
+    if let Some(paint) = icon {
+        paint(p, Rect::from_center_size(egui::pos2(x + 9.0, r.center().y), vec2(18.0, 18.0)), k.text, k.text.gamma_multiply(0.45));
+        x += 23.0;
+    }
+    if !text.is_empty() {
+        p.text(egui::pos2(x, r.center().y), egui::Align2::LEFT_CENTER, text, inter(12.0), k.text);
+    }
+    chevron(p, egui::pos2(r.right() - 11.0, r.center().y), k.weak);
+    if open { resp } else { resp.on_hover_text(tip) }
+}
+
+type IconPaint<'a> = &'a dyn Fn(&Painter, Rect, Color32, Color32);
+
+/// The well a row of joined buttons sits in.
+fn well(ui: &egui::Ui, r: Rect) {
+    let k = Look::of(ui.visuals());
+    ui.painter().rect(r, 6.0, k.sunken, Stroke::new(1.0, k.border), egui::StrokeKind::Inside);
+}
+
+/// A menu under a bar button.
+fn bar_menu(r: &Response, width: f32, stays: bool, add: impl FnOnce(&mut egui::Ui)) {
+    let close = if stays { egui::PopupCloseBehavior::CloseOnClickOutside } else { egui::PopupCloseBehavior::CloseOnClick };
+    egui::Popup::menu(r).close_behavior(close).gap(6.0).show(|ui| {
+        Look::of(ui.visuals()).apply(ui);
+        ui.set_width(width);
+        ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+        add(ui);
+    });
+}
+
+fn menu_title(ui: &mut egui::Ui, text: &str) {
+    ui.label(RichText::new(text).font(inter(12.0)).weak());
+}
+
+/// A choice in a menu: its name, and at the right what it means.
+fn menu_choice(ui: &mut egui::Ui, on: bool, name: &str, about: &str) -> Response {
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, name));
+    let k = Look::of(ui.visuals());
+    if on {
+        ui.painter().rect_filled(r, 5.0, ui.visuals().selection.bg_fill);
+    } else if resp.hovered() || resp.has_focus() {
+        ui.painter().rect_filled(r, 5.0, k.border);
+    }
+    let fg = if on { ui.visuals().strong_text_color() } else { k.text };
+    let y = r.center().y;
+    ui.painter().text(egui::pos2(r.left() + 8.0, y), egui::Align2::LEFT_CENTER, name, inter(12.5), fg);
+    ui.painter().text(egui::pos2(r.right() - 8.0, y), egui::Align2::RIGHT_CENTER, about, inter(11.5), if on { fg } else { k.weak });
+    resp
+}
+
+/// Small buttons side by side in a menu, `per_row` to a row. Returns the one clicked.
+fn chips(ui: &mut egui::Ui, per_row: usize, list: &[(String, bool, &str)]) -> Option<usize> {
+    let w = (ui.available_width() - 4.0 * (per_row as f32 - 1.0)) / per_row as f32;
+    let mut clicked = None;
+    for (row, part) in list.chunks(per_row).enumerate() {
+        ui.horizontal(|ui| {
+            for (i, (name, on, tip)) in part.iter().enumerate() {
+                let (r, resp) = ui.allocate_exact_size(vec2(w, 24.0), Sense::click());
+                resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, *on, name));
+                let k = Look::of(ui.visuals());
+                let fill = match (*on, resp.hovered() || resp.has_focus()) {
+                    (true, _) => ui.visuals().selection.bg_fill,
+                    (false, true) => k.border,
+                    (false, false) => k.raised,
+                };
+                ui.painter().rect(r, 4.0, fill, Stroke::new(1.0, k.line), egui::StrokeKind::Inside);
+                let fg = if *on { ui.visuals().strong_text_color() } else { k.text };
+                ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, name, inter(12.0), fg);
+                if resp.clicked() {
+                    clicked = Some(row * per_row + i);
+                }
+                if !tip.is_empty() {
+                    resp.on_hover_text(*tip);
+                }
+            }
+        });
+    }
+    clicked
+}
+
+/// Points of an icon drawn on an 18 x 18 grid.
+fn on_grid(r: Rect) -> impl Fn(f32, f32) -> Pos2 {
+    move |x, y| r.min + vec2(x, y) * (r.width() / 18.0)
+}
+
+/// The tool icons of the gizmos: four arrows, a turning arrow, a box pulled out.
 fn paint_gizmo(p: &Painter, r: Rect, fg: Color32, faint: Color32, kind: super::xform::Xform) {
     use super::xform::Xform;
-    let c = r.left_bottom() + vec2(2.0, -2.0);
-    let (x, y) = (r.right_bottom() + vec2(0.0, -2.0), r.left_top() + vec2(2.0, 0.0));
+    let at = on_grid(r);
     let s = Stroke::new(1.5, fg);
     match kind {
         Xform::Move => {
-            for (end, d) in [(x, vec2(1.0, 0.0)), (y, vec2(0.0, -1.0))] {
-                p.line_segment([c, end], s);
-                let n = vec2(-d.y, d.x);
-                p.add(egui::Shape::convex_polygon(vec![end + d * 2.0, end - d * 3.0 + n * 2.5, end - d * 3.0 - n * 2.5], fg, Stroke::NONE));
+            p.line_segment([at(9.0, 2.5), at(9.0, 15.5)], s);
+            p.line_segment([at(2.5, 9.0), at(15.5, 9.0)], s);
+            for tip in [[(7.0, 4.5), (9.0, 2.5), (11.0, 4.5)], [(7.0, 13.5), (9.0, 15.5), (11.0, 13.5)], [(4.5, 7.0), (2.5, 9.0), (4.5, 11.0)], [(13.5, 7.0), (15.5, 9.0), (13.5, 11.0)]] {
+                p.line(tip.iter().map(|&(x, y)| at(x, y)).collect(), s);
             }
         }
         Xform::Rotate => {
-            p.circle_stroke(r.center(), r.height() * 0.5, s);
-            p.circle_filled(r.center(), 1.5, faint);
-            p.circle_filled(r.center() + vec2(r.height() * 0.5, 0.0), 2.2, fg);
+            // Most of a circle, clockwise, with an arrow at its end.
+            let arc = (0..=24).map(|i| {
+                let a = (20.0 + 300.0 * i as f32 / 24.0).to_radians();
+                at(9.0 + 6.0 * a.cos(), 9.0 + 6.0 * a.sin())
+            });
+            p.line(arc.collect(), s);
+            p.line(vec![at(14.9, 2.4), at(14.4, 5.8), at(10.9, 5.6)], s);
+            p.circle_filled(at(9.0, 9.0), 1.7, fg);
         }
         Xform::Scale => {
-            for end in [x, y] {
-                p.line_segment([c, end], s);
-                p.rect_filled(Rect::from_center_size(end, vec2(4.5, 4.5)), 0.5, fg);
-            }
-            p.rect_stroke(Rect::from_min_max(c - vec2(0.0, 5.0), c + vec2(5.0, 0.0)), 0.0, Stroke::new(1.0, faint), egui::StrokeKind::Middle);
+            p.rect_stroke(Rect::from_min_max(at(2.5, 2.5), at(15.5, 15.5)), 1.0, Stroke::new(1.0, faint), egui::StrokeKind::Middle);
+            p.rect_filled(Rect::from_min_max(at(2.5, 9.5), at(8.5, 15.5)), 0.5, fg);
+            p.line_segment([at(9.0, 9.0), at(13.5, 4.5)], s);
+            p.line(vec![at(10.0, 4.3), at(13.7, 4.3), at(13.7, 8.0)], s);
         }
     }
 }
 
-/// The Draw icon: a pen over a line.
-fn paint_pen(p: &Painter, r: Rect, fg: Color32, faint: Color32) {
-    p.line_segment([r.left_bottom(), r.right_bottom()], Stroke::new(1.0, faint));
-    let tip = r.left_bottom() + vec2(2.0, -2.0);
-    let top = r.right_top() + vec2(-1.0, 1.0);
-    let d = (top - tip).normalized();
-    let n = vec2(-d.y, d.x) * 2.2;
-    let body = tip + d * 3.0;
-    p.add(egui::Shape::convex_polygon(vec![tip, body + n, top + n, top - n, body - n], fg, Stroke::NONE));
+/// The Select tool: a pointer.
+fn paint_arrow(p: &Painter, r: Rect, fg: Color32, _: Color32) {
+    let at = on_grid(r);
+    // In convex pieces: the head, and the tail below it.
+    p.add(egui::Shape::convex_polygon(vec![at(4.5, 2.0), at(14.0, 10.6), at(4.5, 14.6)], fg, Stroke::NONE));
+    p.line_segment([at(8.0, 10.0), at(10.7, 15.8)], Stroke::new(2.4, fg));
 }
 
-/// The Add icons: a helper vertex's cross, a line, a conditional line, a
-/// triangle and a quad.
+/// The Draw icon: a pen over a line.
+fn paint_pen(p: &Painter, r: Rect, fg: Color32, faint: Color32) {
+    let at = on_grid(r);
+    p.line_segment([at(3.0, 16.0), at(15.0, 16.0)], Stroke::new(1.0, faint));
+    p.add(egui::Shape::convex_polygon(vec![at(3.5, 13.8), at(4.6, 10.2), at(12.0, 2.8), at(14.8, 5.6), at(7.3, 13.0)], fg, Stroke::NONE));
+}
+
+/// The Add icons: a helper vertex, a line, a conditional line, a triangle
+/// and a quad.
 fn paint_add(p: &Painter, r: Rect, fg: Color32, faint: Color32, kind: super::add::AddKind) {
     use super::add::AddKind;
-    let s = Stroke::new(1.5, fg);
+    let at = on_grid(r);
+    let s = Stroke::new(1.6, fg);
+    let (a, b) = (at(3.5, 14.5), at(14.5, 3.5));
     match kind {
         AddKind::Vertex => {
-            let (c, d) = (r.center(), r.height() * 0.45);
-            p.line_segment([c + vec2(-d, -d), c + vec2(d, d)], s);
-            p.line_segment([c + vec2(-d, d), c + vec2(d, -d)], s);
+            p.line_segment([at(9.0, 2.5), at(9.0, 15.5)], Stroke::new(1.0, faint));
+            p.line_segment([at(2.5, 9.0), at(15.5, 9.0)], Stroke::new(1.0, faint));
+            p.circle_filled(at(9.0, 9.0), 2.2, fg);
         }
-        AddKind::Line => {
-            let (a, b) = (r.left_bottom(), r.right_top());
-            p.line_segment([a, b], Stroke::new(2.0, fg));
+        AddKind::Line | AddKind::Cond => {
+            if kind == AddKind::Line {
+                p.line_segment([a, b], s);
+            } else {
+                p.extend(egui::Shape::dashed_line(&[a, b], s, 2.8, 2.2));
+            }
             p.circle_filled(a, 2.0, fg);
             p.circle_filled(b, 2.0, fg);
         }
-        AddKind::Cond => {
-            let (a, b) = (r.left_bottom(), r.right_top());
-            p.extend(egui::Shape::dashed_line(&[a, b], Stroke::new(2.0, fg), 3.0, 2.0));
-            p.circle_stroke(r.left_top() + vec2(1.5, 1.5), 1.8, Stroke::new(1.0, faint));
-            p.circle_stroke(r.right_bottom() - vec2(1.5, 1.5), 1.8, Stroke::new(1.0, faint));
-        }
         AddKind::Triangle => {
-            p.add(egui::Shape::convex_polygon(tri(r).to_vec(), faint, s));
+            p.add(egui::Shape::closed_line(vec![at(9.0, 3.0), at(15.5, 15.0), at(2.5, 15.0)], s));
         }
         AddKind::Quad => {
-            let q = vec![r.left_bottom(), r.right_bottom() + vec2(-2.0, 0.0), r.right_top(), r.left_top() + vec2(2.0, 0.0)];
-            p.add(egui::Shape::convex_polygon(q, faint, s));
+            p.add(egui::Shape::closed_line(vec![at(3.0, 3.5), at(15.0, 3.5), at(15.0, 14.5), at(3.0, 14.5)], s));
         }
     }
 }
 
 /// The Edges icon: a thin triangle with one side bold, dots at its ends.
 fn paint_edge(p: &Painter, r: Rect, fg: Color32, faint: Color32) {
-    let [a, b, c] = tri(r);
+    let [a, b, c] = tri(r.shrink(3.0));
     let thin = Stroke::new(1.0, faint);
     p.line_segment([a, b], thin);
     p.line_segment([c, a], thin);
-    p.line_segment([b, c], Stroke::new(2.0, fg));
+    p.line_segment([b, c], Stroke::new(1.8, fg));
     for q in [b, c] {
         p.circle_filled(q, 2.2, fg);
     }
 }
 
-/// A brick with a stud: subfile references.
-fn paint_ref(p: &Painter, r: Rect, fg: Color32) {
-    let c = r.center();
-    let body = Rect::from_center_size(c + vec2(0.0, 2.0), vec2(r.width() * 0.62, r.height() * 0.36));
-    p.rect_filled(body, 1.0, fg.gamma_multiply(0.9));
-    let stud = Rect::from_center_size(egui::pos2(c.x, body.top() - 2.0), vec2(r.width() * 0.26, 4.0));
-    p.rect_filled(stud, 1.0, fg.gamma_multiply(0.9));
+/// What a click selects: `t` as a mask of line types, or the vertices.
+fn paint_type(p: &Painter, r: Rect, fg: Color32, faint: Color32, t: u8, verts: bool) {
+    let at = on_grid(r);
+    let [a, b, c] = tri(r.shrink(3.0));
+    match t {
+        // A brick with two studs.
+        T_REFS => {
+            for (x0, y0, x1, y1) in [(2.5, 8.0, 15.5, 15.0), (5.0, 5.0, 8.0, 7.5), (10.0, 5.0, 13.0, 7.5)] {
+                p.rect_filled(Rect::from_min_max(at(x0, y0), at(x1, y1)), 0.5, fg);
+            }
+        }
+        T_LINES => {
+            p.line_segment([at(3.0, 14.5), at(15.0, 3.5)], Stroke::new(1.8, fg));
+        }
+        T_CONDS => {
+            p.extend(egui::Shape::dashed_line(&[at(3.0, 14.5), at(15.0, 3.5)], Stroke::new(1.8, fg), 3.4, 2.8));
+        }
+        T_FACES => {
+            p.add(egui::Shape::convex_polygon(vec![a, b, c], fg, Stroke::NONE));
+        }
+        _ => {
+            let thin = Stroke::new(1.0, faint);
+            if t == ALL_TYPES {
+                p.add(egui::Shape::convex_polygon(vec![a, b, c], fg.gamma_multiply(0.75), Stroke::new(1.5, fg)));
+            } else {
+                p.add(egui::Shape::closed_line(vec![a, b, c], thin));
+            }
+            if verts {
+                for q in [a, b, c] {
+                    p.circle_filled(q, 2.2, fg);
+                }
+            }
+        }
+    }
 }
 
-fn paint_type(p: &Painter, r: Rect, fg: Color32, faint: Color32, t: u8, verts: bool) {
-    if t == T_REFS {
-        paint_ref(p, r, fg);
-        return;
-    }
-    let [a, b, c] = tri(r);
-    let thin = Stroke::new(1.0, faint);
-    let bold = Stroke::new(2.0, fg);
-    if t & T_FACES != 0 {
-        p.add(egui::Shape::convex_polygon(vec![a, b, c], fg.gamma_multiply(if t == T_FACES { 0.9 } else { 0.35 }), Stroke::NONE));
-    }
-    p.line_segment([a, b], if t & T_LINES != 0 { bold } else { thin });
-    p.line_segment([b, c], if t & T_LINES != 0 && t != T_LINES | T_CONDS { bold } else { thin });
-    if t & T_CONDS != 0 {
-        // Dashed: conditional lines.
-        let (s, e) = (c, a);
-        for k in [0.0, 0.4, 0.8] {
-            p.line_segment([s.lerp(e, k), s.lerp(e, k + 0.22)], bold);
+/// The controls of the bar over the 3D view.
+#[derive(Clone, Copy, PartialEq)]
+enum Item {
+    Select,
+    InPlace,
+    Orient,
+    Pivot,
+    Plane,
+    Snap,
+    Overlays,
+    Xray,
+    Shading,
+}
+
+/// How much of the bar is shown: with less room the words go first, then the
+/// select modes and the shading buttons become menus.
+#[derive(Clone, Copy)]
+struct Fit {
+    words: bool,
+    select_menu: bool,
+    shading_menu: bool,
+    gap: f32,
+}
+
+const FITS: [Fit; 4] = [
+    Fit { words: true, select_menu: false, shading_menu: false, gap: 6.0 },
+    Fit { words: false, select_menu: false, shading_menu: false, gap: 6.0 },
+    Fit { words: false, select_menu: true, shading_menu: false, gap: 3.0 },
+    Fit { words: false, select_menu: true, shading_menu: true, gap: 3.0 },
+];
+/// How high the bar's controls are, and one button in a row of joined ones.
+const BAR: f32 = 28.0;
+const CELL: egui::Vec2 = vec2(28.0, 24.0);
+/// The least room between the bar's three groups.
+const BETWEEN: f32 = 8.0;
+
+impl Item {
+    /// Fixed, whatever is chosen, so nothing in the bar moves when it changes.
+    fn width(self, f: Fit) -> f32 {
+        match self {
+            Item::Select if f.select_menu => 48.0,
+            Item::Select => 7.0 * CELL.x + 2.0 * 7.0 + 4.0,
+            Item::InPlace | Item::Xray => 28.0,
+            Item::Orient => if f.words { 98.0 } else { 48.0 },
+            Item::Pivot | Item::Overlays => 48.0,
+            // In place of the orientation and the pivot, and as wide.
+            Item::Plane => Item::Orient.width(f) + f.gap + Item::Pivot.width(f),
+            Item::Snap => 28.0 + if f.words { 78.0 } else { 23.0 },
+            Item::Shading if f.shading_menu => 48.0,
+            Item::Shading => 3.0 * CELL.x + 4.0,
         }
-    } else {
-        p.line_segment([c, a], thin);
     }
-    if verts {
-        for q in [a, b, c] {
-            p.circle_filled(q, 2.2, fg);
-        }
-    }
+}
+
+/// The tools in the column at the left of the 3D view.
+#[derive(Clone, Copy, PartialEq)]
+enum Tool {
+    Select,
+    Gizmo(super::xform::Xform),
+    Draw,
+    Add(super::add::AddKind),
 }
 
 impl App {
-    /// The row above the 3D view.
-    /// The bar over the 3D view: the editing tools on the left, the view's
-    /// on the right. One row when both fit (by their widths last frame);
-    /// else the view's tools go on a row of their own, and a row that is
-    /// still too wide wraps.
+    /// A command's shortcut, for a tooltip.
+    fn key_tip(&self, a: Action) -> String {
+        let k = self.keymap.text(a);
+        if k.is_empty() { String::new() } else { format!("  ({k})") }
+    }
+
+    /// The bar over the 3D view, as Blender's: what a click selects at the
+    /// left, how things move in the middle, how the part is drawn at the
+    /// right. One row, with less shown when it is narrow.
     pub(super) fn view_header(&mut self, ui: &mut egui::Ui) {
+        use Item::*;
+        let middle: &[Item] = if self.tools.draw.on { &[Plane, Snap] } else { &[Orient, Pivot, Snap] };
+        let groups: [&[Item]; 3] = [&[Select, InPlace], middle, &[Overlays, Xray, Shading]];
+        let width = |g: &[Item], f: Fit| g.iter().map(|i| i.width(f)).sum::<f32>() + f.gap * (g.len() as f32 - 1.0);
         let avail = ui.available_width();
-        let [left, right] = self.shell.view_bar;
-        if left + right + 12.0 <= avail {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
-                let l = ui.horizontal(|ui| self.view_header_left(ui)).response.rect.width();
-                let r = ui
-                    .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 2.0;
-                        self.view_header_right(ui);
-                        ui.min_rect().width()
-                    })
-                    .inner;
-                self.shell.view_bar = [l, r];
-            });
+        let fit = FITS.into_iter().find(|&f| groups.iter().map(|g| width(g, f)).sum::<f32>() + 2.0 * BETWEEN <= avail);
+        if let Some(f) = fit {
+            let (r, _) = ui.allocate_exact_size(vec2(avail, BAR), Sense::hover());
+            let [l, m, e] = groups.map(|g| width(g, f));
+            let starts = [0.0, l + (avail - l - m - e) / 2.0, avail - e];
+            for (g, start) in groups.iter().zip(starts) {
+                let mut x = (r.left() + start).round();
+                for &i in *g {
+                    self.bar_item(ui, i, Rect::from_min_size(egui::pos2(x, r.top()), vec2(i.width(f), BAR)), f);
+                    x += i.width(f) + f.gap;
+                }
+            }
             return;
         }
-        let l = if left > avail {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
-                self.view_header_left(ui);
-            });
-            left
-        } else {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
-                self.view_header_left(ui);
-            })
-            .response
-            .rect
-            .width()
-        };
-        let wrap = right > avail;
-        let r = ui
-            .with_layout(egui::Layout::right_to_left(egui::Align::Min).with_main_wrap(wrap), |ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
-                self.view_header_right(ui);
-                ui.min_rect().width()
-            })
-            .inner;
-        self.shell.view_bar = [l, if wrap { right } else { r }];
+        // Not even that: in rows.
+        let f = FITS[FITS.len() - 1];
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(f.gap, 3.0);
+            for &i in groups.iter().copied().flatten() {
+                let (r, _) = ui.allocate_exact_size(vec2(i.width(f), BAR), Sense::hover());
+                self.bar_item(ui, i, r, f);
+            }
+        });
     }
 
-    /// Selection modes, Draw and Add, select everything, subfiles in place, the gizmos.
-    fn view_header_left(&mut self, ui: &mut egui::Ui) {
-            let shift = ui.input(|i| i.modifiers.shift);
-            let lines_mode = self.tools.mode == EditMode::Primitives;
-            let key = |app: &App, a: Action| {
-                let k = app.keymap.text(a);
-                if k.is_empty() { String::new() } else { format!("  ({k})") }
-            };
-
-            // Mesh selection as in any 3D program: vertices, edges, faces.
-            let tip = format!("Select vertices{}", key(self, Action::ModeVertices));
-            if icon_button(ui, self.tools.mode == EditMode::Vertices, &tip, |p, r, fg, faint| paint_type(p, r, fg, faint, 0, true))
-                .clicked()
-            {
-                self.tools.mode = EditMode::Vertices;
-            }
-            let tip = format!(
-                "Select edges{}\nAny side of a face or line: a click selects its two vertices, so they move together",
-                key(self, Action::ModeEdges)
-            );
-            if icon_button(ui, self.tools.mode == EditMode::Edges, &tip, paint_edge).clicked() {
-                self.tools.mode = EditMode::Edges;
-            }
-            let type_button = |ui: &mut egui::Ui, app: &mut App, t: u8, a: Action, name: &str, digit: &'static str| {
-                let on = lines_mode && app.tools.types & t != 0 && app.tools.types != ALL_TYPES;
-                let tip = format!("Select {name}{}\nShift-click to add or remove it from what is picked", key(app, a));
-                let r = icon_button(ui, on, &tip, |p, r, fg, faint| {
-                    paint_type(p, r, fg, faint, t, false);
-                    if !digit.is_empty() {
-                        // The LDraw line type, in the corner.
-                        p.text(r.right_top() + vec2(5.0, -3.0), egui::Align2::RIGHT_TOP, digit, egui::FontId::proportional(9.0), fg);
-                    }
-                });
-                if r.clicked() {
-                    if shift {
-                        app.tools.toggle_type(t);
-                    } else {
-                        app.tools.select_only(t);
-                    }
-                }
-            };
-            type_button(ui, self, T_FACES, Action::SelectFaces, "faces (triangles and quads)", "");
-            type_button(ui, self, T_REFS, Action::SelectSubfiles, "subfiles (LDraw type 1)", "1");
-            divider(ui);
-            // The LDraw line types: 2 (edge lines) and 5 (conditional lines).
-            type_button(ui, self, T_LINES, Action::SelectLines, "edge lines (LDraw type 2)", "2");
-            type_button(ui, self, T_CONDS, Action::SelectConds, "conditional lines (LDraw type 5)", "5");
-            divider(ui);
-            // Draw: the poly tool, faces only; while on, where it draws.
-            let tip = format!(
-                "Draw{}\nFaces only. Click from an open edge to add a triangle (the next one beside it makes a quad when flat); away from edges, three clicks are a triangle's corners. Drag an edge to extrude it. F fills along a hole, B bridges two edges, Shift+click deletes. Snaps to vertices, edges, then the grid; Ctrl flips snapping; X/Y/Z lock; type a length",
-                key(self, Action::ToggleDraw)
-            );
-            let drawing = self.tools.draw.on && self.tools.draw.add.is_none();
-            // Draw, Add and the gizmos are off in Review mode.
-            let edit = !self.reviewing();
-            if icon_button_if(ui, edit, drawing, &tip, paint_pen).clicked() {
-                self.queue(Action::ToggleDraw);
-            }
-            // Add (Shift+A): one button per kind; the running one is lit.
-            {
-                use super::add::AddKind;
-                for (kind, a) in [
-                    (AddKind::Vertex, Action::AddVertex),
-                    (AddKind::Line, Action::AddLine),
-                    (AddKind::Cond, Action::AddCond),
-                    (AddKind::Triangle, Action::AddTriangle),
-                    (AddKind::Quad, Action::AddQuad),
-                ] {
-                    let on = self.tools.draw.add == Some(kind);
-                    let tip = format!("Add {}{}\nThe selected vertices first, then click the rest; stays on until Esc", kind.label().to_lowercase(), key(self, a));
-                    if icon_button_if(ui, edit, on, &tip, |p, r, fg, faint| paint_add(p, r, fg, faint, kind)).clicked() {
-                        self.queue(a);
-                    }
-                }
-            }
-            if self.tools.draw.on {
-                use super::draw::PlaneChoice;
-                let name = match self.tools.draw.plane_choice {
-                    PlaneChoice::Auto => "Plane: auto",
-                    PlaneChoice::World(0) => "Plane: YZ (side)",
-                    PlaneChoice::World(1) => "Plane: XZ (floor)",
-                    PlaneChoice::World(_) => "Plane: XY (front)",
-                    PlaneChoice::Fixed => "Plane: set",
+    fn bar_item(&mut self, ui: &mut egui::Ui, item: Item, r: Rect, f: Fit) {
+        match item {
+            Item::Select => self.bar_select(ui, r, f),
+            Item::InPlace => {
+                let tip = format!(
+                    "Edit subfiles in place{}\nA click on a subfile of your own (not a library file or primitive) edits it inside the part; a click on the part goes back",
+                    self.key_tip(Action::ToggleInline)
+                );
+                let paint = |p: &Painter, r: Rect, fg: Color32, faint: Color32| {
+                    // A part with a subpart inside it, the subpart picked out.
+                    let at = on_grid(r);
+                    p.rect_stroke(Rect::from_min_max(at(2.0, 3.0), at(16.0, 15.0)), 2.0, Stroke::new(1.0, faint), egui::StrokeKind::Middle);
+                    let inner = Rect::from_min_max(at(8.0, 5.5), at(14.0, 12.5));
+                    p.rect(inner, 1.2, fg.gamma_multiply(0.35), Stroke::new(1.5, fg), egui::StrokeKind::Middle);
                 };
-                wrap_for(ui, COMBO);
-                ui.menu_button(RichText::new(name).small(), |ui| {
-                    let d = &mut self.tools.draw;
-                    ui.radio_value(&mut d.plane_choice, PlaneChoice::Auto, "Auto: the face under the pointer, else the view's")
-                        .on_hover_text("On a face, points go on its plane; elsewhere on the world plane facing the view, through the last point");
-                    ui.radio_value(&mut d.plane_choice, PlaneChoice::World(1), "XZ (floor)");
-                    ui.radio_value(&mut d.plane_choice, PlaneChoice::World(2), "XY (front)");
-                    ui.radio_value(&mut d.plane_choice, PlaneChoice::World(0), "YZ (side)");
-                    ui.separator();
-                    if ui.button("From the selection (3 vertices or a face)").clicked() {
-                        self.queue(Action::DrawPlaneFromSelection);
-                        ui.close();
-                    }
-                    if ui.button("Pick a face...").on_hover_text("The next click on a face sets the plane").clicked() {
-                        self.tools.draw.pick_plane = true;
-                        ui.close();
-                    }
-                });
-            }
-            divider(ui);
-            let tip = format!("Select everything: lines, faces and subfiles{}", key(self, Action::ModePrimitives));
-            let all = lines_mode && self.tools.types == ALL_TYPES;
-            if icon_button(ui, all, &tip, |p, r, fg, faint| paint_type(p, r, fg, faint, ALL_TYPES, true)).clicked() {
-                self.queue(Action::ModePrimitives);
-            }
-            divider(ui);
-            let tip = format!(
-                "Edit subfiles in place{}\nA click on a subfile of your own (not a library file or primitive) edits it inside the part; a click on the part goes back",
-                key(self, Action::ToggleInline)
-            );
-            if icon_button(ui, self.settings.inline_edit, &tip, |p, r, fg, faint| {
-                // A part with a subpart inside it, the subpart picked out.
-                p.rect_stroke(r, 2.0, Stroke::new(1.0, faint), egui::StrokeKind::Middle);
-                let inner = Rect::from_min_size(r.center() - vec2(1.0, 4.0), vec2(r.width() * 0.45, r.height() * 0.55));
-                p.rect_filled(inner, 1.5, fg.gamma_multiply(0.35));
-                p.rect_stroke(inner, 1.5, Stroke::new(1.5, fg), egui::StrokeKind::Middle);
-            })
-            .clicked()
-            {
-                self.queue(Action::ToggleInline);
-            }
-            divider(ui);
-            // The gizmo on the selection: move, rotate or scale (a click on
-            // the one shown hides it), and the orientation it uses.
-            use super::xform::{Orient, Xform};
-            for (kind, a, help) in [
-                (Xform::Move, Action::GizmoMove, "Move gizmo: drag an arrow to move along it, the middle to move freely"),
-                (Xform::Rotate, Action::GizmoRotate, "Rotate gizmo: drag a ring to turn about its axis, the outer ring about the view"),
-                (Xform::Scale, Action::GizmoScale, "Scale gizmo: drag a handle to scale along it, the middle to scale evenly"),
-            ] {
-                let tip = format!("{help}{}\nClick again to hide it", key(self, a));
-                let on = self.tools.gizmo == Some(kind);
-                if icon_button_if(ui, edit, on, &tip, |p, r, fg, faint| paint_gizmo(p, r, fg, faint, kind)).clicked() {
-                    self.queue(a);
+                if cell(ui, r, "Edit subfiles in place", self.settings.inline_edit, true, &tip, paint).clicked() {
+                    self.queue(Action::ToggleInline);
                 }
             }
-            let tip = format!(
-                "Orientation of the gizmo and the second X/Y/Z press{}\nGlobal: the file's axes. Local: a selected subfile's own axes. Normal: along the selected faces' normal",
-                key(self, Action::NextOrientation)
-            );
-            wrap_for(ui, COMBO);
-            egui::ComboBox::from_id_salt("orientation")
-                .width(70.0)
-                .selected_text(RichText::new(self.tools.orient.label()).small())
-                .show_ui(ui, |ui| {
-                    for o in Orient::ALL {
-                        ui.selectable_value(&mut self.tools.orient, o, o.label());
-                    }
-                })
-                .response
-                .on_hover_text(tip);
-            let pivot = if self.settings.pivot_cursor { "3D cursor" } else { "Middle" };
-            wrap_for(ui, COMBO);
-            egui::ComboBox::from_id_salt("pivot")
-                .width(70.0)
-                .selected_text(RichText::new(pivot).small())
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.settings.pivot_cursor, false, "Middle");
-                    ui.selectable_value(&mut self.settings.pivot_cursor, true, "3D cursor");
-                })
-                .response
-                .on_hover_text("Pivot: what R, S, the gizmo and the Selection panel turn, scale and mirror about\nMiddle: the selection's middle. 3D cursor: the cursor (Shift+right-click, Shift+S)");
-
-    }
-
-    /// Right to left: shading, X-ray, overlays, projection, grid and snapping.
-    fn view_header_right(&mut self, ui: &mut egui::Ui) {
-            let key = |app: &App, a: Action| {
-                let k = app.keymap.text(a);
-                if k.is_empty() { String::new() } else { format!("  ({k})") }
-            };
-                self.shading_buttons(ui);
-                gap(ui, 4.0);
-                let tip = format!("X-ray: clicks and boxes also pick what is behind faces{}", key(self, Action::ToggleXray));
-                if icon_button(ui, self.settings.xray, &tip, |p, r, fg, faint| {
+            Item::Orient => self.bar_orient(ui, r, f),
+            Item::Pivot => self.bar_pivot(ui, r),
+            Item::Plane => self.bar_plane(ui, r, f),
+            Item::Snap => self.bar_snap(ui, r, f),
+            Item::Overlays => {
+                let paint = |p: &Painter, r: Rect, fg: Color32, faint: Color32| {
+                    let at = on_grid(r);
+                    p.circle_stroke(at(11.2, 9.0), 4.9, Stroke::new(1.3, fg));
+                    p.circle(at(6.8, 9.0), 4.9, faint, Stroke::new(1.3, fg));
+                };
+                let b = drop_button(ui, r, "Overlays", "", "Overlays: what is drawn over the part", Some(&paint));
+                bar_menu(&b, 250.0, true, |ui| self.overlays(ui));
+            }
+            Item::Xray => {
+                let tip = format!("X-ray: clicks and boxes also pick what is behind faces{}", self.key_tip(Action::ToggleXray));
+                let paint = |p: &Painter, r: Rect, fg: Color32, faint: Color32| {
                     // Two overlapping squares, the back one showing through.
-                    let s = r.height() * 0.75;
-                    let back = Rect::from_min_size(r.right_top() - vec2(s, 0.0), vec2(s, s));
-                    let front = Rect::from_min_size(r.left_bottom() - vec2(0.0, s), vec2(s, s));
-                    p.rect_stroke(back, 1.0, Stroke::new(1.2, fg), egui::StrokeKind::Middle);
-                    p.rect_filled(front, 1.0, faint);
-                    p.rect_stroke(front, 1.0, Stroke::new(1.2, fg), egui::StrokeKind::Middle);
-                })
-                .clicked()
-                {
+                    let at = on_grid(r);
+                    p.rect_stroke(Rect::from_min_max(at(6.5, 2.5), at(15.5, 11.5)), 1.5, Stroke::new(1.2, fg), egui::StrokeKind::Middle);
+                    p.rect(Rect::from_min_max(at(2.5, 6.5), at(11.5, 15.5)), 1.5, faint, Stroke::new(1.2, fg), egui::StrokeKind::Middle);
+                };
+                if cell(ui, r, "X-ray", self.settings.xray, true, &tip, paint).clicked() {
                     self.queue(Action::ToggleXray);
                 }
-                gap(ui, 6.0);
-                self.overlays_button(ui);
-                gap(ui, 6.0);
-                let ortho = self.viewport.camera.ortho;
-                let tip = format!("Perspective or orthographic{}", key(self, Action::ToggleOrtho));
-                if ui.add(egui::Button::new(if ortho { "Ortho" } else { "Persp" }).frame_when_inactive(false)).on_hover_text(tip).clicked()
-                {
-                    self.queue(Action::ToggleOrtho);
-                }
-                gap(ui, 4.0);
-                wrap_for(ui, COMBO);
-                egui::ComboBox::from_id_salt("grid")
-                    .selected_text(if self.tools.grid > 0.0 { format!("{} LDU", self.tools.grid) } else { "No grid".into() })
-                    .width(76.0)
-                    .show_ui(ui, |ui| {
-                        for g in [0.0, 0.01, 0.1, 0.5, 1.0, 2.0, 4.0, 5.0, 10.0, 20.0] {
-                            let label = if g > 0.0 { format!("{g} LDU") } else { "No grid".into() };
-                            ui.selectable_value(&mut self.tools.grid, g, label);
-                        }
-                    })
-                    .response
-                    .on_hover_text("Grid step for moving and snapping");
-                gap(ui, 2.0);
-                self.snap_buttons(ui);
+            }
+            Item::Shading => self.bar_shading(ui, r, f),
+        }
     }
 
-    /// Blender's magnet and its "Snap to" menu (right to left: menu, then magnet).
-    fn snap_buttons(&mut self, ui: &mut egui::Ui) {
-        use crate::settings::SnapWith;
-        let to = self.settings.snap_to;
-        let names: Vec<&str> = [(to.increment, "Grid"), (to.vertex, "Vertex"), (to.edge, "Edge"), (to.face, "Face")]
-            .into_iter()
-            .filter_map(|(on, n)| on.then_some(n))
-            .collect();
-        let label = match names.len() {
-            0 => "Nothing".to_string(),
-            1 => names[0].to_string(),
-            _ => format!("{} +{}", names[0], names.len() - 1),
+    /// What a click selects: everything, then vertices, edges and faces as
+    /// in any 3D program, then the LDraw lines 1, 2 and 5.
+    fn bar_select(&mut self, ui: &mut egui::Ui, r: Rect, f: Fit) {
+        let shift = ui.input(|i| i.modifiers.shift);
+        // (name, line types or none, its command, how it is explained)
+        let modes: [(&str, Option<u8>, Action, &str); 7] = [
+            ("Everything", Some(ALL_TYPES), Action::ModePrimitives, "Select everything: lines, faces and subfiles"),
+            ("Vertices", None, Action::ModeVertices, "Select vertices"),
+            ("Edges", None, Action::ModeEdges, "Select edges"),
+            ("Faces", Some(T_FACES), Action::SelectFaces, "Select faces (triangles and quads)"),
+            ("Subfiles", Some(T_REFS), Action::SelectSubfiles, "Select subfiles (LDraw type 1)"),
+            ("Edge lines", Some(T_LINES), Action::SelectLines, "Select edge lines (LDraw type 2)"),
+            ("Conditional lines", Some(T_CONDS), Action::SelectConds, "Select conditional lines (LDraw type 5)"),
+        ];
+        let lines = self.tools.mode == EditMode::Primitives;
+        let types = self.tools.types;
+        let on = |i: usize| match modes[i] {
+            (_, Some(ALL_TYPES), ..) => lines && types == ALL_TYPES,
+            (_, Some(t), ..) => lines && types & t != 0 && types != ALL_TYPES,
+            (_, None, Action::ModeVertices, _) => self.tools.mode == EditMode::Vertices,
+            _ => self.tools.mode == EditMode::Edges,
         };
-        let mut changed = false;
-        ui.menu_button(RichText::new(label).small(), |ui| {
-            ui.label(RichText::new("Snap to").strong());
-            let s = &mut self.settings.snap_to;
-            changed |= ui.checkbox(&mut s.increment, "Grid steps (increment)").changed();
-            changed |= ui.checkbox(&mut s.vertex, "Vertex").changed();
-            changed |= ui.checkbox(&mut s.edge, "Edge and edge middle").changed();
-            changed |= ui.checkbox(&mut s.face, "Face").changed();
-            ui.separator();
-            ui.label(RichText::new("Snap with").strong());
-            for (w, name, tip) in [
-                (SnapWith::Closest, "Closest", "The moving vertex nearest the target"),
-                (SnapWith::Center, "Center", "The middle of what moves"),
-                (SnapWith::Median, "Median", "The average of what moves"),
-                (SnapWith::Active, "Active", "The vertex selected last"),
-            ] {
-                changed |= ui.radio_value(&mut self.settings.snap_with, w, name).on_hover_text(tip).changed();
+        let on: [bool; 7] = std::array::from_fn(on);
+        let icon = |i: usize| {
+            move |p: &Painter, r: Rect, fg: Color32, faint: Color32| match i {
+                0 => paint_type(p, r, fg, faint, ALL_TYPES, true),
+                1 => paint_type(p, r, fg, faint, 0, true),
+                2 => paint_edge(p, r, fg, faint),
+                _ => paint_type(p, r, fg, faint, modes[i].1.unwrap_or(0), false),
             }
-        })
-        .response
-        .on_hover_text("What moves, Draw and the 3D cursor snap to");
+        };
+        let mut picked = None;
+        if f.select_menu {
+            let now = on.iter().position(|x| *x).unwrap_or(0);
+            let b = drop_button(ui, r, "What a click selects", "", "What a click selects", Some(&icon(now)));
+            bar_menu(&b, 210.0, false, |ui| {
+                for (i, (name, ..)) in modes.iter().enumerate() {
+                    if menu_choice(ui, on[i], name, &self.keymap.text(modes[i].2)).clicked() {
+                        picked = Some(i);
+                    }
+                }
+            });
+        } else {
+            well(ui, r);
+            let mut x = r.left() + 2.0;
+            for (i, &(name, t, a, about)) in modes.iter().enumerate() {
+                if i == 1 || i == 4 {
+                    let line = Look::of(ui.visuals()).border;
+                    ui.painter().vline(x + 3.5, r.center().y - 7.0..=r.center().y + 7.0, Stroke::new(1.0, line));
+                    x += 7.0;
+                }
+                let more = match (i, t) {
+                    (2, _) => "\nAny side of a face or line: a click selects its two vertices, so they move together",
+                    (_, Some(t)) if t != ALL_TYPES => "\nShift-click to add or remove it from what is picked",
+                    _ => "",
+                };
+                let tip = format!("{about}{}{more}", self.key_tip(a));
+                if cell(ui, Rect::from_min_size(egui::pos2(x, r.top() + 2.0), CELL), name, on[i], true, &tip, icon(i)).clicked() {
+                    picked = Some(i);
+                }
+                x += CELL.x;
+            }
+        }
+        match picked.map(|i| modes[i]) {
+            Some((_, Some(ALL_TYPES), a, _)) => self.queue(a),
+            Some((_, Some(t), ..)) if shift => self.tools.toggle_type(t),
+            Some((_, Some(t), ..)) => self.tools.select_only(t),
+            Some((_, None, Action::ModeVertices, _)) => self.tools.mode = EditMode::Vertices,
+            Some(_) => self.tools.mode = EditMode::Edges,
+            None => {}
+        }
+    }
+
+    fn bar_orient(&mut self, ui: &mut egui::Ui, r: Rect, f: Fit) {
+        use super::xform::Orient;
+        let now = self.tools.orient;
+        let tip = format!("Orientation of the gizmo and the second X/Y/Z press: {}{}", now.label(), self.key_tip(Action::NextOrientation));
+        let paint = |p: &Painter, r: Rect, fg: Color32, _: Color32| {
+            let at = on_grid(r);
+            for end in [at(8.0, 3.0), at(15.0, 12.5), at(3.0, 14.5)] {
+                p.line_segment([at(8.0, 10.5), end], Stroke::new(1.4, fg));
+            }
+        };
+        let b = drop_button(ui, r, "Orientation", if f.words { now.label() } else { "" }, &tip, Some(&paint));
+        bar_menu(&b, 230.0, false, |ui| {
+            menu_title(ui, "Orientation");
+            for o in Orient::ALL {
+                let about = match o {
+                    Orient::Global => "the file's axes",
+                    Orient::Local => "a subfile's axes",
+                    Orient::Normal => "the faces' normal",
+                };
+                if menu_choice(ui, now == o, o.label(), about).clicked() {
+                    self.tools.orient = o;
+                }
+            }
+        });
+    }
+
+    fn bar_pivot(&mut self, ui: &mut egui::Ui, r: Rect) {
+        let cursor = self.settings.pivot_cursor;
+        let tip = format!(
+            "Pivot: {}\nWhat R, S, the gizmo and the Selection panel turn, scale and mirror about",
+            if cursor { "the 3D cursor" } else { "the middle of the selection" }
+        );
+        let paint = |p: &Painter, r: Rect, fg: Color32, _: Color32| {
+            let at = on_grid(r);
+            let s = Stroke::new(1.4, fg);
+            if cursor {
+                p.circle_stroke(at(9.0, 9.0), 4.2, s);
+                for (a, b) in [((9.0, 2.0), (9.0, 6.0)), ((9.0, 12.0), (9.0, 16.0)), ((2.0, 9.0), (6.0, 9.0)), ((12.0, 9.0), (16.0, 9.0))] {
+                    p.line_segment([at(a.0, a.1), at(b.0, b.1)], s);
+                }
+            } else {
+                // The corners of a box, and its middle.
+                for (x, y) in [(3.5, 3.5), (14.5, 3.5), (14.5, 14.5), (3.5, 14.5)] {
+                    let (dx, dy) = (if x < 9.0 { 2.8 } else { -2.8 }, if y < 9.0 { 2.8 } else { -2.8 });
+                    p.line(vec![at(x + dx, y), at(x, y), at(x, y + dy)], s);
+                }
+                p.circle_filled(at(9.0, 9.0), 2.2, fg);
+            }
+        };
+        let b = drop_button(ui, r, "Pivot", "", &tip, Some(&paint));
+        bar_menu(&b, 230.0, false, |ui| {
+            menu_title(ui, "Turn, scale and mirror about");
+            for (name, about, c) in [("Middle", "of the selection", false), ("3D cursor", "Shift+right-click", true)] {
+                if menu_choice(ui, cursor == c, name, about).clicked() {
+                    self.settings.pivot_cursor = c;
+                }
+            }
+        });
+    }
+
+    /// While drawing: the plane new points go on.
+    fn bar_plane(&mut self, ui: &mut egui::Ui, r: Rect, f: Fit) {
+        use super::draw::PlaneChoice;
+        let (long, short) = match self.tools.draw.plane_choice {
+            PlaneChoice::Auto => ("Plane: auto", "Auto"),
+            PlaneChoice::World(0) => ("Plane: YZ (side)", "YZ"),
+            PlaneChoice::World(1) => ("Plane: XZ (floor)", "XZ"),
+            PlaneChoice::World(_) => ("Plane: XY (front)", "XY"),
+            PlaneChoice::Fixed => ("Plane: set", "Set"),
+        };
+        let b = drop_button(ui, r, "Drawing plane", if f.words { long } else { short }, "The plane new points go on", None);
+        bar_menu(&b, 250.0, false, |ui| {
+            menu_title(ui, "Draw on");
+            for (c, name, about) in [
+                (PlaneChoice::Auto, "Auto", "the face there, or the view"),
+                (PlaneChoice::World(1), "XZ", "floor"),
+                (PlaneChoice::World(2), "XY", "front"),
+                (PlaneChoice::World(0), "YZ", "side"),
+            ] {
+                if menu_choice(ui, self.tools.draw.plane_choice == c, name, about).clicked() {
+                    self.tools.draw.plane_choice = c;
+                }
+            }
+            if menu_choice(ui, false, "From the selection", "3 vertices or a face").clicked() {
+                self.queue(Action::DrawPlaneFromSelection);
+            }
+            if menu_choice(ui, false, "Pick a face...", "the next click").clicked() {
+                self.tools.draw.pick_plane = true;
+            }
+        });
+    }
+
+    /// Blender's magnet, joined to its menu: the grid step, what to snap to
+    /// and with which point.
+    fn bar_snap(&mut self, ui: &mut egui::Ui, r: Rect, f: Fit) {
+        use crate::settings::SnapWith;
+        let k = Look::of(ui.visuals());
+        ui.painter().rect_filled(r, 6.0, k.raised);
+        let magnet = Rect::from_min_size(r.min, vec2(28.0, r.height()));
+        let tip = format!("Snapping{}\nCtrl flips it while held", self.key_tip(Action::ToggleSnap));
+        let paint = |p: &Painter, r: Rect, fg: Color32, _: Color32| {
+            // A horseshoe magnet: an arc with two legs.
+            let at = on_grid(r);
+            let mut pts = vec![at(4.7, 3.5)];
+            pts.extend((0..=12).map(|i| {
+                let a = std::f32::consts::PI * (i as f32 / 12.0);
+                at(9.0 - 4.3 * a.cos(), 9.5 + 4.3 * a.sin())
+            }));
+            pts.push(at(13.3, 3.5));
+            p.line(pts, Stroke::new(2.3, fg));
+        };
+        if cell(ui, magnet, "Snapping", self.settings.snap, true, &tip, paint).clicked() {
+            self.queue(Action::ToggleSnap);
+        }
+        let grid = self.tools.grid;
+        let step = if grid > 0.0 { format!("{grid} LDU") } else { "No grid".into() };
+        let rest = Rect::from_min_max(egui::pos2(magnet.right(), r.top()), r.max);
+        let b = ui.interact(rest, ui.scope_id().with(("view-bar", "Snapping options")), Sense::click());
+        b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Snapping options"));
+        let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&b));
+        let p = ui.painter();
+        if open || b.hovered() || b.has_focus() {
+            p.rect_filled(rest, egui::CornerRadius { nw: 0, sw: 0, ne: 6, se: 6 }, k.border);
+        }
+        p.vline(magnet.right(), r.y_range(), Stroke::new(1.0, k.border));
+        p.rect_stroke(r, 6.0, Stroke::new(1.0, k.border), egui::StrokeKind::Inside);
+        if f.words {
+            p.text(egui::pos2(rest.left() + 8.0, r.center().y), egui::Align2::LEFT_CENTER, &step, inter(12.0), k.text);
+        }
+        chevron(p, egui::pos2(rest.right() - 11.0, r.center().y), k.weak);
+        let b = if open { b } else { b.on_hover_text(format!("Grid step ({step}), and what moves, Draw and the 3D cursor snap to")) };
+        let mut changed = false;
+        bar_menu(&b, 260.0, true, |ui| {
+            menu_title(ui, "Grid step (LDU)");
+            let steps = [0.01, 0.1, 0.5, 1.0, 2.0, 4.0, 5.0, 10.0, 20.0, 0.0];
+            let list = steps.map(|g| (if g > 0.0 { g.to_string() } else { "None".into() }, grid == g, ""));
+            if let Some(i) = chips(ui, 5, &list) {
+                self.tools.grid = steps[i];
+            }
+            ui.add_space(4.0);
+            menu_title(ui, "Snap to");
+            let s = &mut self.settings.snap_to;
+            let list = [
+                ("Grid".to_string(), s.increment, "Grid steps (increment)"),
+                ("Vertex".to_string(), s.vertex, ""),
+                ("Edge".to_string(), s.edge, "Edge and edge middle"),
+                ("Face".to_string(), s.face, ""),
+            ];
+            if let Some(i) = chips(ui, 4, &list) {
+                *[&mut s.increment, &mut s.vertex, &mut s.edge, &mut s.face][i] ^= true;
+                changed = true;
+            }
+            ui.add_space(4.0);
+            menu_title(ui, "Snap with");
+            let with = [SnapWith::Closest, SnapWith::Center, SnapWith::Median, SnapWith::Active];
+            let now = self.settings.snap_with;
+            let list = [
+                ("Closest".to_string(), now == with[0], "The moving vertex nearest the target"),
+                ("Center".to_string(), now == with[1], "The middle of what moves"),
+                ("Median".to_string(), now == with[2], "The average of what moves"),
+                ("Active".to_string(), now == with[3], "The vertex selected last"),
+            ];
+            if let Some(i) = chips(ui, 4, &list) {
+                self.settings.snap_with = with[i];
+                changed = true;
+            }
+        });
         if changed {
             self.save_settings();
         }
-        let k = self.keymap.text(Action::ToggleSnap);
-        let tip = if k.is_empty() { "Snapping (Ctrl flips it while held)".to_string() } else { format!("Snapping  ({k}); Ctrl flips it while held") };
-        if icon_button(ui, self.settings.snap, &tip, |p, r, fg, _| {
-            // A horseshoe magnet: an arc with two legs.
-            let c = r.center() + vec2(0.0, -1.0);
-            let rad = r.height() * 0.32;
-            let arc: Vec<Pos2> = (0..=12).map(|i| {
-                let a = std::f32::consts::PI * (i as f32 / 12.0);
-                c + vec2(-rad * a.cos(), rad * a.sin())
-            }).collect();
-            p.add(egui::Shape::line(arc, Stroke::new(2.2, fg)));
-            for x in [-rad, rad] {
-                p.line_segment([c + vec2(x, 0.0), c + vec2(x, -rad * 1.1)], Stroke::new(2.2, fg));
-            }
-        })
-        .clicked()
-        {
-            self.queue(Action::ToggleSnap);
-        }
     }
 
-    fn shading_buttons(&mut self, ui: &mut egui::Ui) {
-        // Right to left: smooth, solid, wireframe.
+    fn bar_shading(&mut self, ui: &mut egui::Ui, r: Rect, f: Fit) {
         let o = &self.viewport.options;
-        let (wire, solid, smooth) = (!o.faces, o.faces && !o.smooth, o.faces && o.smooth);
-        let lit = o.lighting;
-        if icon_button(ui, smooth, "Solid, smooth shading on curved surfaces", |p, r, fg, _| {
-            let c = r.center();
-            let rad = r.height() * 0.55;
-            p.circle_filled(c, rad, fg.gamma_multiply(0.55));
-            p.circle_filled(c + vec2(-rad * 0.3, -rad * 0.3), rad * 0.55, fg.gamma_multiply(0.8));
-            p.circle_filled(c + vec2(-rad * 0.4, -rad * 0.4), rad * 0.25, fg);
-        })
-        .clicked()
-        {
-            self.queue(Action::ShadeSmooth);
+        let on = [!o.faces, o.faces && !o.smooth, o.faces && o.smooth];
+        let solid = if o.lighting { "Solid, flat shading" } else { "Solid (unlit: View > Shading)" };
+        let modes = [
+            ("Wireframe", "Wireframe", Action::ShadeWireframe),
+            ("Solid", solid, Action::ShadeSolid),
+            ("Smooth", "Solid, smooth shading on curved surfaces", Action::ShadeSmooth),
+        ];
+        let icon = |i: usize| {
+            move |p: &Painter, r: Rect, fg: Color32, _: Color32| {
+                let (c, rad) = (r.center(), 6.0);
+                match i {
+                    0 => {
+                        p.circle_stroke(c, rad, Stroke::new(1.2, fg));
+                        p.line_segment([c - vec2(rad, 0.0), c + vec2(rad, 0.0)], Stroke::new(1.0, fg));
+                        p.add(egui::Shape::ellipse_stroke(c, vec2(rad * 0.45, rad), Stroke::new(1.0, fg)));
+                    }
+                    1 => {
+                        p.circle_filled(c, rad, fg);
+                    }
+                    _ => {
+                        p.circle(c, rad, fg.gamma_multiply(0.4), Stroke::new(1.2, fg));
+                        p.circle_filled(c + vec2(-2.0, -2.2), 1.6, fg);
+                    }
+                }
+            }
+        };
+        let mut picked = None;
+        if f.shading_menu {
+            let now = on.iter().position(|x| *x).unwrap_or(2);
+            let b = drop_button(ui, r, "Shading", "", "Shading", Some(&icon(now)));
+            bar_menu(&b, 150.0, false, |ui| {
+                for (i, (name, _, a)) in modes.iter().enumerate() {
+                    if menu_choice(ui, on[i], name, "").clicked() {
+                        picked = Some(*a);
+                    }
+                }
+            });
+        } else {
+            well(ui, r);
+            for (i, &(name, tip, a)) in modes.iter().enumerate() {
+                let at = Rect::from_min_size(egui::pos2(r.left() + 2.0 + i as f32 * CELL.x, r.top() + 2.0), CELL);
+                if cell(ui, at, name, on[i], true, tip, icon(i)).clicked() {
+                    picked = Some(a);
+                }
+            }
         }
-        let tip = if lit { "Solid, flat shading" } else { "Solid (unlit: View > Shading)" };
-        if icon_button(ui, solid, tip, |p, r, fg, _| {
-            p.circle_filled(r.center(), r.height() * 0.55, fg);
-        })
-        .clicked()
-        {
-            self.queue(Action::ShadeSolid);
-        }
-        if icon_button(ui, wire, "Wireframe", |p, r, fg, _| {
-            let c = r.center();
-            let rad = r.height() * 0.55;
-            p.circle_stroke(c, rad, Stroke::new(1.3, fg));
-            p.line_segment([c - vec2(rad, 0.0), c + vec2(rad, 0.0)], Stroke::new(1.0, fg));
-            p.add(egui::Shape::ellipse_stroke(c, vec2(rad * 0.45, rad), Stroke::new(1.0, fg)));
-        })
-        .clicked()
-        {
-            self.queue(Action::ShadeWireframe);
+        if let Some(a) = picked {
+            self.queue(a);
         }
     }
 
-    fn overlays_button(&mut self, ui: &mut egui::Ui) {
-        let button = egui::Button::new("Overlays ⏷").selected(true);
-        MenuButton::from_button(button)
-            .config(MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside))
-            .ui(ui, |ui| {
-                ui.set_min_width(230.0);
-                self.overlays(ui);
-            })
-            .0
-            .on_hover_text("What is drawn over the part");
+    /// The tools, in a column over the left of the 3D view (as Blender's
+    /// toolbar). A low view gets more columns.
+    pub(super) fn tool_column(&mut self, ui: &egui::Ui, view: Rect) {
+        use super::add::AddKind;
+        use super::xform::Xform;
+        const SIZE: egui::Vec2 = vec2(30.0, 28.0);
+        const BREAK: f32 = 7.0;
+        let tools = [
+            Tool::Select,
+            Tool::Gizmo(Xform::Move),
+            Tool::Gizmo(Xform::Rotate),
+            Tool::Gizmo(Xform::Scale),
+            Tool::Draw,
+            Tool::Add(AddKind::Vertex),
+            Tool::Add(AddKind::Line),
+            Tool::Add(AddKind::Cond),
+            Tool::Add(AddKind::Triangle),
+            Tool::Add(AddKind::Quad),
+        ];
+        let breaks = [1, 4, 5];
+        let full = tools.len() as f32 * SIZE.y + breaks.len() as f32 * BREAK + 8.0;
+        let room = view.height() - 16.0;
+        let (rows, size) = if full <= room {
+            (tools.len(), vec2(SIZE.x + 8.0, full))
+        } else {
+            let rows = (((room - 8.0) / SIZE.y).floor() as usize).clamp(1, tools.len());
+            (rows, vec2(tools.len().div_ceil(rows) as f32 * SIZE.x + 8.0, rows as f32 * SIZE.y + 8.0))
+        };
+        self.shell.tools_right = 8.0 + size.x;
+        let edit = !self.reviewing();
+        let mut picked = None;
+        egui::Area::new(egui::Id::unique("ldps-tools")).fixed_pos(view.min + vec2(8.0, 8.0)).constrain(false).show(ui.ctx(), |ui| {
+            // The whole of it takes clicks, so none between the buttons reaches the part.
+            let (r, _) = ui.allocate_exact_size(size, Sense::click_and_drag());
+            let k = Look::of(ui.visuals());
+            ui.painter().rect(r, 8.0, k.panel.gamma_multiply(0.94), Stroke::new(1.0, k.border), egui::StrokeKind::Inside);
+            let mut y = r.top() + 4.0;
+            for (i, tool) in tools.into_iter().enumerate() {
+                let at = if rows == tools.len() {
+                    if breaks.contains(&i) {
+                        ui.painter().hline(r.center().x - 9.0..=r.center().x + 9.0, y + BREAK / 2.0, Stroke::new(1.0, k.border));
+                        y += BREAK;
+                    }
+                    y += SIZE.y;
+                    egui::pos2(r.left() + 4.0, y - SIZE.y)
+                } else {
+                    r.min + vec2(4.0 + (i / rows) as f32 * SIZE.x, 4.0 + (i % rows) as f32 * SIZE.y)
+                };
+                let (name, tip) = self.tool_name(tool);
+                let paint = |p: &Painter, r: Rect, fg: Color32, faint: Color32| match tool {
+                    Tool::Select => paint_arrow(p, r, fg, faint),
+                    Tool::Gizmo(x) => paint_gizmo(p, r, fg, faint, x),
+                    Tool::Draw => paint_pen(p, r, fg, faint),
+                    Tool::Add(a) => paint_add(p, r, fg, faint, a),
+                };
+                if cell(ui, Rect::from_min_size(at, SIZE), &name, self.tool_on(tool), edit, &tip, paint).clicked() {
+                    picked = Some(tool);
+                }
+            }
+        });
+        if let Some(t) = picked {
+            self.pick_tool(t);
+        }
+    }
+
+    fn tool_on(&self, tool: Tool) -> bool {
+        let d = &self.tools.draw;
+        match tool {
+            Tool::Select => !d.on && self.tools.gizmo.is_none(),
+            Tool::Gizmo(x) => !d.on && self.tools.gizmo == Some(x),
+            Tool::Draw => d.on && d.add.is_none(),
+            Tool::Add(a) => d.on && d.add == Some(a),
+        }
+    }
+
+    fn tool_name(&self, tool: Tool) -> (String, String) {
+        use super::add::AddKind;
+        use super::xform::Xform;
+        let (name, a, about) = match tool {
+            Tool::Select => return ("Select".into(), "Select: no gizmo, and nothing is drawn or added".into()),
+            Tool::Gizmo(Xform::Move) => ("Move", Action::GizmoMove, "Drag an arrow to move along it, the middle to move freely"),
+            Tool::Gizmo(Xform::Rotate) => ("Rotate", Action::GizmoRotate, "Drag a ring to turn about its axis, the outer ring about the view"),
+            Tool::Gizmo(Xform::Scale) => ("Scale", Action::GizmoScale, "Drag a handle to scale along it, the middle to scale evenly"),
+            Tool::Draw => (
+                "Draw",
+                Action::ToggleDraw,
+                "Faces only. Click from an open edge to add a triangle (the next one beside it makes a quad when flat); away from edges, three clicks are a triangle's corners. Drag an edge to extrude it. F fills along a hole, B bridges two edges, Shift+click deletes. Snaps to vertices, edges, then the grid; Ctrl flips snapping; X/Y/Z lock; type a length",
+            ),
+            Tool::Add(k) => {
+                let a = match k {
+                    AddKind::Vertex => Action::AddVertex,
+                    AddKind::Line => Action::AddLine,
+                    AddKind::Cond => Action::AddCond,
+                    AddKind::Triangle => Action::AddTriangle,
+                    AddKind::Quad => Action::AddQuad,
+                };
+                let name = format!("Add {}", k.label().to_lowercase());
+                let tip = format!("{name}{}\nThe selected vertices first, then click the rest; stays on until Esc", self.key_tip(a));
+                return (name, tip);
+            }
+        };
+        (name.into(), format!("{name}{}\n{about}", self.key_tip(a)))
+    }
+
+    /// A click on a tool of the column; on the one in use, back to Select.
+    fn pick_tool(&mut self, tool: Tool) {
+        use super::add::AddKind;
+        match tool {
+            Tool::Select | Tool::Gizmo(_) => {
+                let on = self.tool_on(tool);
+                self.tools.draw.on = false;
+                self.tools.draw.add = None;
+                self.tools.draw.reset();
+                self.tools.gizmo = match tool {
+                    Tool::Gizmo(x) if !on => Some(x),
+                    _ => None,
+                };
+            }
+            Tool::Draw => self.queue(Action::ToggleDraw),
+            Tool::Add(k) => self.queue(match k {
+                AddKind::Vertex => Action::AddVertex,
+                AddKind::Line => Action::AddLine,
+                AddKind::Cond => Action::AddCond,
+                AddKind::Triangle => Action::AddTriangle,
+                AddKind::Quad => Action::AddQuad,
+            }),
+        }
+    }
+
+    /// Where the boxes with the last command's options go: the bottom left
+    /// of the view, beside the tools and above the statistics.
+    pub(super) fn box_corner(&self, view: Rect) -> Pos2 {
+        view.left_bottom() + vec2(self.shell.tools_right + 10.0, -10.0 - self.shell.stats_h)
+    }
+
+    /// Inside a subfile: the way back to its part, its copies, and how the
+    /// part around it is drawn. Always there, in one place and size, whatever
+    /// is chosen in it.
+    pub(super) fn subfile_bar(&mut self, ui: &egui::Ui, view: Rect) {
+        let Some(part) = self.context_title() else { return };
+        let name = self.tab_title(self.tabs.active);
+        let left = view.left() + self.shell.tools_right + 8.0;
+        let room = view.right() - 100.0 - left; // the axis gizmo is at the right
+        let (wide, copies) = (room >= 580.0, room >= 400.0);
+        let width = if wide { 580.0 } else if copies { 400.0 } else { room.clamp(210.0, 280.0) };
+        let x = left + ((room - width) / 2.0).max(0.0).round();
+        let shown = self.settings.part_around;
+        let (now, n) = (self.mesh.active_instance, self.mesh.instances.len());
+        let mirrored = now.is_some_and(|k| self.mesh.instances[k].xf.det() < 0.0);
+        let (mut back, mut step, mut choose) = (false, 0, None);
+        egui::Area::new(egui::Id::unique("ldps-subfile-bar")).fixed_pos(egui::pos2(x, view.top() + 8.0)).constrain_to(view).show(ui.ctx(), |ui| {
+            let (r, _) = ui.allocate_exact_size(vec2(width, 36.0), Sense::click_and_drag());
+            let k = Look::of(ui.visuals());
+            ui.painter().rect(r, 8.0, k.card, Stroke::new(1.0, k.border), egui::StrokeKind::Inside);
+            let y = r.center().y;
+            let one_line = |ui: &egui::Ui, text: &str, font: egui::FontId, col: Color32, width: f32| {
+                let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), font, col);
+                job.wrap = egui::text::TextWrapping::truncate_at_width(width);
+                ui.painter().layout_job(job)
+            };
+            // From the right: the choice, which never moves.
+            let names = PartAround::ALL.map(|a| ui.painter().layout_no_wrap(a.label().to_string(), inter(12.0), Color32::PLACEHOLDER));
+            let choice_w = names.iter().map(|g| g.size().x + 18.0).sum::<f32>() + 4.0;
+            let mut right = r.right() - 4.0 - choice_w;
+            let around = Rect::from_min_size(egui::pos2(right, y - 14.0), vec2(choice_w, 28.0));
+            well(ui, around);
+            let mut at = around.left() + 2.0;
+            for (a, g) in PartAround::ALL.into_iter().zip(names) {
+                let b = Rect::from_min_size(egui::pos2(at, around.top() + 2.0), vec2(g.size().x + 18.0, 24.0));
+                let tip = format!("The part around the subfile: {}", a.about());
+                let on = a == shown;
+                if cell(ui, b, &format!("Part around it: {}", a.label()), on, true, &tip, |p, r, fg, _| {
+                    p.galley(r.center() - g.size() / 2.0, g, fg);
+                })
+                .clicked()
+                {
+                    choose = Some(a);
+                }
+                at = b.right();
+            }
+            if wide {
+                let g = one_line(ui, "Part around it", inter(12.0), k.weak, 100.0);
+                right -= g.size().x + 8.0;
+                ui.painter().galley(egui::pos2(right, y - g.size().y / 2.0), g, k.weak);
+            }
+            right -= 9.0;
+            ui.painter().vline(right, y - 9.0..=y + 9.0, Stroke::new(1.0, k.border));
+            right -= 4.0;
+            if copies {
+                // Stays when the part is hidden or there is only one, greyed.
+                let live = n > 1 && shown != PartAround::Hidden;
+                right -= 96.0;
+                let area = Rect::from_min_size(egui::pos2(right, y - 13.0), vec2(96.0, 26.0));
+                let arrow = |dir: f32| {
+                    move |p: &Painter, r: Rect, fg: Color32, _: Color32| {
+                        let c = r.center();
+                        p.line(vec![c + vec2(-1.8 * dir, -3.6), c + vec2(1.8 * dir, 0.0), c + vec2(-1.8 * dir, 3.6)], Stroke::new(1.5, fg));
+                    }
+                };
+                let side = vec2(22.0, 26.0);
+                if cell(ui, Rect::from_min_size(area.min, side), "Previous copy", false, live, "Previous copy", arrow(-1.0)).clicked() {
+                    step = -1;
+                }
+                if cell(ui, Rect::from_min_size(area.right_top() - vec2(side.x, 0.0), side), "Next copy", false, live, "Next copy", arrow(1.0)).clicked() {
+                    step = 1;
+                }
+                let text = now.map_or("not used".to_string(), |i| format!("{} of {n}", i + 1));
+                let col = if live { k.text } else { k.faint };
+                ui.painter().text(area.center(), egui::Align2::CENTER_CENTER, text, inter(12.0), col);
+                let tip = match now {
+                    None => format!("{part} does not use {name}"),
+                    Some(_) if mirrored => "The copy it is drawn at (this one is mirrored)".into(),
+                    Some(_) => "The copy it is drawn at".into(),
+                };
+                ui.interact(area.shrink2(vec2(side.x, 0.0)), ui.scope_id().with("copy"), Sense::hover()).on_hover_text(tip);
+                right -= 4.0;
+            }
+            // From the left: back to the part, then the subfile's name.
+            let g = wide.then(|| one_line(ui, &part, inter(12.0), k.weak, 110.0));
+            let b = Rect::from_min_size(egui::pos2(r.left() + 4.0, y - 13.0), vec2(26.0 + g.as_ref().map_or(0.0, |g| g.size().x + 8.0), 26.0));
+            let tip = format!("Back to {part}");
+            let resp = ui.interact(b, ui.scope_id().with("back"), Sense::click());
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &tip));
+            if resp.hovered() || resp.has_focus() {
+                ui.painter().rect_filled(b, 5.0, k.border);
+            }
+            let c = egui::pos2(b.left() + 13.0, y);
+            let s = Stroke::new(1.5, k.text);
+            ui.painter().line_segment([c + vec2(-4.0, 0.0), c + vec2(4.5, 0.0)], s);
+            ui.painter().line(vec![c + vec2(-0.8, -3.3), c + vec2(-4.0, 0.0), c + vec2(-0.8, 3.3)], s);
+            if let Some(g) = g {
+                ui.painter().galley(egui::pos2(b.left() + 25.0, y - g.size().y / 2.0), g, k.weak);
+            }
+            back = resp.on_hover_text(tip).clicked();
+            let from = b.right() + 8.0;
+            let g = one_line(ui, &name, strong(12.0), k.text, (right - from).max(0.0));
+            let at = Rect::from_min_size(egui::pos2(from, y - g.size().y / 2.0), g.size());
+            ui.painter().galley(at.min, g, k.text);
+            ui.interact(at, ui.scope_id().with("name"), Sense::hover()).on_hover_text(&name);
+        });
+        if back {
+            self.back_to_part();
+        } else if step != 0 {
+            self.cycle_instance(step);
+        } else if let Some(a) = choose {
+            self.set_part_around(a);
+        }
     }
 
     /// The overlay switches, as a popover that stays open.
     fn overlays(&mut self, ui: &mut egui::Ui) {
         use Action::*;
-        let groups: [(&str, &[Action]); 5] = [
+        // The shortcuts stand at the right of the menu, not of the window.
+        ui.set_width(250.0);
+        let groups: [(&str, &[Action]); 4] = [
             ("Lines", &[ToggleEdges, ToggleConds, ToggleAllConds]),
             ("Faces", &[ToggleFaceWires, ToggleBfc, ToggleBfcBack]),
             ("Vertices", &[ToggleVertexDots, ToggleNearMisses]),
-            ("Guides", &[ToggleFloor, ToggleAxes]),
-            ("Context", &[ToggleContext, ToggleStats]),
+            ("Guides", &[ToggleFloor, ToggleAxes, ToggleStats]),
         ];
         for (i, (name, list)) in groups.iter().enumerate() {
             if i > 0 {
@@ -596,7 +1038,6 @@ impl App {
                 let mut on = self.checked(a).unwrap_or(false);
                 let label = match a {
                     ToggleAxes => "Axis gizmo",
-                    ToggleContext => "Part around a subfile",
                     ToggleAllConds => "All conditional lines",
                     _ => a.label(),
                 };
@@ -687,10 +1128,11 @@ impl App {
 
     /// Axis gizmo in the top-right corner: click an axis to look along it.
     pub(super) fn gizmo(&mut self, ui: &egui::Ui, v: &ViewResult) {
+        let centre = v.rect.right_top() + vec2(-48.0, 48.0);
+        self.projection_button(ui, centre + vec2(0.0, if self.viewport.options.axes { 62.0 } else { -24.0 }));
         if !self.viewport.options.axes {
             return;
         }
-        let centre = v.rect.right_top() + vec2(-48.0, 48.0);
         let base = v.eye + v.forward * 50.0;
         let Some(b) = project(&v.view_proj, v.rect, base.to_array()) else { return };
         let painter = ui.painter_at(v.rect);
@@ -756,8 +1198,33 @@ impl App {
         }
     }
 
-    /// Statistics in the top-left corner of the view.
+    /// Perspective or orthographic: a round button under the axis gizmo.
+    fn projection_button(&mut self, ui: &egui::Ui, c: Pos2) {
+        let ortho = self.viewport.camera.ortho;
+        let name = if ortho { "Orthographic" } else { "Perspective" };
+        let resp = ui.interact(Rect::from_center_size(c, vec2(30.0, 30.0)), egui::Id::unique("ldps-projection"), Sense::click());
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+        let k = Look::of(ui.visuals());
+        let p = ui.painter();
+        p.circle(c, 14.5, if resp.hovered() { k.border } else { k.panel.gamma_multiply(0.94) }, Stroke::new(1.0, k.border));
+        // A floor grid, narrowing away in perspective.
+        let s = Stroke::new(1.2, k.text);
+        let half = |y: f32| if ortho { 5.5 } else { 5.0 + 0.4 * y };
+        for y in [-5.5f32, -0.5, 5.5] {
+            p.line_segment([c + vec2(-half(y), y), c + vec2(half(y), y)], s);
+        }
+        for t in [-1.0f32, -0.33, 0.33, 1.0] {
+            p.line_segment([c + vec2(t * half(-5.5), -5.5), c + vec2(t * half(5.5), 5.5)], s);
+        }
+        let tip = format!("{name}{}\nClick for {}", self.key_tip(Action::ToggleOrtho), if ortho { "perspective" } else { "orthographic" });
+        if resp.on_hover_text(tip).clicked() {
+            self.queue(Action::ToggleOrtho);
+        }
+    }
+
+    /// Statistics in the bottom-left corner of the view.
     pub(super) fn stats(&mut self, ui: &egui::Ui, v: &ViewResult) {
+        self.shell.stats_h = 0.0;
         if !self.settings.show_stats {
             return;
         }
@@ -776,15 +1243,8 @@ impl App {
             }
         };
         let geometry: usize = self.doc.lines.iter().filter(|l| l.kind.is_geometry()).count();
-        let editing = match (self.tabs.current().root, self.mesh.active_instance) {
-            (Some(_), Some(k)) if self.mesh.instances.len() > 1 => {
-                format!("Editing {} (copy {} of {})\n", self.tab_title(self.tabs.active), k + 1, self.mesh.instances.len())
-            }
-            (Some(_), Some(_)) => format!("Editing {}\n", self.tab_title(self.tabs.active)),
-            _ => String::new(),
-        };
         let text = format!(
-            "{editing}Selecting {picks}\nLines {}/{geometry}   Vertices {}/{}\nTriangles {}",
+            "Selecting {picks}\nLines {}/{geometry}   Vertices {}/{}\nTriangles {}",
             self.sel.lines.len(),
             self.sel.verts.len(),
             self.vertices().len(),
@@ -795,12 +1255,12 @@ impl App {
             n => format!("{text}\nInside subfiles {n} selected"),
         };
         let painter = ui.painter_at(v.rect);
-        let pos = v.rect.left_top() + vec2(10.0, 8.0);
+        let pos = v.rect.left_bottom() + vec2(self.shell.tools_right + 10.0, -8.0);
         let font = egui::FontId::proportional(11.5);
-        let col = ui.visuals().text_color().gamma_multiply(0.7);
+        let col = Look::of(ui.visuals()).text.gamma_multiply(0.85);
         // A soft shadow keeps it readable on any background.
         let shadow = if ui.visuals().dark_mode { Color32::from_black_alpha(140) } else { Color32::from_white_alpha(160) };
-        painter.text(pos + vec2(1.0, 1.0), egui::Align2::LEFT_TOP, &text, font.clone(), shadow);
-        painter.text(pos, egui::Align2::LEFT_TOP, text, font, col);
+        painter.text(pos + vec2(1.0, 1.0), egui::Align2::LEFT_BOTTOM, &text, font.clone(), shadow);
+        self.shell.stats_h = painter.text(pos, egui::Align2::LEFT_BOTTOM, text, font, col).height() + 4.0;
     }
 }
