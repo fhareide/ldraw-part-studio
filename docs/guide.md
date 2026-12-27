@@ -348,7 +348,8 @@ cargo run --release -p ldps-app -- path/to/part.dat
 
 Files open as tabs over the text, always shown, with + for a new part. A
 tab's close cross is inside it and shows on the open tab and under the mouse
-(the panel tabs work the same way; middle-click closes any).
+(the panel tabs work the same way; middle-click closes any). Closing the last
+file leaves a new, empty part.
 
 A type 1 line has a fold arrow in the gutter: click it to unfold the
 subfile's lines right below it, in a tinted

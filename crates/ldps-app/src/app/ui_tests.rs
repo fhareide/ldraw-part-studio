@@ -3361,3 +3361,26 @@ fn near_misses_show_and_the_unificator_joins_them() {
     assert!(h.app.text.contains("3 16 40 40 5 80 40 5 80 80 5"), "{} {}", h.app.text, h.app.status);
     assert!(h.app.near_misses().is_empty());
 }
+
+#[test]
+fn the_only_file_tab_has_a_close_cross() {
+    let mut app = App::bare(Settings::default(), Keymap::default(), None, Dock::default(), None);
+    app.set_text(part(SQUARE), true);
+    let ctx = egui::Context::default();
+    let mut time = 0.0;
+    let mut frame = |app: &mut App, events: Vec<Event>| {
+        time += 0.02;
+        let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(600.0, 200.0)));
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect, time: Some(time), events, ..Default::default() }, |ui| app.tab_strip(ui));
+        out.textures_delta.clear();
+        // The cross: two diagonal lines through one middle.
+        let lines: Vec<Pos2> = out.shapes.iter().filter_map(|s| if let egui::Shape::LineSegment { points: p, .. } = &s.shape { Some(p[0].lerp(p[1], 0.5)) } else { None }).collect();
+        (lines.len() == 2 && lines[0].distance(lines[1]) < 0.01).then(|| lines[0])
+    };
+    let at = frame(&mut app, vec![]).expect("a cross");
+    frame(&mut app, vec![Event::PointerMoved(at)]);
+    let press = |pressed| Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    frame(&mut app, vec![press(true)]);
+    frame(&mut app, vec![press(false)]);
+    assert!(app.queued.contains(&Action::CloseTab));
+}

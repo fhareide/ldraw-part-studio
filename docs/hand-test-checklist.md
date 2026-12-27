@@ -277,3 +277,5 @@ the line says (a screenshot helps), and I fix it.
 98. Zoom in on a corner as far as it goes: the camera does not pass through it.
 99. Overlays > Vertices that almost meet, on a part with a corner 0.004 LDU from a
     primitive's: an orange ring. Unificator with 0.01: the ring is gone.
+100. With one file open, click the cross on its tab: a new, empty part. With
+    changes, it asks first. The same with a subfile unfolded in the text.

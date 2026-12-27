@@ -929,7 +929,6 @@ mod tests {
     #[test]
     fn subfile_tabs_show_only_when_opened_on_purpose() {
         let mut a = app("tabs");
-        let part = a.tabs.current().id;
         a.toggle_fold(2);
         let sub = a.tabs.current().inline[0].tab;
         let i = a.tabs.index_of(sub).unwrap();
@@ -946,6 +945,18 @@ mod tests {
         assert_eq!(a.tabs.current().id, a.tabs.list[host].id);
         a.close_tab();
         assert_eq!(a.tabs.list.len(), 1, "the hidden subfile went with its part");
-        let _ = part;
+        assert!(a.path.is_none() && a.tabs.current().root.is_none(), "a new file, not the hidden subfile");
+        assert_ne!(a.text, SUB);
+        // A hidden subfile with changes is kept, but another open file comes first.
+        let (mut a, part) = in_place("tabs3");
+        let sub = a.tabs.current().id;
+        a.set_text(format!("{SUB}0 // changed\n"), false);
+        a.new_tab();
+        let other = a.tabs.current().id;
+        a.activate(a.tabs.index_of(part).unwrap());
+        a.close_tab();
+        assert_eq!(a.tabs.current().id, other);
+        let k = a.tabs.index_of(sub).expect("kept");
+        assert!(!a.tabs.list[k].in_background, "in the strip now");
     }
 }

@@ -409,31 +409,29 @@ impl App {
     /// Close the current tab (the caller has asked about unsaved changes).
     pub(super) fn close_tab(&mut self) {
         shell::clear_autosave(self.path.as_deref());
+        // Subfiles open only to be edited in its text go with it, unless they
+        // have changes; its other subfiles stay open, on their own.
+        let id = self.tabs.current().id;
+        let clean: Vec<u64> = (0..self.tabs.list.len()).filter(|k| !self.tab_dirty(*k)).map(|k| self.tabs.list[k].id).collect();
+        self.tabs.list.retain(|t| !(t.root == Some(id) && t.in_background && clean.contains(&t.id)));
+        self.tabs.active = self.tabs.index_of(id).unwrap_or(0);
         if self.tabs.list.len() == 1 {
             let t = self.tabs.current_mut();
             *t = Tab::new(t.id);
             self.new_file();
             return;
         }
+        // On to the nearest tab in the strip; a hidden one only if no other is left.
         let i = self.tabs.active;
-        let id = self.tabs.list[i].id;
-        let next = if i + 1 < self.tabs.list.len() { i + 1 } else { i - 1 };
+        let shown = |k: &usize| !self.tabs.list[*k].in_background;
+        let next = (i + 1..self.tabs.list.len()).find(shown).or_else(|| (0..i).rev().find(shown));
+        let next = next.unwrap_or(if i + 1 < self.tabs.list.len() { i + 1 } else { i - 1 });
         self.activate(next);
         self.tabs.list.remove(i);
         if self.tabs.active > i {
             self.tabs.active -= 1;
         }
-        // Its subfiles stay open, on their own; those open only to be
-        // edited in its text go with it, unless they have changes.
         let mut orphaned = false;
-        let active = self.tabs.list[self.tabs.active].id;
-        let dirty: Vec<bool> = (0..self.tabs.list.len()).map(|k| self.tab_dirty(k)).collect();
-        let mut k = 0;
-        self.tabs.list.retain(|t| {
-            k += 1;
-            !(t.root == Some(id) && t.in_background && !dirty[k - 1] && t.id != active)
-        });
-        self.tabs.active = self.tabs.index_of(active).unwrap_or(0);
         for t in &mut self.tabs.list {
             if t.root == Some(id) {
                 t.root = None;
@@ -659,7 +657,6 @@ impl App {
         let mut new = false;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            let closable = self.tabs.list.iter().filter(|t| !t.in_background).count() > 1;
             // A subfile edited only in its part's text has no tab of its own:
             // the part's tab shows as the open one.
             let cur = self.tabs.current();
@@ -677,7 +674,7 @@ impl App {
                     label.push_str(" *");
                 }
                 let tip = self.tab_path(i).map_or("Not saved yet".into(), |p| p.display().to_string());
-                let (clicked, closed) = file_tab(ui, Some(i) == shown_active, t.root.is_some(), &label, closable, &tip);
+                let (clicked, closed) = file_tab(ui, Some(i) == shown_active, t.root.is_some(), &label, &tip);
                 if clicked {
                     activate = Some(i);
                 }
@@ -758,14 +755,14 @@ impl App {
 /// the open tab and the one under the mouse (room is kept for it on every
 /// tab, so tabs do not move). A subfile's tab has a bar at its left.
 /// Returns (clicked, close asked for: the cross or a middle-click).
-fn file_tab(ui: &mut egui::Ui, active: bool, sub: bool, label: &str, closable: bool, tip: &str) -> (bool, bool) {
+fn file_tab(ui: &mut egui::Ui, active: bool, sub: bool, label: &str, tip: &str) -> (bool, bool) {
     let font = egui::TextStyle::Button.resolve(ui.style());
     let v = ui.visuals().clone();
     let colour = if active { v.strong_text_color() } else { v.text_color() };
     let galley = ui.painter().layout_no_wrap(label.to_string(), font, colour);
-    let (pad, cross) = (10.0, if closable { 16.0 } else { 0.0 });
+    let (pad, cross) = (10.0, 16.0);
     let lead = if sub { 8.0 } else { 0.0 };
-    let size = egui::vec2(lead + pad + galley.size().x + if closable { 6.0 + cross } else { 0.0 } + pad, 24.0);
+    let size = egui::vec2(lead + pad + galley.size().x + 6.0 + cross + pad, 24.0);
     let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
     let hovered = resp.hovered() || ui.rect_contains_pointer(rect);
     let fill = if active {
@@ -782,7 +779,7 @@ fn file_tab(ui: &mut egui::Ui, active: bool, sub: bool, label: &str, closable: b
     }
     ui.painter().galley(egui::pos2(rect.left() + lead + pad, rect.center().y - galley.size().y / 2.0), galley, colour);
     let mut close = resp.middle_clicked();
-    if closable && (active || hovered) {
+    if active || hovered {
         let c = egui::Rect::from_center_size(egui::pos2(rect.right() - pad - cross / 2.0, rect.center().y), egui::vec2(cross, cross));
         let b = ui.interact(c, resp.id.with("close"), egui::Sense::click());
         if b.hovered() {
