@@ -179,6 +179,8 @@ actions! {
     SplitEdges: "Split edges", "Geometry", None;
     Subdivide: "Subdivide", "Geometry", None;
     SmoothVertices: "Smooth vertices", "Geometry", None;
+    Flatten: "Flatten", "Geometry", None;
+    MakeRound: "Make round", "Geometry", None;
     GizmoRotate: "Rotate gizmo", "Geometry", k(SHIFT, Key::R);
     GizmoScale: "Scale gizmo", "Geometry", None;
     SnapMenu: "Snap...", "Snap", k(SHIFT, Key::S);

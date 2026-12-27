@@ -297,3 +297,10 @@ the line says (a screenshot helps), and I fix it.
 107. A part with conditional lines: they look like edge lines. Shift+C, key 5, or
     Add > Conditional line: all show, in purple. Run the Edger: purple until you
     click something else or close its box.
+108. On a tilted flat face with a dent, select its faces, Geometry > Flatten: the
+    dent goes, the outline stays. In the box, change an angle: the faces turn
+    with it. Undo takes all of it back in one step.
+109. On a printed minifig head with some bumps, select all faces, Geometry > Make
+    round: the box says Worked out: minifig head, and the rounded top and bottom
+    keep their shape. Choose Cylinder: axis Y and radius 13 show. Change Sides or
+    Radius: the faces follow.

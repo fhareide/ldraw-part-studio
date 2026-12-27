@@ -1108,7 +1108,7 @@ impl App {
             self.menu_item(ui, a);
         }
         ui.separator();
-        for a in [SplitEdges, Subdivide, SmoothVertices] {
+        for a in [SplitEdges, Subdivide, SmoothVertices, Flatten, MakeRound] {
             self.menu_item(ui, a);
         }
         ui.separator();

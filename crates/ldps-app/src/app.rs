@@ -844,7 +844,9 @@ impl App {
             | Action::Intersector
             | Action::SplitEdges
             | Action::Subdivide
-            | Action::SmoothVertices => has_sel,
+            | Action::SmoothVertices
+            | Action::Flatten
+            | Action::MakeRound => has_sel,
             Action::Copy | Action::Duplicate | Action::FrameSelection | Action::TakeColour => has_sel || !self.sel.inner.is_empty(),
             Action::Merge | Action::MergeLast | Action::MergeAverage => self.sel.verts.len() >= 2,
             Action::MergeNearestVertex | Action::MergeNearestEdge | Action::MergeNearestEdgeSplit | Action::MergeNearestFace => {
@@ -1250,7 +1252,9 @@ impl App {
             | Action::FixAllTJunctions
             | Action::SplitEdges
             | Action::Subdivide
-            | Action::SmoothVertices => self.run_geo(a),
+            | Action::SmoothVertices
+            | Action::Flatten
+            | Action::MakeRound => self.run_geo(a),
             Action::FindTJunctions => self.find_tjunctions(),
             Action::FixAll => self.fix_all(),
             Action::QuickFix => self.quick_fix(),

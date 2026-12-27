@@ -4,6 +4,7 @@
 use super::App;
 use eframe::egui;
 use ldps_core::edit::centre;
+use ldps_core::flatten::{self, Cylinder, FlattenOptions, Points, RoundOptions, Shape, Tilt};
 use ldps_core::model::{Kind, Vertex};
 use ldps_core::subdiv::{self, Method, SmoothOptions, SubdivOptions};
 use ldps_core::tjunction::{self, Around, TOptions};
@@ -32,6 +33,14 @@ pub struct GeoState {
     pub split_cuts: usize,
     pub subdiv: SubdivOptions,
     pub smooth: SmoothOptions,
+    pub flatten: FlattenOptions,
+    pub round: RoundOptions,
+    /// What the last flatten or make round used and what came of it, for its
+    /// box.
+    pub plane: Option<Tilt>,
+    /// `None` for a minifig head.
+    pub cylinder: Option<Cylinder>,
+    evened: String,
     /// What the last split, subdivide or smooth acted on, so adjusting it
     /// afterwards acts on the same geometry.
     pub mesh_input: Option<MeshInput>,
@@ -71,13 +80,145 @@ fn match_field(ui: &mut egui::Ui, v: &mut f64) -> bool {
         .changed()
 }
 
-/// The geometry a split, subdivide or smooth acts on.
+const AXES: [&str; 3] = ["X", "Y", "Z"];
+
+/// A choice of axis, or none; `none` names that.
+fn axis_choice(ui: &mut egui::Ui, id: &str, none: &str, now: &mut Option<usize>) -> bool {
+    let name = |a: Option<usize>| a.map_or(none, |k| AXES[k]).to_string();
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(name(*now))
+        .show_ui(ui, |ui| [None, Some(0), Some(1), Some(2)].into_iter().fold(false, |c, a| ui.selectable_value(now, a, name(a)).changed() | c))
+        .inner
+        .unwrap_or(false)
+}
+
+/// The rows Flatten and Make round share.
+fn even_rows(ui: &mut egui::Ui, move_border: &mut bool, limit: &mut f64, note: &str) -> bool {
+    ui.label("Move at most");
+    let mut changed = ui
+        .add(egui::DragValue::new(limit).range(0.0..=1000.0).speed(0.01).max_decimals(3).suffix(" LDU"))
+        .on_hover_text("Points farther off than this stay where they are")
+        .changed();
+    ui.end_row();
+    ui.label("");
+    changed |= ui
+        .checkbox(move_border, "Move the border too")
+        .on_hover_text("Points shared with faces that are not selected. Those faces follow. Points on a subfile always stay")
+        .changed();
+    ui.end_row();
+    ui.label("");
+    ui.add(egui::Label::new(egui::RichText::new(note).weak()).wrap());
+    ui.end_row();
+    changed
+}
+
+fn flatten_rows(ui: &mut egui::Ui, g: &mut GeoState) -> bool {
+    let mut changed = false;
+    let o = &mut g.flatten;
+    ui.label("Plane");
+    let square = |k: usize| format!("Square to {}", AXES[k]);
+    let now = match o.plane {
+        None => "Worked out".to_string(),
+        Some(t) if t == Tilt::square(t.facing) => square(t.facing),
+        Some(_) => "Typed".to_string(),
+    };
+    egui::ComboBox::from_id_salt("flatten-plane").selected_text(now).show_ui(ui, |ui| {
+        let all = [None, Some(0), Some(1), Some(2)].map(|k| (k.map(Tilt::square), k.map_or("Worked out".to_string(), square)));
+        for (p, name) in all {
+            changed |= ui.selectable_value(&mut o.plane, p, name).changed();
+        }
+    });
+    ui.end_row();
+    if let Some(shown) = o.plane.or(g.plane) {
+        for k in shown.about() {
+            ui.label(format!("Turned about {}", AXES[k]));
+            let mut t = shown;
+            let field = egui::DragValue::new(&mut t.turned[k]).range(-89.0..=89.0).speed(0.1).max_decimals(3).suffix("°");
+            if ui.add(field).on_hover_text(format!("From facing {} straight", AXES[shown.facing])).changed() {
+                o.plane = Some(t);
+                changed = true;
+            }
+            ui.end_row();
+        }
+    }
+    ui.label("Move points");
+    changed |= axis_choice(ui, "flatten-along", "The shortest way", &mut o.along);
+    ui.end_row();
+    changed | even_rows(ui, &mut o.move_border, &mut o.limit, &g.evened)
+}
+
+fn round_rows(ui: &mut egui::Ui, g: &mut GeoState) -> bool {
+    let mut changed = false;
+    let o = &mut g.round;
+    ui.label("Shape");
+    let name = |s: Shape| if s == Shape::Head { "Minifig head" } else { "Cylinder" };
+    let now = if g.cylinder.is_some() { Shape::Cylinder } else { Shape::Head };
+    let shown = o.shape.map_or_else(|| format!("Worked out: {}", name(now).to_lowercase()), |s| name(s).to_string());
+    egui::ComboBox::from_id_salt("round-shape").selected_text(shown).show_ui(ui, |ui| {
+        for (s, n) in [(None, "Worked out"), (Some(Shape::Cylinder), name(Shape::Cylinder)), (Some(Shape::Head), name(Shape::Head))] {
+            changed |= ui.selectable_value(&mut o.shape, s, n).changed();
+        }
+    });
+    ui.end_row();
+    if g.cylinder.is_none() {
+        // A head is where it is, and as big.
+        return changed | even_rows(ui, &mut o.move_border, &mut o.limit, &g.evened);
+    }
+    ui.label("Axis");
+    let mut axis = o.axis;
+    let worked_out = g.cylinder.filter(|_| o.axis.is_none()).map_or("Worked out".to_string(), |c| format!("Worked out: {}", AXES[c.axis]));
+    if axis_choice(ui, "round-axis", &worked_out, &mut axis) {
+        // Another cylinder altogether.
+        *o = RoundOptions { axis, middle: None, radius: None, ..*o };
+        changed = true;
+    }
+    ui.end_row();
+    if let Some(c) = g.cylinder.filter(|_| !changed) {
+        ui.label("Middle");
+        ui.horizontal(|ui| {
+            let mut m = o.middle.unwrap_or(c.middle);
+            let mut moved = false;
+            for k in (0..3).filter(|k| *k != c.axis) {
+                moved |= ui.add(egui::DragValue::new(&mut m[k]).speed(0.05).max_decimals(4).prefix(format!("{} ", AXES[k]))).changed();
+            }
+            if moved {
+                (o.axis, o.middle) = (Some(c.axis), Some(m));
+                changed = true;
+            }
+        });
+        ui.end_row();
+        ui.label("Radius");
+        let mut r = o.radius.unwrap_or(c.radius);
+        if ui
+            .add(egui::DragValue::new(&mut r).range(0.01..=10000.0).speed(0.05).max_decimals(4))
+            .on_hover_text("To the corners, as the scale of a primitive")
+            .changed()
+        {
+            // The axis and middle it was seen with stay.
+            (o.axis, o.middle, o.radius) = (Some(c.axis), Some(o.middle.unwrap_or(c.middle)), Some(r));
+            changed = true;
+        }
+        ui.end_row();
+    }
+    ui.label("Sides");
+    egui::ComboBox::from_id_salt("round-sides").selected_text(o.sides.to_string()).show_ui(ui, |ui| {
+        for n in [8, 16, 32, 48] {
+            changed |= ui.selectable_value(&mut o.sides, n, n.to_string()).changed();
+        }
+    });
+    ui.end_row();
+    changed | even_rows(ui, &mut o.move_border, &mut o.limit, &g.evened)
+}
+
+/// The geometry a split, subdivide, smooth, flatten or make round acts on.
 #[derive(Clone, Debug)]
 pub enum MeshInput {
     Edges(Vec<(Vertex, Vertex)>),
     /// Document lines of triangles and quads.
     Faces(BTreeSet<usize>),
     Verts(Vec<Vertex>),
+    /// Flatten and make round.
+    Points(Box<Points>),
 }
 
 const HEAD_OPTION: &str = "Conditional lines as on the plain head";
@@ -100,6 +241,11 @@ impl Default for GeoState {
             split_cuts: 1,
             subdiv: SubdivOptions::default(),
             smooth: SmoothOptions::default(),
+            flatten: FlattenOptions::default(),
+            round: RoundOptions::default(),
+            plane: None,
+            cylinder: None,
+            evened: String::new(),
             mesh_input: None,
             rerun: false,
             near_cache: None,
@@ -511,9 +657,11 @@ impl App {
                                 changed |= ui.add(egui::DragValue::new(&mut g.smooth.iterations).range(1..=100).speed(0.1)).changed();
                                 ui.end_row();
                             }
+                            Action::Flatten => changed |= flatten_rows(ui, g),
+                            Action::MakeRound => changed |= round_rows(ui, g),
                             _ => {}
                         }
-                        if matches!(a, Action::SplitEdges | Action::Subdivide | Action::SmoothVertices) {
+                        if matches!(a, Action::SplitEdges | Action::Subdivide | Action::SmoothVertices | Action::Flatten | Action::MakeRound) {
                             return;
                         }
                         ui.label("Scope");
@@ -609,6 +757,7 @@ impl App {
                 });
             }
             Action::SplitEdges | Action::Subdivide | Action::SmoothVertices => self.run_mesh_tool(a),
+            Action::Flatten | Action::MakeRound => self.run_even(a),
             _ => {}
         }
     }
@@ -635,6 +784,23 @@ impl App {
                 self.geo.subdiv.method = subdiv::auto_method(&self.doc, &faces);
                 MeshInput::Faces(faces)
             }
+            Action::Flatten | Action::MakeRound => {
+                let around = self.surroundings();
+                let faces: BTreeSet<usize> =
+                    self.sel.lines.iter().copied().filter(|&i| matches!(self.doc.lines.get(i).map(|l| &l.kind), Some(Kind::Tri(_) | Kind::Quad(_)))).collect();
+                MeshInput::Points(Box::new(if self.sel.verts.is_empty() && !faces.is_empty() {
+                    Points::of_faces(&self.doc, &faces, &around.faces)
+                } else {
+                    let mut vs = self.sel.verts.clone();
+                    // Lines: their ends, not a conditional line's control points.
+                    for l in self.sel.lines.iter().filter_map(|&i| self.doc.lines.get(i)) {
+                        if let Kind::Line(_) | Kind::Cond(_) = l.kind {
+                            vs.extend(&l.kind.vertices()[..2]);
+                        }
+                    }
+                    Points::of_vertices(&self.doc, &vs, &around.faces)
+                }))
+            }
             _ => {
                 let mut vs = self.sel.verts.clone();
                 if vs.is_empty() {
@@ -651,6 +817,56 @@ impl App {
         };
         self.geo.mesh_input = Some(input.clone());
         input
+    }
+
+    /// Flatten or make round, as one undo step. Everything but how far
+    /// points may go and the number of sides is worked out anew each time.
+    fn run_even(&mut self, a: crate::actions::Action) {
+        let label = a.label();
+        let places = self.config.precision.coords;
+        if !self.geo.rerun {
+            let is_head = self.is_head();
+            let g = &mut self.geo;
+            g.flatten = FlattenOptions { limit: g.flatten.limit, ..Default::default() };
+            g.round = RoundOptions { limit: g.round.limit, sides: g.round.sides, is_head, ..Default::default() };
+            (g.plane, g.cylinder) = (None, None);
+        }
+        let MeshInput::Points(p) = self.mesh_input(a) else { return };
+        if p.picked.is_empty() {
+            self.geo.evened = "Select faces or vertices first".into();
+            self.status = format!("{label}: select faces or vertices first");
+            return;
+        }
+        let made = if a == crate::actions::Action::Flatten {
+            flatten::flatten(&self.doc, &p, self.geo.flatten, places).map(|(e, t)| {
+                self.geo.plane = Some(t);
+                e
+            })
+        } else {
+            flatten::make_round(&self.doc, &p, self.geo.round, places).map(|(e, c)| {
+                self.geo.cylinder = c;
+                e
+            })
+        };
+        let text = match &made {
+            Ok(e) => e.summary(),
+            Err(e) => e.clone(),
+        };
+        self.status = format!("{label}: {text}");
+        self.geo.evened = text;
+        let Ok(e) = made else { return };
+        if e.edits.is_empty() {
+            return;
+        }
+        let status = std::mem::take(&mut self.status);
+        // The lines stay the same lines, so selected faces stay selected.
+        let mut sel = self.sel.clone();
+        if !sel.verts.is_empty() {
+            sel.verts = e.verts;
+        }
+        self.commit_edits(&e.edits, label);
+        self.sel = sel;
+        self.status = status;
     }
 
     /// Split edges, subdivide or smooth, as one undo step; the result is selected.
@@ -676,6 +892,7 @@ impl App {
                     return;
                 }
             },
+            MeshInput::Points(_) => return, // `run_even` does those
             MeshInput::Verts(vs) if vs.is_empty() => {
                 self.status = format!("{label}: select vertices first");
                 return;

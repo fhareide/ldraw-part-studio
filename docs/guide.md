@@ -269,7 +269,7 @@ cargo run --release -p ldps-app -- path/to/part.dat
   with it, and lines along the edges next to it are shortened to the new
   corners; no lines are added. Vertex bevel cuts the corner off each selected
   vertex.
-- **Split edges, Subdivide, Smooth vertices** (Geometry menu, and the 3D
+- **Split edges, Subdivide, Smooth vertices, Flatten, Make round** (Geometry menu, and the 3D
   view's right-click menu; no keys by default, bind them in Settings). Each
   is one undo step, selects what it made, and opens the box at the bottom left
   to change it afterwards ([decisions](subdivide-decisions.md)).
@@ -286,6 +286,25 @@ cargo run --release -p ldps-app -- path/to/part.dat
   - **Smooth vertices** moves the selected vertices towards the middle of
     their neighbours, with a factor and a repeat count. A vertex on an open
     border follows the border, so the outline keeps its shape.
+  - **Flatten** puts the selected faces or vertices on one plane, at any angle
+    ([decisions](flatten-decisions.md)). The plane is worked out from the points
+    that stay when those are flat, or from most of the points when those are, so a bump
+    cannot tilt it; else it is the one closest to all points. The box can set it square to X, Y or Z or turn it to an
+    exact angle, and move points along one axis instead of the shortest way.
+  - **Make round** puts them on a round shape with flat sides, exactly as LDraw's
+    primitives have. **Shape** is worked out, and can be chosen:
+    - **Minifig head:** the plain head (3626) with its rounded top and bottom, so all
+      of a printed face can be selected at once.
+    - **Cylinder:** 16 sides, or 8, 32 or 48. Points move straight towards or away
+      from the axis (X, Y or Z). Axis, middle and radius are worked out and can be changed.
+
+    A face that reaches across a fold between two sides stays as it is; the box
+    says how many do.
+  - With both, edge and conditional lines follow. Points shared with faces that are not
+    selected stay, unless **Move the border too** is on; points on a subfile
+    always stay, and so do points farther off than **Move at most** (1 LDU to
+    begin with). Vertices picked one by one all move, and the points around them
+    set the plane or cylinder. The box counts what moved and what stayed.
   - New points are rounded to the coordinate decimals; points that don't move
     keep their text.
 - **Gizmo** on the selection: arrows to move, rings to rotate, or handles to scale. Drag one to work along that axis; the middle handle moves freely, scales evenly, or (the outer ring) turns about the view.

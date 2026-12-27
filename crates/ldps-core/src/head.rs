@@ -57,7 +57,7 @@ pub fn is_head_shape(doc: &Document) -> bool {
 static RINGS: LazyLock<[(f64, f64); 10]> = LazyLock::new(plain_rings);
 
 /// Height and radius of the plain head's rings, from the top.
-fn rings() -> [(f64, f64); 10] {
+pub(crate) fn rings() -> [(f64, f64); 10] {
     *RINGS
 }
 

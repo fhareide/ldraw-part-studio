@@ -3608,3 +3608,73 @@ fn every_conditional_line_shows_while_adding_them() {
     h.app.end_add();
     assert!(!h.app.adding_conds());
 }
+
+#[test]
+fn flatten_and_its_box() {
+    // A dented square: its middle vertex sticks out.
+    let body = "3 16 0 0 0 40 0 0 20 20 -0.5\n3 16 40 0 0 40 40 0 20 20 -0.5\n3 16 40 40 0 0 40 0 20 20 -0.5\n3 16 0 40 0 0 0 0 20 20 -0.5\n";
+    let mut h = Harness::new(body);
+    let ctx = h.ctx.clone();
+    h.key(Key::Num1);
+    h.app.sel.verts = vec![v(20.0, 20.0, -0.5)];
+    h.app.run(&ctx, Action::Flatten);
+    assert!(h.body().iter().all(|l| l.ends_with("20 20 0")), "{:?} {}", h.body(), h.app.status);
+    assert_eq!(h.app.sel.verts, vec![v(20.0, 20.0, 0.0)]);
+    h.app.undo();
+    // All its faces, turned to an angle: nothing around, so all points move.
+    h.key(Key::Num3);
+    h.select_faces();
+    h.app.run(&ctx, Action::Flatten);
+    let t = h.app.geo.plane.unwrap();
+    assert_eq!(t.facing, 2);
+    let mut t = ldps_core::flatten::Tilt::square(2);
+    t.turned[0] = 45.0;
+    h.app.geo.flatten.plane = Some(t);
+    h.app.geo.flatten.limit = 100.0;
+    h.app.adjust_last_tool();
+    let c = |i: usize| h.app.doc.lines[i].kind.vertices().iter().map(|v| v.f()).collect::<Vec<_>>();
+    let first = h.app.doc.lines.iter().position(|l| matches!(l.kind, ldps_core::model::Kind::Tri(_))).unwrap();
+    for q in (first..first + 4).flat_map(c) {
+        // Halfway from +Z to -Y, as Rotate turns: z grows with y.
+        assert!((q[1] - 20.0 - q[2]).abs() < 0.2, "{q:?} {}", h.app.status);
+    }
+    assert_eq!(h.app.sel.lines.len(), 4, "the faces stay selected");
+    h.frame(vec![]);
+    h.app.undo();
+    assert_eq!(h.body().join("\n") + "\n", body, "one undo step");
+    // Next time it is worked out again, but the limit is remembered.
+    h.app.run(&ctx, Action::Flatten);
+    assert_eq!((h.app.geo.flatten.plane, h.app.geo.flatten.limit), (None, 100.0));
+}
+
+#[test]
+fn make_round_and_its_box() {
+    let p = |k: usize, y: f64, out: f64| {
+        let a = k as f64 * std::f64::consts::TAU / 16.0;
+        format!("{:.4} {y} {:.4}", (13.0 + out) * a.cos(), (13.0 + out) * a.sin())
+    };
+    let mut body = String::new();
+    for k in 0..16 {
+        for j in 0..2 {
+            let q = |k: usize, j: usize| p(k % 16, j as f64 * 10.0, if j == 1 && (k % 16).is_multiple_of(3) { 0.4 } else { 0.0 });
+            body += &format!("4 16 {} {} {} {}\n", q(k, j), q(k + 1, j), q(k + 1, j + 1), q(k, j + 1));
+        }
+    }
+    let mut h = Harness::new(&body);
+    let ctx = h.ctx.clone();
+    h.key(Key::Num3);
+    h.select_faces();
+    h.app.run(&ctx, Action::MakeRound);
+    let radii = |h: &Harness| -> Vec<f64> {
+        h.app.doc.lines.iter().filter(|l| matches!(l.kind, ldps_core::model::Kind::Quad(_))).flat_map(|l| l.kind.vertices().iter().map(|v| v.f())).map(|q| q[0].hypot(q[2])).collect()
+    };
+    let c = h.app.geo.cylinder.unwrap();
+    assert_eq!((c.axis, c.radius, c.middle), (1, 13.0, [0.0; 3]), "{}", h.app.status);
+    assert!(radii(&h).iter().all(|r| (r - 13.0).abs() < 0.001));
+    h.frame(vec![]);
+    h.app.geo.round.radius = Some(13.5);
+    h.app.adjust_last_tool();
+    assert!(radii(&h).iter().all(|r| (r - 13.5).abs() < 0.001), "{}", h.app.status);
+    h.app.undo();
+    assert_eq!(h.body().join("\n") + "\n", body);
+}
