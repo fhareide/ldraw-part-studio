@@ -48,7 +48,7 @@ const PAGES: [(Page, &str, &str, &str, &str); 11] = [
 ];
 
 pub(super) const ICON_X: &str = "\u{E4F6}";
-const ICON_SEARCH: &str = "\u{E30C}";
+pub(super) const ICON_SEARCH: &str = "\u{E30C}";
 const ICON_RESET: &str = "\u{E038}";
 const ICON_UP: &str = "\u{E08E}";
 
@@ -70,9 +70,9 @@ pub(super) struct Look {
     pub accent: Color32,
     pub on_accent: Color32,
     /// Behind what is chosen: the open page, a segment.
-    chosen: Color32,
-    ok: Color32,
-    error: Color32,
+    pub chosen: Color32,
+    pub ok: Color32,
+    pub error: Color32,
 }
 
 fn hex(v: u32) -> Color32 {
@@ -176,7 +176,7 @@ pub(super) fn strong(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("inter-strong".into()))
 }
 
-fn icon(size: f32) -> FontId {
+pub(super) fn icon(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("icons".into()))
 }
 

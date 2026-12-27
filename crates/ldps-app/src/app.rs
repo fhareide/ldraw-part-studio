@@ -13,6 +13,8 @@ mod bi_import;
 mod obj_import;
 mod clipboard;
 mod bi_index;
+mod bi_pics;
+mod bi_window;
 mod t2l;
 mod unofficial;
 pub mod update;

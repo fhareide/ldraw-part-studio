@@ -667,10 +667,19 @@ with the edger's angle, in the same undo step.
 
 **File > Import from LEGO instructions** (Ctrl+Shift+I) finds parts in LEGO's Building Instructions that are not yet in LDraw and turns their base mesh into a new part. It works with [tex2ldraw](https://github.com/fhareide/tex2ldraw-releases), which does the search and the download.
 
-- **Search** by part (number, name, print or set) or by set, as you type. Results show element photos. Moulds that LDraw lacks are listed first and marked, and a check box can hide the ones LDraw already has.
-  - The search runs in Part Studio, over an index tex2ldraw writes: `tex2ldraw-cli index`, about 13 MB, kept in the settings folder. Each search takes about 10 ms.
+- **Search** parts (number, name, print, colour or a set they are in) or sets (number, name, theme, year or a part in them), as you type. Moulds that LDraw lacks are listed first and marked; the menu above the list shows only those, or only the ones LDraw has.
+  - The search runs in Part Studio, over an index tex2ldraw writes: `tex2ldraw-cli index`, about 13 MB, kept in the settings folder. Each search takes a few milliseconds.
   - tex2ldraw writes the index again in the background when it is a day old, or when you press **Update index**.
-- **Pick an element** and choose **Import base mesh**. The part opens in unsaved tabs, in `parts/` and `parts/s/` of the work folder:
+- **At the right** are the versions of the part (each colour and print), or the parts of the set, as a grid of pictures (the slider sets their size) or a list. Filter them by print, by colour and by what LDraw has, and sort them. How you leave it is remembered.
+  - **New mould**: LDraw lacks the shape. **New print**: LDraw has the shape, but no part whose header gives this print's Rebrickable number. **In LDraw**: it has both. Hover for the part's number.
+  - When the search's words fit only some versions of a part, only those are shown; **Show all** shows the rest.
+  - Pictures come from Rebrickable, and from LEGO through tex2ldraw for the few Rebrickable lacks. They are kept in the settings folder.
+- **Pick** an element with a click, several with their ticks or Cmd/Ctrl+click, or all that are shown with **Pick all**, and press **Import**. The window closes, and each part opens in a tab when it comes; if one fails, the window comes back and says why. A double-click imports one at once.
+  - Several elements of one mould make one part, as parts are named after their mould.
+  - tex2ldraw needs some seconds for a part's mesh. It starts as soon as you pick one part, and a mesh fetched before opens at once. To stop, open the window again and press **Cancel**: the parts being fetched are not opened.
+  - **Import plain shape** takes the mould without an element's colours. At the bottom left, a part can be imported by its element or design number, also one the index lacks (`3001;S` for a revision).
+- **Right-click** an element to fetch its mesh from LEGO again, copy its number, see the sets it is in or all versions of its mould, show the mould's prints in tex2ldraw, or open it on Rebrickable, BrickLink, Brickset, LEGO's Pick a Brick or the LDraw Parts Tracker. A set has **Instructions**: LEGO's page with the PDFs.
+- **An imported part** opens in unsaved tabs, in `parts/` and `parts/s/` of the work folder:
   - LEGO's mesh is welded;
   - each moulded colour becomes a subpart, referenced in its colour, with edge lines on the borders between colours;
   - generated studs stay as faces, each in a block of its own (`0 // Stud`),

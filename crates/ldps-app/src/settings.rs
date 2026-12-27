@@ -14,6 +14,68 @@ pub enum Theme {
     System,
 }
 
+/// Which moulds Import from LEGO instructions lists.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MouldFilter {
+    #[default]
+    Any,
+    /// Only those LDraw lacks.
+    Missing,
+    Has,
+}
+
+/// Which elements it lists: printed or not.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PrintFilter {
+    #[default]
+    Any,
+    Printed,
+    Plain,
+}
+
+/// Which elements it lists: by what LDraw has of them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LdrawFilter {
+    #[default]
+    Any,
+    NoMould,
+    /// The shape, but not the print.
+    NoPrint,
+    Has,
+}
+
+/// The order it lists elements in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SortBy {
+    /// A set's most used first; a mould's as the index has them.
+    #[default]
+    Usual,
+    MissingFirst,
+    Newest,
+    Name,
+    Colour,
+}
+
+/// How Import from LEGO instructions was left.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LegoView {
+    /// A list instead of a grid of pictures.
+    pub list: bool,
+    /// The width of the grid's pictures.
+    pub size: f32,
+    pub moulds: MouldFilter,
+    pub print: PrintFilter,
+    pub ldraw: LdrawFilter,
+    pub sort: SortBy,
+}
+
+impl Default for LegoView {
+    fn default() -> Self {
+        LegoView { list: false, size: 116.0, moulds: Default::default(), print: Default::default(), ldraw: Default::default(), sort: Default::default() }
+    }
+}
+
 /// How the part around a subfile being edited is drawn.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PartAround {
@@ -216,6 +278,7 @@ pub struct Settings {
     pub tex2ldraw_command: String,
     /// Where imported parts are saved: parts/ and parts/s/ inside it.
     pub import_folder: String,
+    pub lego_view: LegoView,
 
     /// Ask GitHub for a newer release at start, at most once a day.
     pub check_updates: bool,
@@ -296,6 +359,7 @@ impl Default for Settings {
             rectifier_flat_deg: 0.5,
             tex2ldraw_command: String::new(),
             import_folder: String::new(),
+            lego_view: Default::default(),
             check_updates: true,
             skip_update: String::new(),
         }

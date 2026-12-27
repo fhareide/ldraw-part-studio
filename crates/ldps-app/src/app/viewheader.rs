@@ -98,7 +98,7 @@ fn chevron(p: &Painter, c: Pos2, col: Color32) {
 }
 
 /// A button that opens a menu: an icon, a word where there is room, an arrow.
-fn drop_button(ui: &mut egui::Ui, r: Rect, what: &str, text: &str, tip: &str, icon: Option<IconPaint>) -> Response {
+pub(super) fn drop_button(ui: &mut egui::Ui, r: Rect, what: &str, text: &str, tip: &str, icon: Option<IconPaint>) -> Response {
     let resp = ui.interact(r, ui.scope_id().with(("view-bar", what)), Sense::click());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, what));
     let k = Look::of(ui.visuals());
@@ -127,7 +127,7 @@ fn well(ui: &egui::Ui, r: Rect) {
 }
 
 /// A menu under a bar button.
-fn bar_menu(r: &Response, width: f32, stays: bool, add: impl FnOnce(&mut egui::Ui)) {
+pub(super) fn bar_menu(r: &Response, width: f32, stays: bool, add: impl FnOnce(&mut egui::Ui)) {
     let close = if stays { egui::PopupCloseBehavior::CloseOnClickOutside } else { egui::PopupCloseBehavior::CloseOnClick };
     egui::Popup::menu(r).close_behavior(close).gap(6.0).show(|ui| {
         Look::of(ui.visuals()).apply(ui);
@@ -137,12 +137,12 @@ fn bar_menu(r: &Response, width: f32, stays: bool, add: impl FnOnce(&mut egui::U
     });
 }
 
-fn menu_title(ui: &mut egui::Ui, text: &str) {
+pub(super) fn menu_title(ui: &mut egui::Ui, text: &str) {
     ui.label(RichText::new(text).font(inter(12.0)).weak());
 }
 
 /// A choice in a menu: its name, and at the right what it means.
-fn menu_choice(ui: &mut egui::Ui, on: bool, name: &str, about: &str) -> Response {
+pub(super) fn menu_choice(ui: &mut egui::Ui, on: bool, name: &str, about: &str) -> Response {
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, name));
     let k = Look::of(ui.visuals());

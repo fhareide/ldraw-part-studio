@@ -288,3 +288,9 @@ the line says (a screenshot helps), and I fix it.
     arrow goes back to the part. The next subfile opens the same way.
 103. The tools at the left: Select hides the gizmo; Draw, then Move, ends
     drawing. A click between two buttons does nothing to the selection.
+104. File > Import from LEGO instructions: type "minifig head", pick a mould. The
+    pictures come within a second or two, also while scrolling a long list.
+105. There, Sets, a set, tick three parts, Import: the window closes, then three new tabs.
+    Import one of them again: it opens at once.
+106. There, make the window as narrow as it goes, in the light theme too: the
+    filters wrap, nothing overlaps. Close and open it: the filters are as left.
