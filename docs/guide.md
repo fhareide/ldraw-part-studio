@@ -141,9 +141,10 @@ cargo run --release -p ldps-app -- path/to/part.dat
   INVERTNEXT and NOCLIP, uncertified faces two-sided, colours 16 and 24
   inherited, and conditional lines tested on the GPU every frame. Edge and
   conditional lines each have a thickness of their own (Settings > 3D view, which
-  also has the field of view), and conditional lines are drawn in purple,
-  to tell them from edge lines (Settings can change that, or draw them in their
-  LDraw colour). View menu:
+  also has the field of view). Conditional lines look like edge lines, but for
+  when the view shows every one of them: with Shift+C, while you select or add
+  them, and just after the Edger added some. Then they are purple (Settings can
+  change the colour or turn it off). View menu:
   wireframe (Z: the sides of every face plus edge and conditional lines), every
   conditional line (Shift+C), BFC colours (B), red back faces with
   the front ones in their own colours (Shift+B), smooth shading (curved where

@@ -294,3 +294,6 @@ the line says (a screenshot helps), and I fix it.
     Import one of them again: it opens at once.
 106. There, make the window as narrow as it goes, in the light theme too: the
     filters wrap, nothing overlaps. Close and open it: the filters are as left.
+107. A part with conditional lines: they look like edge lines. Shift+C, key 5, or
+    Add > Conditional line: all show, in purple. Run the Edger: purple until you
+    click something else or close its box.

@@ -3592,3 +3592,19 @@ fn a_hidden_part_takes_the_other_copies_with_it() {
     assert_eq!(h.app.viewport.model, place, "where it was");
     assert_eq!(h.app.mesh.owners[h.app.mesh.active_owner.unwrap() as usize], shown);
 }
+
+#[test]
+fn every_conditional_line_shows_while_adding_them() {
+    // Two faces with a soft fold between them: the Edger adds a conditional line.
+    let mut h = Harness::new("4 16 0 0 0 40 0 0 40 40 0 0 40 0\n4 16 40 0 0 80 0 5 80 40 5 40 40 0\n");
+    assert!(!h.app.adding_conds());
+    h.app.run_geo(Action::Edger);
+    assert!(h.app.text.lines().any(|l| l.starts_with("5 ")), "{}", h.app.text);
+    assert!(h.app.adding_conds());
+    h.app.sel.lines = [7].into();
+    assert!(!h.app.adding_conds(), "until something else is selected");
+    h.app.begin_add(add::AddKind::Cond);
+    assert!(h.app.adding_conds());
+    h.app.end_add();
+    assert!(!h.app.adding_conds());
+}

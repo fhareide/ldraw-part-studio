@@ -381,6 +381,7 @@ mod tests {
         let mut app = part_app("2 24 -20 0 0 -20 20 0\n5 24 20 0 0 20 20 0 30 0 5 30 20 5\n");
         app.settings.cond_own_colour = true;
         app.settings.cond_colour = [70, 140, 255];
+        app.viewport.options.all_conds = true;
         let shot = Shot { view: StdView::Front, dark: false, ..plain() };
         let mut count = |edge: f32, cond: f32| {
             app.settings.line_width = edge;
@@ -396,6 +397,25 @@ mod tests {
         assert!(c2 > 2 * c && e2.abs_diff(e) * 10 <= e, "conditional only: {e} {c} to {e2} {c2}");
         let (e3, c3) = count(6.0, 1.5);
         assert!(e3 > 2 * e && c3.abs_diff(c) * 10 <= c, "edge only: {e} {c} to {e3} {c3}");
+    }
+
+    #[test]
+    fn conditional_lines_look_like_edge_lines_unless_all_are_shown() {
+        let Some(gpu) = gpu() else { return };
+        let shot = Shot { view: StdView::Front, dark: false, ..plain() };
+        let picture = |all: bool, body: &str| {
+            let mut app = part_app(body);
+            app.viewport.options.all_conds = all;
+            app.picture(&gpu, &shot).unwrap().image
+        };
+        let edge = "2 24 -20 0 0 -20 20 0\n";
+        let cond = format!("{edge}5 24 20 0 0 20 20 0 30 0 5 30 20 5\n");
+        let both = format!("{edge}2 24 20 0 0 20 20 0\n");
+        let purple = |i: &image::RgbaImage| i.pixels().filter(|p| p[0] as i32 - p[1] as i32 > 90 && p[2] as i32 - p[1] as i32 > 90).count();
+        let usual = picture(false, &cond);
+        assert_eq!(purple(&usual), 0);
+        assert!(usual == picture(false, &both), "as an edge line");
+        assert!(purple(&picture(true, &cond)) > 0);
     }
 
     #[test]

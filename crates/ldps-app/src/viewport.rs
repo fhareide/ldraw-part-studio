@@ -307,8 +307,8 @@ pub struct ViewOptions {
     pub ortho_views: bool,
     /// Orbiting turns the view about the screen's own axes, without a stop.
     pub free_orbit: bool,
-    /// Draw conditional lines in `cond_colour` instead of their LDraw colour,
-    /// to tell them from edge lines.
+    /// While every conditional line is shown, draw them in `cond_colour`, to
+    /// tell them from edge lines. Otherwise they look like edge lines.
     pub cond_own_colour: bool,
     pub cond_colour: [u8; 3],
     /// Edge lines in `edge_colour` instead of their LDraw edge colour.
@@ -329,11 +329,12 @@ pub struct ViewOptions {
     /// Edge line (type 2) thickness in points (scaled for high-DPI
     /// screens).
     pub line_width: f32,
-    /// Conditional line (type 5) thickness, likewise. The outlines of faces
+    /// Conditional line (type 5) thickness, likewise, while every one is
+    /// shown; otherwise they are as thick as edge lines. The outlines of faces
     /// keep [`BASE_LINE_WIDTH`].
     pub cond_width: f32,
     /// Set per frame by the select mode: wider edge or conditional lines,
-    /// and every conditional line while picking them.
+    /// and every conditional line while picking or adding them.
     pub edge_scale: f32,
     pub cond_scale: f32,
     pub force_all_conds: bool,
@@ -1193,6 +1194,11 @@ impl Viewport {
         let eye = to_mesh.transform_point3(self.camera.eye());
         let forward = to_mesh.transform_vector3(self.camera.target - self.camera.eye()).normalize();
         let light = (Vec3::new(-0.4, -1.0, -0.6)).normalize();
+        let all_conds = self.options.all_conds || self.options.force_all_conds;
+        let edge = {
+            let [r, g, b] = self.options.edge_colour.map(|c| c as f32 / 255.0);
+            [r, g, b, self.options.edge_own_colour as u32 as f32]
+        };
         let u = Uniforms {
             view_proj: vp.as_mat4().to_cols_array_2d(),
             eye: [eye.x as f32, eye.y as f32, eye.z as f32, 1.0],
@@ -1203,23 +1209,23 @@ impl Viewport {
                 if self.options.bfc { 1.0 } else if self.options.bfc_back { 2.0 } else { 0.0 },
                 self.options.edge_scale * self.options.line_width / BASE_LINE_WIDTH,
                 self.options.lighting as u32 as f32,
-                self.options.cond_scale * self.options.cond_width / BASE_LINE_WIDTH,
+                self.options.cond_scale * if all_conds { self.options.cond_width } else { self.options.line_width } / BASE_LINE_WIDTH,
             ],
             highlight: [1.0, 0.62, 0.08, 0.55],
             view: [
                 size[0] as f32,
                 size[1] as f32,
                 (BASE_LINE_WIDTH * ppp).max(1.0),
-                (self.options.all_conds || self.options.force_all_conds) as u32 as f32,
+                all_conds as u32 as f32,
             ],
-            cond: {
+            // Their own look when they are what is looked at, else as edge lines.
+            cond: if all_conds && self.options.cond_own_colour {
                 let [r, g, b] = self.options.cond_colour.map(|c| c as f32 / 255.0);
-                [r, g, b, self.options.cond_own_colour as u32 as f32]
+                [r, g, b, 1.0]
+            } else {
+                edge
             },
-            edge: {
-                let [r, g, b] = self.options.edge_colour.map(|c| c as f32 / 255.0);
-                [r, g, b, self.options.edge_own_colour as u32 as f32]
-            },
+            edge,
         };
         queue.write_buffer(&gpu.uniforms, 0, bytemuck::bytes_of(&u));
 

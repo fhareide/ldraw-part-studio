@@ -38,6 +38,9 @@ pub struct GeoState {
     /// Running the last tool again from its box.
     rerun: bool,
     near_cache: Option<NearCache>,
+    /// A tool just added conditional lines: the file's version and the
+    /// selection then.
+    new_conds: Option<(u64, super::tools::Selection)>,
 }
 
 /// The pairs of vertices that almost meet, and what they were found for: the
@@ -100,6 +103,7 @@ impl Default for GeoState {
             mesh_input: None,
             rerun: false,
             near_cache: None,
+            new_conds: None,
         }
     }
 }
@@ -527,6 +531,7 @@ impl App {
             });
         if close {
             self.geo.last = None;
+            self.geo.new_conds = None;
         } else if changed {
             self.adjust_last_tool();
         }
@@ -545,7 +550,24 @@ impl App {
         self.geo.rerun = false;
     }
 
+    fn cond_count(&self) -> usize {
+        self.doc.lines.iter().filter(|l| matches!(l.kind, Kind::Cond(_))).count()
+    }
+
+    /// Is the user adding conditional lines by hand, or did a tool just add
+    /// some (until the next edit or selection)? The view then shows them all.
+    pub(super) fn adding_conds(&self) -> bool {
+        let d = &self.tools.draw;
+        (d.on && d.add == Some(super::add::AddKind::Cond)) || self.geo.new_conds.as_ref().is_some_and(|(v, s)| *v == self.version && *s == self.sel)
+    }
+
     fn run_geo_now(&mut self, a: crate::actions::Action) {
+        let before = self.cond_count();
+        self.run_geo_tool(a);
+        self.geo.new_conds = (self.cond_count() > before).then(|| (self.version, self.sel.clone()));
+    }
+
+    fn run_geo_tool(&mut self, a: crate::actions::Action) {
         use crate::actions::Action;
         match a {
             Action::Edger => {

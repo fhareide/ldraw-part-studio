@@ -209,6 +209,7 @@ impl App {
         {
             use super::tools::{ALL_TYPES, EditMode, T_CONDS, T_LINES};
             let t = self.tools.types;
+            let adding_conds = self.adding_conds();
             let o = &mut self.viewport.options;
             let lines_mode = self.tools.mode == EditMode::Primitives && t != ALL_TYPES;
             let (edge, cond) = match () {
@@ -218,7 +219,7 @@ impl App {
             };
             o.edge_scale = edge;
             o.cond_scale = cond;
-            o.force_all_conds = lines_mode && t & T_CONDS != 0;
+            o.force_all_conds = (lines_mode && t & T_CONDS != 0) || adding_conds;
             o.xray = self.settings.xray;
         }
         let mut copies: Vec<u32> = self.copies.iter().map(|c| c.0).collect();
