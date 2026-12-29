@@ -74,7 +74,7 @@ impl Selection {
 }
 
 /// Where these lines are after `edits`, without the deleted ones.
-fn lines_after(lines: &BTreeSet<usize>, edits: &[TextEdit]) -> BTreeSet<usize> {
+pub(super) fn lines_after(lines: &BTreeSet<usize>, edits: &[TextEdit]) -> BTreeSet<usize> {
     let gone: BTreeSet<usize> = edits.iter().filter(|e| e.insert.is_empty()).map(|e| e.line).collect();
     lines.iter().filter(|i| !gone.contains(i)).map(|&i| i - gone.range(..i).count()).collect()
 }

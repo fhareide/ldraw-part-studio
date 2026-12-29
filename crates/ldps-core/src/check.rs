@@ -476,7 +476,7 @@ fn check_ref_name(i: usize, l: &Line, r: &crate::model::SubfileRef, tracker: boo
 /// one plane: from every view they fall on both sides, so it never shows.
 /// LDPE's limit: the two directions to the control points more than 179.9°
 /// apart.
-fn cond_invisible(v: &[Vertex; 4]) -> bool {
+pub(crate) fn cond_invisible(v: &[Vertex; 4]) -> bool {
     let [a, b, c1, c2] = vf(v);
     let d = sub(b, a);
     let dd = crate::geometry::dot(d, d);

@@ -214,6 +214,9 @@ impl App {
                 rule(ui, &k);
                 self.selected_colour(ui, &k, c.as_ref());
             }
+            if !self.reviewing() {
+                self.turn_into(ui, &k);
+            }
             if can_edit {
                 rule(ui, &k);
                 self.transforms(ui, &k);
@@ -594,6 +597,29 @@ impl App {
                 }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| ui.add(egui::Label::new(name).truncate()));
             });
+        });
+    }
+
+    /// For edge and conditional lines: the other type.
+    fn turn_into(&mut self, ui: &mut Ui, k: &Look) {
+        let has = |f: fn(&Kind) -> bool| self.sel.lines.iter().any(|&i| self.doc.lines.get(i).is_some_and(|l| f(&l.kind)));
+        let (edges, conds) = (has(|k| matches!(k, Kind::Line(_))), has(|k| matches!(k, Kind::Cond(_))));
+        if !edges && !conds {
+            return;
+        }
+        rule(ui, k);
+        // As high as the buttons, so the label is on their middle.
+        ui.spacing_mut().interact_size.y = 28.0;
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Turn into");
+            for (on, text, what, a) in [
+                (edges, "Conditional lines", "The selected edge lines, with control points from the two faces that meet there. Others stay", Action::EdgesToConds),
+                (conds, "Edge lines", "The selected conditional lines", Action::CondsToEdges),
+            ] {
+                if on && ui.add(egui::Button::new(text).min_size(vec2(0.0, 28.0))).on_hover_text(what).clicked() {
+                    self.queue(a);
+                }
+            }
         });
     }
 

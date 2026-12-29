@@ -3864,3 +3864,29 @@ fn only_a_file_still_open_at_quit_is_opened_again() {
     assert_eq!(app.settings.recent_files.len(), 2, "still in the recent files");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn edge_lines_turn_into_conditional_lines_and_back() {
+    let fold = "4 16 0 0 0 40 0 0 40 40 0 0 40 0\n4 16 0 40 0 40 40 0 40 60 20 0 60 20\n2 24 0 40 0 40 40 0\n2 24 0 0 0 40 0 0\n";
+    let mut h = Harness::new(fold);
+    let before = h.body();
+    let first = h.app.doc.lines.iter().position(|l| l.raw.starts_with('2')).unwrap();
+    h.app.sel.lines = [first, first + 1].into();
+    add(&mut h, Action::EdgesToConds);
+    let cond = "5 24 0 40 0 40 40 0 0 0 0 40 60 20";
+    assert_eq!(h.body()[2..], [cond, "2 24 0 0 0 40 0 0"], "{}", h.app.status);
+    assert_eq!(h.app.status, "1 edge line(s) turned into conditional lines; 1 left: no two faces meet there");
+    assert_eq!(h.app.sel.lines, [first, first + 1].into(), "still selected");
+    assert!(h.app.adding_conds(), "the new one shows");
+    h.app.undo();
+    assert_eq!(h.body(), before, "one undo step");
+    // By its ends, as in vertex and edge mode; the faces and the other line stay.
+    h.app.sel = Selection { verts: vec![v(0.0, 40.0, 0.0), v(40.0, 40.0, 0.0)], ..Default::default() };
+    add(&mut h, Action::EdgesToConds);
+    assert_eq!(h.body()[2], cond);
+    add(&mut h, Action::CondsToEdges);
+    assert_eq!(h.body(), before);
+    // Nothing to turn: it says so, and no undo step is made.
+    add(&mut h, Action::CondsToEdges);
+    assert_eq!(h.app.status, "Select the conditional lines to turn into edge lines first");
+}

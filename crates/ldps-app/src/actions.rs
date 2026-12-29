@@ -206,6 +206,8 @@ actions! {
     MergeNearestFace: "Merge to nearest face", "Merge", None;
     SnapToGrid: "Snap to grid", "Geometry", None;
     Flip: "Flip winding", "Geometry", k(NONE, Key::W);
+    EdgesToConds: "Edge lines to conditional lines", "Geometry", None;
+    CondsToEdges: "Conditional lines to edge lines", "Geometry", None;
     MirrorX: "Mirror X", "Geometry", None;
     MirrorY: "Mirror Y", "Geometry", None;
     MirrorZ: "Mirror Z", "Geometry", None;

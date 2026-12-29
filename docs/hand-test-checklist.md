@@ -320,3 +320,7 @@ the line says (a screenshot helps), and I fix it.
     and Problems lists it. With `2 24` it is dark again.
 117. Import a part with two moulded colours from LEGO instructions: the part and its
     subparts have two !HISTORY lines with today's date, the second with your name.
+118. Select an edge line where two faces meet at an angle, Turn into > Conditional
+    lines in the Selection panel: its text line starts with 5 and it stays selected.
+    Edge lines there turns it back. A line on the outer border stays an edge line,
+    and the status bar says why.

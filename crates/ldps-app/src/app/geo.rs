@@ -298,6 +298,49 @@ impl App {
         SubGeometry { lines, conds, faces, owners }
     }
 
+    /// Turn the selected edge lines into conditional lines, or the other way
+    /// round. In vertex and edge mode: the lines with both ends selected.
+    pub(super) fn convert_lines(&mut self, to_conds: bool) {
+        let mut lines = self.sel.lines.clone();
+        let ends = |v: &[ldps_core::model::Vertex]| v[..2].iter().all(|x| self.sel.verts.contains(x));
+        lines.extend(self.doc.lines.iter().enumerate().filter(|(_, l)| matches!(&l.kind, Kind::Line(_) | Kind::Cond(_)) && ends(l.kind.vertices())).map(|(i, _)| i));
+        let wanted = |k: &Kind| if to_conds { matches!(k, Kind::Line(_)) } else { matches!(k, Kind::Cond(_)) };
+        lines.retain(|&i| self.doc.lines.get(i).is_some_and(|l| wanted(&l.kind)));
+        let (from, to) = if to_conds { ("edge", "conditional") } else { ("conditional", "edge") };
+        if lines.is_empty() {
+            self.status = format!("Select the {from} lines to turn into {to} lines first");
+            return;
+        }
+        let r = if to_conds {
+            tools::edges_to_conds(&self.doc, &lines, &self.surroundings().faces, self.geo.edger.match_dist, self.config.precision)
+        } else {
+            tools::conds_to_edges(&self.doc, &lines)
+        };
+        let version = self.version;
+        if !r.edits.is_empty() {
+            let selected = super::tools::lines_after(&self.sel.lines, &r.edits);
+            self.commit_edits(&r.edits, if to_conds { "Edge to conditional lines" } else { "Conditional to edge lines" });
+            if self.version == version {
+                return; // Refused; the status says why.
+            }
+            self.sel.lines = selected;
+            // As after the Edger: show the new ones until something else is done.
+            self.geo.new_conds = (to_conds && r.changed > 0).then(|| (self.version, self.sel.clone()));
+        }
+        let mut s = format!("{} {from} line(s) turned into {to} lines", r.changed);
+        for (n, why) in [
+            (r.already, "removed, as there was one there already"),
+            (r.border, "left: no two faces meet there"),
+            (r.crowded, "left: more than two faces meet there"),
+            (r.flat, "left: the faces are flat there"),
+        ] {
+            if n > 0 {
+                s += &format!("; {n} {why}");
+            }
+        }
+        self.status = s;
+    }
+
     fn run_edger(&mut self) {
         let around = self.surroundings();
         let (opts, p) = (self.edger_options(), self.config.precision);

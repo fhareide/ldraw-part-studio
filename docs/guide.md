@@ -644,6 +644,11 @@ only new points.
   faces lie on the plain head) the conditional lines go only where the plain
   head folds, not on the folds of the print. The option is in the Geometry
   window and the adjust-last-tool box.
+- **Edge lines to conditional lines**, and back (Geometry menu, or **Turn into** in
+  the Selection panel), for the selected lines. The control points come from the two
+  faces that meet along the line, subfiles' faces included. An edge line stays as it
+  is where no two faces meet, where more than two do, or where they are flat (a
+  conditional line would never show there); the status bar counts those.
 - **Conditional lines of a minifig head:** adds only those a head lacks, and no
   edge lines, whatever the file is called. The head's top must be at the origin,
   as in the library. Each line is as long as its fold, and lines the subfiles

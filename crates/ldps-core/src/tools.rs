@@ -310,6 +310,119 @@ pub fn edger(doc: &Document, scope: Scope, around: Surroundings, opts: EdgerOpti
     ToolResult { edits, summary }
 }
 
+/// What [`edges_to_conds`] and [`conds_to_edges`] did.
+#[derive(Clone, Debug, Default)]
+pub struct Converted {
+    pub edits: Vec<TextEdit>,
+    pub changed: usize,
+    /// Lines deleted, as there was one of the new type in the same place.
+    pub already: usize,
+    /// Left alone: a border, with a face on one side at most.
+    pub border: usize,
+    /// Left alone: more than two faces meet there.
+    pub crowded: usize,
+    /// Left alone: the faces are flat there, where a conditional line never shows.
+    pub flat: usize,
+}
+
+impl Converted {
+    /// Put `kind` in place of line `i`, unless there is such a line already.
+    fn put(&mut self, doc: &Document, i: usize, kind: Kind, have: &mut HashSet<(QKey, QKey)>) {
+        let v = kind.vertices();
+        if have.insert(edge_key(v[0].f(), v[1].f())) {
+            self.edits.push(TextEdit::replace(i, format_kind(&doc.lines[i].colour_raw, &kind)));
+            self.changed += 1;
+        } else {
+            self.edits.push(TextEdit::delete(i));
+            self.already += 1;
+        }
+    }
+}
+
+/// Turn the edge lines among `lines` into conditional lines, with control
+/// points from the two faces that meet along each, of the document or of
+/// `around`. A line with no two such faces stays an edge line. The faces'
+/// sides may be longer than the line, or several short ones along it.
+pub fn edges_to_conds(doc: &Document, lines: &BTreeSet<usize>, around: &[[V3; 3]], match_dist: f64, p: Precision) -> Converted {
+    let mut have: HashSet<_> = doc
+        .lines
+        .iter()
+        .filter_map(|l| if let Kind::Cond([a, b, _, _]) = &l.kind { Some(edge_key(a.f(), b.f())) } else { None })
+        .collect();
+    // Every side of every face, and the face's next corner.
+    let (mut sides, mut others) = (vec![], vec![]);
+    let extra = around.iter().map(|t| t.map(|x| new_vertex(x, p.coords)).to_vec());
+    for v in faces(doc, None).map(|(_, _, v)| v.to_vec()).chain(extra) {
+        let n = v.len();
+        for i in 0..n {
+            sides.push([v[i].f(), v[(i + 1) % n].f()]);
+            others.push(v[(i + 2) % n]);
+        }
+    }
+    let sides = SegIndex::new(sides, match_dist);
+    let mut out = Converted::default();
+    for &i in lines {
+        let Some(Kind::Line([a, b])) = doc.lines.get(i).map(|l| &l.kind) else { continue };
+        let seg = [a.f(), b.f()];
+        let axis = sub(seg[1], seg[0]);
+        let l = len(axis);
+        if l < 1e-9 {
+            continue; // No line at all: the checks report it.
+        }
+        // The faces there by the direction they go in from the line, and how
+        // much of the line those in one direction lie along.
+        let mut ways: Vec<(V3, f64, Vertex, f64)> = vec![];
+        for j in sides.near(seg) {
+            let along = overlap_len(seg, sides.segs[j], match_dist);
+            if along <= match_dist {
+                continue;
+            }
+            let d = sub(others[j].f(), seg[0]);
+            let t = dot(d, axis) / (l * l);
+            let off = sub(d, axis.map(|x| x * t));
+            if len(off) < 1e-9 {
+                continue;
+            }
+            match ways.iter_mut().find(|w| angle_deg(w.0, off) < 1.0) {
+                Some(w) => {
+                    w.1 += along;
+                    if along > w.3 {
+                        (w.2, w.3) = (others[j], along);
+                    }
+                }
+                None => ways.push((off, along, others[j], along)),
+            }
+        }
+        ways.retain(|w| w.1 >= l - 2.0 * match_dist);
+        match &ways[..] {
+            [] | [_] => out.border += 1,
+            [x, y] => {
+                let v = [*a, *b, x.2, y.2];
+                if crate::check::cond_invisible(&v) {
+                    out.flat += 1;
+                } else {
+                    out.put(doc, i, Kind::Cond(v), &mut have);
+                }
+            }
+            _ => out.crowded += 1,
+        }
+    }
+    out
+}
+
+/// Turn the conditional lines among `lines` into edge lines.
+pub fn conds_to_edges(doc: &Document, lines: &BTreeSet<usize>) -> Converted {
+    let mut have: HashSet<_> =
+        doc.lines.iter().filter_map(|l| if let Kind::Line([a, b]) = &l.kind { Some(edge_key(a.f(), b.f())) } else { None }).collect();
+    let mut out = Converted::default();
+    for &i in lines {
+        if let Some(Kind::Cond([a, b, _, _])) = doc.lines.get(i).map(|l| &l.kind) {
+            out.put(doc, i, Kind::Line([*a, *b]), &mut have);
+        }
+    }
+    out
+}
+
 /// Whether the conditional lines with control points `drawn` leave out some
 /// of the views in which a fold is an outline. A curved primitive's own last
 /// line is made for a surface that goes on straight, or on the same curve:
@@ -1244,6 +1357,56 @@ mod tests {
         let mut d = Document::parse(text);
         d.apply(&r.edits);
         d.to_text()
+    }
+
+    /// Edge lines of `text` turned into conditional lines: the text and what was done.
+    fn to_conds(text: &str, around: &[[V3; 3]]) -> (Vec<String>, Converted) {
+        let mut d = Document::parse(text);
+        let r = edges_to_conds(&d, &(0..d.lines.len()).collect(), around, MATCH_DIST, Precision::default());
+        d.apply(&r.edits);
+        (d.lines.iter().map(|l| l.raw.clone()).filter(|l| l.starts_with(['2', '5'])).collect(), r)
+    }
+
+    #[test]
+    fn an_edge_line_becomes_a_conditional_line_and_back() {
+        let text = format!("{CUBE_TOP}2 24 -10 0 10 10 0 10\n2 4 -10 0 -10 10 0 -10\n");
+        let (lines, r) = to_conds(&text, &[]);
+        // The next corner of each face; the border has one face only.
+        assert_eq!(lines, ["5 24 -10 0 10 10 0 10 -10 0 -10 10 10 10", "2 4 -10 0 -10 10 0 -10"]);
+        assert_eq!((r.changed, r.border), (1, 1));
+        let doc = Document::parse(&lines.join("\n"));
+        let back = conds_to_edges(&doc, &[0, 1].into());
+        assert_eq!((back.edits.len(), &back.edits[0].insert[0][..]), (1, "2 24 -10 0 10 10 0 10"));
+        // The second face from a subfile, as two triangles.
+        let one = "4 16 -10 0 -10 10 0 -10 10 0 10 -10 0 10\n2 24 -10 0 10 10 0 10\n";
+        let wall = [[[-10.0, 0.0, 10.0], [10.0, 0.0, 10.0], [10.0, 10.0, 10.0]], [[10.0, 10.0, 10.0], [-10.0, 10.0, 10.0], [-10.0, 0.0, 10.0]]];
+        assert_eq!(to_conds(one, &wall).0, ["5 24 -10 0 10 10 0 10 -10 0 -10 10 10 10"]);
+    }
+
+    #[test]
+    fn edge_lines_without_two_folded_faces_stay() {
+        // Flat: a conditional line would never show.
+        let flat = "4 16 0 0 0 10 0 0 10 0 10 0 0 10\n4 16 0 0 10 10 0 10 10 0 20 0 0 20\n2 24 0 0 10 10 0 10\n";
+        let (lines, r) = to_conds(flat, &[]);
+        assert_eq!((lines.len(), &lines[0][..2], r.flat, r.changed), (1, "2 ", 1, 0));
+        // Three faces on one edge.
+        let three = format!("{CUBE_TOP}3 16 -10 0 10 10 0 10 0 -10 10\n2 24 -10 0 10 10 0 10\n");
+        assert_eq!(to_conds(&three, &[]).1.crowded, 1);
+        // A line with nothing there, and a face along only half of it.
+        assert_eq!(to_conds("2 24 0 0 0 1 0 0\n", &[]).1.border, 1);
+        let half = "4 16 -10 0 -10 10 0 -10 10 0 10 -10 0 10\n4 16 -10 0 10 0 0 10 0 10 10 -10 10 10\n2 24 -10 0 10 10 0 10\n";
+        assert_eq!(to_conds(half, &[]).1.border, 1);
+    }
+
+    #[test]
+    fn an_edge_line_along_several_short_faces_is_converted_too() {
+        let two = "4 16 -10 0 -10 10 0 -10 10 0 10 -10 0 10\n4 16 -10 0 10 0 0 10 0 10 10 -10 10 10\n4 16 0 0 10 10 0 10 10 10 10 0 10 10\n2 24 -10 0 10 10 0 10\n";
+        let (lines, r) = to_conds(two, &[]);
+        assert_eq!((r.changed, &lines[0][..24]), (1, "5 24 -10 0 10 10 0 10 -1"));
+        // One that has such a line already goes, rather than being doubled.
+        let double = format!("{CUBE_TOP}5 24 10 0 10 -10 0 10 -10 0 -10 10 10 10\n2 24 -10 0 10 10 0 10\n");
+        let (lines, r) = to_conds(&double, &[]);
+        assert_eq!((lines.len(), r.already, r.changed), (1, 1, 0));
     }
 
     const CUBE_TOP: &str = "0 BFC CERTIFY CCW\n\

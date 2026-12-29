@@ -864,6 +864,8 @@ impl App {
             | Action::Rotate
             | Action::Scale
             | Action::Flip
+            | Action::EdgesToConds
+            | Action::CondsToEdges
             | Action::SnapToGrid
             | Action::MirrorX
             | Action::MirrorY
@@ -1247,6 +1249,8 @@ impl App {
             Action::MergeNearestFace => self.merge_nearest(ldps_core::merge::MergeTo::Face),
             Action::SnapToGrid => self.snap_selection(),
             Action::Flip => self.flip_selection(),
+            Action::EdgesToConds => self.convert_lines(true),
+            Action::CondsToEdges => self.convert_lines(false),
             Action::MirrorX => self.mirror_selection(ldps_core::edit::Axis::X),
             Action::MirrorY => self.mirror_selection(ldps_core::edit::Axis::Y),
             Action::MirrorZ => self.mirror_selection(ldps_core::edit::Axis::Z),
