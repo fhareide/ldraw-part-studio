@@ -119,6 +119,8 @@ pub struct PartInfo {
     pub author: String,
     /// Extra header lines (`0 !KEYWORDS ...`, `0 // ...`).
     pub extra: Vec<String>,
+    /// `0 !HISTORY ...` lines, for the part and its subparts.
+    pub history: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -379,11 +381,11 @@ fn area(t: &[V3; 3]) -> f64 {
     len(cross(sub(t[1], t[0]), sub(t[2], t[0]))) / 2.0
 }
 
-fn header(name: &str, title: &str, author: &str, org: &str, extra: &[String]) -> Vec<String> {
+fn header(name: &str, title: &str, info: &PartInfo, org: &str, extra: &[String]) -> Vec<String> {
     let mut h = vec![
         format!("0 {title}"),
         format!("0 Name: {name}"),
-        format!("0 Author: {author}"),
+        format!("0 Author: {}", info.author),
         format!("0 !LDRAW_ORG {org}"),
         "0 !LICENSE Licensed under CC BY 4.0 : see CAreadme.txt".to_string(),
         String::new(),
@@ -391,6 +393,10 @@ fn header(name: &str, title: &str, author: &str, org: &str, extra: &[String]) ->
         String::new(),
     ];
     h.splice(4..4, extra.iter().cloned());
+    if !info.history.is_empty() {
+        h.extend(info.history.iter().cloned());
+        h.push(String::new());
+    }
     h
 }
 
@@ -518,7 +524,7 @@ pub fn build_part(objs: &[ObjObject], info: &PartInfo, o: &ImportOptions) -> (Ve
         } else {
             let sub = format!("s\\{stem}s{:02}.dat", n + 1);
             let what = if *colour == main { "Main Colour".to_string() } else { format!("Colour {}", n + 1) };
-            let mut text = header(&sub, &format!("~{} {what}", info.title), &info.author, "Unofficial_Subpart", &[]);
+            let mut text = header(&sub, &format!("~{} {what}", info.title), info, "Unofficial_Subpart", &[]);
             text.append(&mut b);
             files.push(BuiltFile { name: sub.clone(), text: text.join("\n") + "\n" });
             let c = if *colour == main { 16 } else { *colour };
@@ -542,7 +548,7 @@ pub fn build_part(objs: &[ObjObject], info: &PartInfo, o: &ImportOptions) -> (Ve
         }
         blocks.push((*s, colour, b));
     }
-    let mut text = header(&info.name, &info.title, &info.author, "Unofficial_Part", &info.extra);
+    let mut text = header(&info.name, &info.title, info, "Unofficial_Part", &info.extra);
     text.extend(refs);
     for (s, colour, b) in blocks {
         let first = text.len();
@@ -558,6 +564,22 @@ pub fn build_part(objs: &[ObjObject], info: &PartInfo, o: &ImportOptions) -> (Ve
 mod tests {
     use super::*;
 
+    #[test]
+    fn history_lines_go_in_the_part_and_its_subparts() {
+        let obj = "v 0 0 0\nv 10 0 0\nv 10 0 10\nv 0 0 10\no A\nusemtl ldraw_4\nf 1 2 3\no B\nusemtl ldraw_1\nf 1 3 4\n";
+        let history = vec!["0 !HISTORY 2026-12-15 {LEGO Instructions App} Original part shape".to_string()];
+        let info = PartInfo { name: "1.dat".into(), title: "Test".into(), author: "A [a]".into(), history: history.clone(), ..Default::default() };
+        let (files, _) = build_part(&parse_obj(obj), &info, &ImportOptions::default());
+        assert_eq!(files.len(), 3);
+        for f in &files {
+            assert!(f.text.contains(&format!("0 BFC CERTIFY CCW\n\n{}\n\n", history[0])), "{}", f.text);
+            let doc = Document::parse(&f.text);
+            let mut out = vec![];
+            crate::header::check_header(&doc, Some(&f.name), &mut out);
+            assert!(!out.iter().any(|i| i.code == "header-history" || i.code == "header-order"), "{out:?}");
+        }
+    }
+
     const CUBE_HALF: &str = "o Shell\nusemtl ldraw_14\nv 0 0 0\nv 10 0 0\nv 10 0 10\nv 0 0 10\nf 1 2 3\nf 1 3 4\n\
 o Exp_ColorChange_1\nusemtl ldraw_4\nv 0 0 0\nv 0 10 0\nv 10 10 0\nv 10 0 0\nf 5 6 7\nf 5 7 8\n";
 
@@ -571,7 +593,7 @@ o Exp_ColorChange_1\nusemtl ldraw_4\nv 0 0 0\nv 0 10 0\nv 10 10 0\nv 10 0 0\nf 5
 
     #[test]
     fn colours_become_subparts_with_border_edges() {
-        let info = PartInfo { name: "99999.dat".into(), title: "Test".into(), author: "A".into(), extra: vec![] };
+        let info = PartInfo { name: "99999.dat".into(), title: "Test".into(), author: "A".into(), ..Default::default() };
         let (files, st) = build_part(&parse_obj(CUBE_HALF), &info, &ImportOptions::default());
         assert_eq!(files.len(), 3);
         assert!(files[0].text.contains("1 16 0 0 0 1 0 0 0 1 0 0 0 1 s\\99999s01.dat"));
@@ -629,7 +651,7 @@ o Exp_ColorChange_1\nusemtl ldraw_4\nv 0 0 0\nv 0 10 0\nv 10 10 0\nv 10 0 0\nf 5
 
     #[test]
     fn faces_come_out_counter_clockwise_seen_from_outside_either_way_they_came() {
-        let info = PartInfo { name: "1.dat".into(), title: "T".into(), author: "A".into(), extra: vec![] };
+        let info = PartInfo { name: "1.dat".into(), title: "T".into(), author: "A".into(), ..Default::default() };
         for out in [true, false] {
             let (files, _) = build_part(&[cube(out)], &info, &ImportOptions::default());
             let vol = written_volume(&files[0].text);
@@ -653,7 +675,7 @@ o Exp_ColorChange_1\nusemtl ldraw_4\nv 0 0 0\nv 0 10 0\nv 10 10 0\nv 10 0 0\nf 5
         let (a, b) = ([-6.0, -4.0, -6.0], [6.0, 0.0, 6.0]);
         obj.tris.push([a, [b[0], a[1], a[2]], [b[0], b[1], b[2]]]);
         obj.tris.push([a, [b[0], b[1], b[2]], [a[0], b[1], b[2]]]);
-        let info = PartInfo { name: "1.dat".into(), title: "T".into(), author: "A".into(), extra: vec![] };
+        let info = PartInfo { name: "1.dat".into(), title: "T".into(), author: "A".into(), ..Default::default() };
         let (files, st) = build_part(&[obj], &info, &ImportOptions::default());
         assert_eq!(st.studs, 1);
         assert!(files[0].text.contains("1 16 0 0 0 1 0 0 0 1 0 0 0 1 stud.dat"));

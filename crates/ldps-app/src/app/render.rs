@@ -419,6 +419,33 @@ mod tests {
     }
 
     #[test]
+    fn lines_with_a_colour_of_their_own_keep_it() {
+        let Some(gpu) = gpu() else { return };
+        let shot = Shot { view: StdView::Front, dark: false, ..plain() };
+        let count = |all: bool, faces: bool, body: &str| {
+            let mut app = part_app(body);
+            app.viewport.options.all_conds = all;
+            app.viewport.options.faces = faces;
+            let i = app.picture(&gpu, &shot).unwrap().image;
+            let of = |f: fn(i32, i32, i32) -> bool| i.pixels().filter(|p| f(p[0] as i32, p[1] as i32, p[2] as i32)).count();
+            (of(|r, g, b| r - g > 90 && r - b > 90), of(|r, g, b| r - g > 90 && b - g > 90))
+        };
+        // Red stands out from the part's yellow and the dark edge lines. A
+        // direct colour, as there is no library here to look 4 up in.
+        let quad = "4 16 -20 0 0 -20 20 0 20 20 0 20 0 0\n";
+        assert_eq!(count(false, true, &format!("{quad}2 24 -20 0 0 -20 20 0\n")).0, 0);
+        let red = format!("{quad}2 0x2FF0000 -20 0 0 -20 20 0\n");
+        assert!(count(false, true, &red).0 > 0);
+        assert!(count(false, false, &red).0 > 0, "also in wireframe");
+        // A conditional line too, but for the purple while all are shown.
+        let cond = "2 24 -20 0 0 -20 20 0\n5 0x2FF0000 20 0 0 20 20 0 30 0 5 30 20 5\n";
+        let (red, purple) = count(false, true, cond);
+        assert!(red > 0 && purple == 0, "{red} {purple}");
+        let (red, purple) = count(true, true, cond);
+        assert!(red == 0 && purple > 0, "{red} {purple}");
+    }
+
+    #[test]
     fn edges_behind_faces_stay_hidden() {
         let Some(gpu) = gpu() else { return };
         let n = 16;

@@ -458,6 +458,15 @@ impl Settings {
         self.author_user.trim().trim_start_matches('[').trim_end_matches(']').trim()
     }
 
+    /// The name for a history line: `[user]`, else `{Real Name}`.
+    pub fn history_name(&self) -> Option<String> {
+        match (self.user_name(), self.author_name.trim()) {
+            ("", "") => None,
+            ("", n) => Some(format!("{{{n}}}")),
+            (u, _) => Some(format!("[{u}]")),
+        }
+    }
+
     /// The header author line, from the name and user name.
     pub fn author_line(&self) -> String {
         match (self.author_name.trim(), self.user_name()) {

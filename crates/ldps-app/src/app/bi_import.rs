@@ -688,6 +688,7 @@ impl App {
             title: if name.is_empty() { format!("Design {design}") } else { name },
             author: self.settings.author_line(),
             extra,
+            history: credits(&self.settings, &ldps_core::header_edit::today()),
         };
         let mut note = self.open_obj_part(&text, info, None);
         if let Some(l) = meta["ldraw_part"].as_str() {
@@ -764,7 +765,7 @@ impl App {
         if !self.ensure_import_folder() {
             return;
         }
-        let info = PartInfo { name: format!("{name}.dat"), title: name.to_string(), author: self.settings.author_line(), extra: vec![format!("0 // Base mesh from {file}")] };
+        let info = PartInfo { name: format!("{name}.dat"), title: name.to_string(), author: self.settings.author_line(), extra: vec![format!("0 // Base mesh from {file}")], history: vec![] };
         let note = self.open_obj_part(text, info, transform);
         self.set_status(note);
     }
@@ -876,6 +877,16 @@ impl App {
             }
         }
     }
+}
+
+/// The history lines of a part from LEGO's instructions: where its shape is
+/// from, and who prepared it (left out while Settings has no name).
+fn credits(s: &crate::settings::Settings, date: &str) -> Vec<String> {
+    let mut lines = vec![format!("0 !HISTORY {date} {{LEGO Instructions App}} Original part shape")];
+    if let Some(who) = s.history_name() {
+        lines.push(format!("0 !HISTORY {date} {who} File preparation for LDraw Parts Tracker"));
+    }
+    lines
 }
 
 /// The mesh of an element: with its colours, or the plain design when it has no number.
@@ -1018,6 +1029,17 @@ mod tests {
         assert_eq!(shown(&app), ["4136260", "4500001"]);
     }
 
+    #[test]
+    fn credits_name_lego_and_the_author() {
+        let mut s = crate::settings::Settings::default();
+        let lego = "0 !HISTORY 2026-12-15 {LEGO Instructions App} Original part shape";
+        assert_eq!(credits(&s, "2026-12-15"), [lego]);
+        s.author_name = "Jane Doe".into();
+        assert_eq!(credits(&s, "2026-12-15")[1], "0 !HISTORY 2026-12-15 {Jane Doe} File preparation for LDraw Parts Tracker");
+        s.author_user = "[jdoe]".into();
+        assert_eq!(credits(&s, "2026-12-15"), [lego, "0 !HISTORY 2026-12-15 [jdoe] File preparation for LDraw Parts Tracker"]);
+    }
+
     /// With a stand-in for tex2ldraw: parts are fetched, opened, and the ones
     /// it can't give are named.
     #[cfg(unix)]
@@ -1063,6 +1085,7 @@ mod tests {
         assert_eq!(app.tabs.list.len(), before + 2);
         assert_eq!(app.bi.note.as_deref(), Some("Opened 2 parts, not saved yet."));
         assert_eq!(app.bi.error.as_deref(), Some("Not imported: 404: no such mould"));
+        assert!(app.text.contains(" {LEGO Instructions App} Original part shape\n"), "{}", app.text);
         assert!(app.text.contains("5 24") || app.text.contains("2 24"), "{}", app.text);
 
         // the mesh is kept: tex2ldraw is not asked again

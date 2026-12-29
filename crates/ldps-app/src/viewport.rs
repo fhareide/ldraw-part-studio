@@ -40,6 +40,13 @@ const COND: u32 = 1;
 const HIGHLIGHT: u32 = 2;
 /// A thin outline of a face, drawn over shaded faces.
 const FACE_WIRE: u32 = 3;
+/// Added to [`EDGE`] and [`COND`] for a line with a colour of its own in the
+/// file, which the colours from the settings leave alone.
+const COLOURED: u32 = 4;
+
+fn line_kind(kind: u32, coloured: bool) -> u32 {
+    if coloured { kind + COLOURED } else { kind }
+}
 
 impl LineInst {
     fn new(p: [[f64; 3]; 2], color: [u8; 4], kind: u32) -> LineInst {
@@ -964,14 +971,14 @@ impl Viewport {
                     t.color[3] = t.color[3].min(XRAY_ALPHA);
                 }
             }
-            let edges: Vec<LineInst> = mesh.lines.iter().map(|l| LineInst::new(l.p, line_colour(l.source, l.colour, fade), EDGE)).collect();
+            let edges: Vec<LineInst> = mesh.lines.iter().map(|l| LineInst::new(l.p, line_colour(l.source, l.colour, fade), line_kind(EDGE, l.coloured))).collect();
             // Conditional lines: which ones show is decided per frame on the GPU.
             let conds: Vec<LineInst> = mesh
                 .conds
                 .iter()
                 .map(|c| {
                     let [a, b, c0, c1] = c.p.map(f3);
-                    LineInst { a, b, c: c0, d: c1, color: line_colour(c.source, c.colour, fade), kind: COND }
+                    LineInst { a, b, c: c0, d: c1, color: line_colour(c.source, c.colour, fade), kind: line_kind(COND, c.coloured) }
                 })
                 .collect();
             gpu.cond.set(device, &conds, "cond lines");

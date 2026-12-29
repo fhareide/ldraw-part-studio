@@ -157,12 +157,15 @@ fn lifted_z(world: vec3<f32>, clip: vec4<f32>) -> f32 {
 fn vs_line(v: LineIn, @builtin(vertex_index) vi: u32) -> LineOut {
     let ca = u.view_proj * vec4<f32>(v.a, 1.0);
     let cb = u.view_proj * vec4<f32>(v.b, 1.0);
+    // 4 and 5 are 0 and 1 with a colour of their own in the file.
+    let coloured = v.kind >= 4u;
+    let kind = select(v.kind, v.kind - 4u, coloured);
     if (ca.w <= 1e-6 || cb.w <= 1e-6) {
         return hidden_line();
     }
     let pa = ca.xy / ca.w;
     let pb = cb.xy / cb.w;
-    if (v.kind == 1u && u.view.w < 0.5) {
+    if (kind == 1u && u.view.w < 0.5) {
         let cc = u.view_proj * vec4<f32>(v.c, 1.0);
         let cd = u.view_proj * vec4<f32>(v.d, 1.0);
         if (cc.w <= 1e-6 || cd.w <= 1e-6) {
@@ -187,8 +190,8 @@ fn vs_line(v: LineIn, @builtin(vertex_index) vi: u32) -> LineOut {
     // Highlights are wider; face wires (kind 3) are hairlines.
     // params.y and params.w are the thickness of edge and conditional lines,
     // also wider in the select modes that pick them.
-    let kind_scale = select(select(1.0, u.params.w, v.kind == 1u), u.params.y, v.kind == 0u);
-    let width = select(u.view.z * select(kind_scale, 1.8, v.kind == 2u), max(u.view.z * 0.5, 1.0), v.kind == 3u);
+    let kind_scale = select(select(1.0, u.params.w, kind == 1u), u.params.y, kind == 0u);
+    let width = select(u.view.z * select(kind_scale, 1.8, kind == 2u), max(u.view.z * 0.5, 1.0), kind == 3u);
     var p = select(ca, cb, end > 0.5);
     p.z = select(lifted_z(v.a, ca), lifted_z(v.b, cb), end > 0.5);
     // Widen sideways and extend the ends by half the width, so joints close.
@@ -199,8 +202,10 @@ fn vs_line(v: LineIn, @builtin(vertex_index) vi: u32) -> LineOut {
     let mid = select(pa, pb, end > 0.5);
     o.center = vec2<f32>((mid.x * 0.5 + 0.5) * u.view.x, (0.5 - mid.y * 0.5) * u.view.y);
     // Conditional lines may have a colour of their own (keeping any fading).
-    let own = v.kind == 1u && u.cond.a > 0.5;
-    let own_edge = v.kind == 0u && u.edge.a > 0.5;
+    // A line with its own colour in the file keeps it, but for conditional
+    // lines while all of them are shown.
+    let own = kind == 1u && u.cond.a > 0.5 && (!coloured || u.view.w > 0.5);
+    let own_edge = kind == 0u && u.edge.a > 0.5 && !coloured;
     o.color = select(select(v.color, vec4<f32>(u.cond.rgb, v.color.a), own), vec4<f32>(u.edge.rgb, v.color.a), own_edge);
     return o;
 }

@@ -565,7 +565,7 @@ fn view_page(r: &mut Rows, d: &mut Settings) {
         r.switch("Conditional lines", "Shown where they would be drawn.", "type 5 optional", &mut d.show_conds);
         r.num("Edge thickness", "", "line width thick thin", &mut d.line_width, 0.5..=6.0, 0.02, " pt");
         r.num("Conditional thickness", "While all of them are shown.", "line width thick thin", &mut d.cond_width, 0.5..=6.0, 0.02, " pt");
-        r.own_colour("Edge line colour", "Off: their LDraw edge colour (light on dark parts).", "color", &mut d.edge_own_colour, &mut d.edge_colour);
+        r.own_colour("Edge line colour", "Off: their LDraw edge colour (light on dark parts). Lines with a colour of their own in the file always keep it.", "color", &mut d.edge_own_colour, &mut d.edge_colour);
         r.own_colour("Conditional line colour", "While all of them are shown (Shift+C, or selecting or adding them). Otherwise they look like edge lines.", "condline optional color", &mut d.cond_own_colour, &mut d.cond_colour);
     });
     r.section("Faces", |r| {

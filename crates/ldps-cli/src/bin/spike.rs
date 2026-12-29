@@ -55,6 +55,7 @@ fn run(inp: &Path, stem: &str, out: &Path) -> Result<Value, String> {
             title: s("name").filter(|n| !n.is_empty()).unwrap_or_else(|| format!("Design {design}")),
             author: "LDraw Part Studio import (spike)".into(),
             extra: vec![format!("0 // From LEGO Building Instructions, design {design}")],
+            ..Default::default()
         };
         let opts = ImportOptions { transform: fit, ..ImportOptions::default() };
         let (files, st) = build_part(&objs, &info, &opts);

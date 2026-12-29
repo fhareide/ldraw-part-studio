@@ -433,11 +433,7 @@ impl App {
     pub(super) fn insert_new_line(&mut self, what: Insert) {
         let line = match what {
             Insert::History => {
-                let who = match (self.settings.user_name(), self.settings.author_name.trim()) {
-                    (u, _) if !u.is_empty() => format!("[{u}] "),
-                    (_, r) if !r.is_empty() => format!("{{{r}}} "),
-                    _ => String::new(),
-                };
+                let who = self.settings.history_name().map_or(String::new(), |w| w + " ");
                 format!("0 !HISTORY {} {who}", ldps_core::header_edit::today())
             }
             Insert::Keywords => "0 !KEYWORDS ".to_string(),

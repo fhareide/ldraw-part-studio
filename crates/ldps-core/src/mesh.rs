@@ -107,6 +107,8 @@ pub struct MeshTri {
 pub struct MeshLine {
     pub p: [P3; 2],
     pub colour: Rgba,
+    /// The file gives it a colour other than 24, the edge colour.
+    pub coloured: bool,
     pub source: u32,
     pub owner: OwnerRef,
 }
@@ -117,6 +119,8 @@ pub struct MeshLine {
 pub struct MeshCond {
     pub p: [P3; 4],
     pub colour: Rgba,
+    /// As for [`MeshLine`].
+    pub coloured: bool,
     pub source: u32,
     pub owner: OwnerRef,
 }
@@ -472,6 +476,18 @@ impl MeshBuilder<'_> {
         }
     }
 
+    /// The colour of a type 2 or 5 line, and whether it is one of its own.
+    /// Such a line is drawn solid, also in a see-through colour.
+    fn line(&self, c: Option<Colour>, main: Colour) -> (Rgba, bool) {
+        let c = c.unwrap_or(Colour::EDGE);
+        let coloured = c != Colour::EDGE;
+        let mut rgba = self.face(c, main);
+        if coloured {
+            rgba[3] = 255;
+        }
+        (rgba, coloured)
+    }
+
     fn expand(&mut self, f: &Frame, embedded: &HashMap<String, std::ops::Range<usize>>, mesh: &mut Mesh) {
         let lines = &f.doc.lines[f.range.clone()];
         // A file is certified if it says so before its first geometry line.
@@ -582,16 +598,16 @@ impl MeshBuilder<'_> {
                         push(v[2], v[3], v[0]);
                     }
                     for k in 0..v.len() {
-                        mesh.outlines.push(MeshLine { p: [v[k], v[(k + 1) % v.len()]], colour, source, owner });
+                        mesh.outlines.push(MeshLine { p: [v[k], v[(k + 1) % v.len()]], colour, coloured: false, source, owner });
                     }
                 }
                 Kind::Line(v) => {
-                    let colour = self.face(l.colour.unwrap_or(Colour::EDGE), f.main);
-                    mesh.lines.push(MeshLine { p: [f.xf.apply(v[0].f()), f.xf.apply(v[1].f())], colour, source, owner });
+                    let (colour, coloured) = self.line(l.colour, f.main);
+                    mesh.lines.push(MeshLine { p: [f.xf.apply(v[0].f()), f.xf.apply(v[1].f())], colour, coloured, source, owner });
                 }
                 Kind::Cond(v) => {
-                    let colour = self.face(l.colour.unwrap_or(Colour::EDGE), f.main);
-                    mesh.conds.push(MeshCond { p: v.map(|x| f.xf.apply(x.f())), colour, source, owner });
+                    let (colour, coloured) = self.line(l.colour, f.main);
+                    mesh.conds.push(MeshCond { p: v.map(|x| f.xf.apply(x.f())), colour, coloured, source, owner });
                 }
                 Kind::Empty | Kind::Invalid(_) | Kind::Helper(_) => {}
             }

@@ -316,3 +316,7 @@ the line says (a screenshot helps), and I fix it.
     by dragging one corner onto the other with the gizmo.
 115. Open a file, close its tab, quit and start again: the program starts empty.
     Quit with a file open: that file is there at the next start.
+116. Type `2 4 0 0 0 40 0 0` in a part: the line is red in 3D, also in wireframe (Z),
+    and Problems lists it. With `2 24` it is dark again.
+117. Import a part with two moulded colours from LEGO instructions: the part and its
+    subparts have two !HISTORY lines with today's date, the second with your name.

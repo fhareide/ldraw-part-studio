@@ -144,7 +144,9 @@ cargo run --release -p ldps-app -- path/to/part.dat
   also has the field of view). Conditional lines look like edge lines, but for
   when the view shows every one of them: with Shift+C, while you select or add
   them, and just after the Edger added some. Then they are purple (Settings can
-  change the colour or turn it off). View menu:
+  change the colour or turn it off). A line with a colour other than 24 in the
+  file is drawn in that colour, handy for temporary building lines; the checks
+  still report it. View menu:
   wireframe (Z: the sides of every face plus edge and conditional lines), every
   conditional line (Shift+C), BFC colours (B), red back faces with
   the front ones in their own colours (Shift+B), smooth shading (curved where
@@ -715,6 +717,7 @@ with the edger's angle, in the same undo step.
     should stay, then **Replace**. Nothing is replaced on its own;
   - flat triangle pairs become quads;
   - edge and conditional lines are added by fold angle;
+  - every file gets two `!HISTORY` lines dated today: the shape is from the LEGO Instructions App, and you prepared the file. Without a name in Settings, only the first;
   - faces are wound counter-clockwise seen from outside (`BFC CERTIFY CCW`), whichever way the hand-over winds them: Part Studio turns them round when the mesh's signed volume says they face in. Parts imported before this came out inside-out (red in BFC view): select all and **Flip winding** (W) to fix one.
 - **Prints stay in tex2ldraw.** Only the plain mould is imported.
 - **Settings > Library and import** sets the tex2ldraw command and the work folder.
