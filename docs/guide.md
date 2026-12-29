@@ -307,7 +307,7 @@ cargo run --release -p ldps-app -- path/to/part.dat
     always stay, and so do points farther off than **Move at most** (1 LDU to
     begin with). Vertices picked one by one all move, and the points around them
     set the plane or cylinder. The box counts what moved and what stayed.
-  - New points are rounded to the coordinate decimals; points that don't move
+  - New points get the building decimals; points that don't move
     keep their text.
 - **Gizmo** on the selection: arrows to move, rings to rotate, or handles to scale. Drag one to work along that axis; the middle handle moves freely, scales evenly, or (the outer ring) turns about the view.
   - **Switching:** the tool column, or Shift+R/S for rotate and scale, pick the gizmo, and picking the one shown hides it. (Shift+G is Select similar, as in Blender.)
@@ -378,6 +378,22 @@ cargo run --release -p ldps-app -- path/to/part.dat
   `1.20000004`; Sort by line type or colour; move lines up and down
   (Alt+Up/Down); Flip, Inline, Split quads, To quads; Insert a history,
   keywords or subfile reference line after the cursor.
+
+### Decimals
+
+New and moved points get 10 decimals while you build, so that rounding errors do
+not add up. The Parts Tracker takes 5 at most, so a finished part must be rounded:
+
+- In Build, the Problems panel has one line for it: how many lines have too many
+  decimals, with a **Round the part** button. **Tools > Round all numbers** does the same.
+  It rounds to 4 decimals (5 for matrices), as one undo step, with the faces that
+  collapse by it removed, and says whether that made new problems, such as bent quads.
+- Saving never rounds. Review lists every line with too many decimals.
+- Coordinates and lengths are shown with the same decimals; angles with 4.
+- Moving, drawing on a plane square to an axis, turning and scaling by hand go in steps
+  of 4 decimals, as finer ones would be chance. Snapping to a point takes that point exactly.
+- **Settings > Precision and checks** has the decimals while building and those of the
+  finished part. With the same number for both, new points are rounded at once.
 
 ### Subfiles in context
 
@@ -928,7 +944,7 @@ does not run (subfiles, references, old forms) follow LDPE's severities. See
 | `flat-invertnext` | error: `BFC INVERTNEXT` on a flat subfile, also one that is empty on purpose (`1-16chrd.dat`) | -1 scale on the flat axis |
 | `invisible-condline` | error: control points on opposite sides in one plane | delete |
 | `bfc-certify-repeated` | warning | |
-| `precision` | error past 5 decimals with a header, else info | round |
+| `precision` | error past 5 decimals with a header, else info; in Build, one warning for the whole file | round |
 | `mixed-line-endings` | info | |
 | `body-meta` | error: after the header only `0 //`, `BFC` and `!TEXMAP` | `0 /` to `0 //` |
 | `line-colour` | error: type 2 and 5 lines in colour 24 | colour 24 |
@@ -978,5 +994,5 @@ should be matched to the official checker:
   errors in official parts.
 - Collinearity: a triangle angle below 0.025° flags 124 slivers in 28 official
   parts.
-- Precision: 4 decimals for coordinates and 5 for matrices are only reported as
+- Precision: more than 4 decimals for coordinates and 5 for matrices are only reported as
   info.

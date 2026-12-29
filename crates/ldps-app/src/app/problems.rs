@@ -9,6 +9,7 @@ use eframe::egui;
 use egui::{Color32, RichText};
 use ldps_core::Severity;
 use ldps_core::check::apply_fixes;
+use ldps_core::round::Precision;
 use ldps_core::problems::{self, Group};
 
 /// One row of the panel: a group's header, or one problem.
@@ -54,6 +55,9 @@ impl App {
             self.set_status("This is a library file: choose Edit anyway above the text to change it");
             return;
         }
+        if self.issues.iter().any(|i| i.code == code && i.is_precision_sum()) {
+            return self.round_for_tracker();
+        }
         let before = self.text.clone();
         let mut total = 0;
         for _ in 0..5 {
@@ -74,10 +78,20 @@ impl App {
         self.set_status(format!("Fix similar ({code}): {total} fix(es) applied"));
     }
 
+    /// Round the whole file to the final decimals, and never to more than the
+    /// Parts Tracker takes.
+    pub(super) fn round_for_tracker(&mut self) {
+        let p = self.config.precision;
+        self.round_all(Precision { coords: p.coords.min(5), matrix: p.matrix.min(5) });
+    }
+
     /// Select the lines of every problem of this type, in the text and in
     /// the 3D view.
     pub(super) fn select_similar_problems(&mut self, code: &str) {
-        let lines = problems::lines_of(&self.issues, &problems::similar(&self.issues, code));
+        let mut lines = problems::lines_of(&self.issues, &problems::similar(&self.issues, code));
+        if let Some(f) = self.issues.iter().find(|i| i.code == code && i.is_precision_sum()).and_then(|i| i.fix.as_ref()) {
+            lines = f.edits.iter().map(|e| e.line).collect();
+        }
         if lines.is_empty() {
             self.set_status(format!("{code}: no lines to select (the problem is about the whole file)"));
             return;
@@ -273,6 +287,9 @@ impl App {
             }
             Some(Ask::Fix(idx)) => {
                 let issue = self.issues[idx].clone();
+                if issue.is_precision_sum() {
+                    return self.round_for_tracker();
+                }
                 self.apply_doc_change(|d| apply_fixes(d, std::slice::from_ref(&issue), |_| true), "Fix");
             }
             Some(Ask::FixSimilar(code)) => self.fix_similar(code),

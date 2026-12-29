@@ -269,7 +269,7 @@ impl App {
         let mut colour = last.colour.clone();
         let mut flip = false;
         let mut close = false;
-        let places = self.config.precision.coords;
+        let places = self.building().coords;
         egui::Area::new(egui::Id::unique("ldps-last-add"))
             .pivot(egui::Align2::LEFT_BOTTOM)
             .fixed_pos(self.box_corner(view))

@@ -55,7 +55,7 @@ impl App {
         }
         let mut files = std::mem::take(&mut self.tools.inner.files);
         let mut get = |name: &str| files.entry(name.to_string()).or_insert_with(|| self.subfile_document(name).map(Rc::new)).clone();
-        let d = Rc::new(construct::drawn_lines(&self.doc, line, &mut get, self.config.precision));
+        let d = Rc::new(construct::drawn_lines(&self.doc, line, &mut get, self.building()));
         self.tools.inner.files = files;
         self.tools.inner.drawn.insert(line, d.clone());
         d
@@ -155,7 +155,7 @@ impl App {
 
     /// How far rounding moves a coordinate.
     fn near(&self) -> f64 {
-        0.6 * 0.1f64.powi(self.config.precision.coords as i32)
+        0.6 * 0.1f64.powi(self.building().coords as i32)
     }
 
     /// Select (or let go of) what the box holds inside subfiles.

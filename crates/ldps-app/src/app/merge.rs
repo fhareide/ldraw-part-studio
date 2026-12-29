@@ -52,7 +52,7 @@ impl App {
             MergeAt::Last => "Merge at last",
             MergeAt::Average => "Merge at average",
         };
-        let (edits, to) = merge_at(&self.doc, &self.sel.verts, at, self.config.precision);
+        let (edits, to) = merge_at(&self.doc, &self.sel.verts, at, self.building());
         let before = self.version;
         let tidied = self.commit_moved(&edits, label);
         if self.version != before {
@@ -86,7 +86,7 @@ impl App {
         };
         let fixed = self.subfile_targets();
         let limit = self.settings.merge_limit;
-        let r = merge_nearest(&self.doc, &self.sel.verts, to, limit, &fixed, self.config.precision);
+        let r = merge_nearest(&self.doc, &self.sel.verts, to, limit, &fixed, self.building());
         let before = self.sel.verts.clone();
         let tidied = self.commit_moved(&r.edits, label);
         // The commit drops vertices that are gone; follow them instead.

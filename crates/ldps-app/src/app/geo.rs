@@ -312,7 +312,7 @@ impl App {
             return;
         }
         let r = if to_conds {
-            tools::edges_to_conds(&self.doc, &lines, &self.surroundings().faces, self.geo.edger.match_dist, self.config.precision)
+            tools::edges_to_conds(&self.doc, &lines, &self.surroundings().faces, self.geo.edger.match_dist, self.building())
         } else {
             tools::conds_to_edges(&self.doc, &lines)
         };
@@ -343,12 +343,12 @@ impl App {
 
     fn run_edger(&mut self) {
         let around = self.surroundings();
-        let (opts, p) = (self.edger_options(), self.config.precision);
+        let (opts, p) = (self.edger_options(), self.building());
         self.run_tool("Edger", |app, scope| tools::edger(&app.doc, scope, around.get(), opts, p));
     }
 
     fn run_unificator(&mut self) {
-        let (tol, p) = (self.geo.unify_tolerance, self.config.precision);
+        let (tol, p) = (self.geo.unify_tolerance, self.building());
         let (fixed, _) = self.tjunction_around();
         self.run_tool("Unificator", |app, scope| tools::unify(&app.doc, scope, &fixed, tol, p));
     }
@@ -374,7 +374,8 @@ impl App {
     }
 
     /// The most that rounding moves a coordinate, with as many decimals as
-    /// this file uses, up to those in Settings.
+    /// this file uses, up to the final ones in Settings: what lies closer
+    /// is the same point once the part is rounded.
     fn rounding(&mut self) -> f64 {
         let used = self.vertices().iter().flat_map(|v| [v.x, v.y, v.z]).map(|d| d.decimals()).max().unwrap_or(0);
         0.5 * 10f64.powi(-(used.min(self.config.precision.coords) as i32))
@@ -429,7 +430,7 @@ impl App {
         };
         let (points, lines) = self.tjunction_around();
         let around = Around { points: &points, lines: &lines };
-        let p = self.config.precision.coords;
+        let p = self.building().coords;
         let all = tjunction::find(&self.doc, scope.as_ref(), around, self.tjunction_options(true), p);
         let risky: BTreeSet<usize> = all.iter().filter(|t| t.risky()).map(|t| t.line).collect();
         let n = all.iter().filter(|t| t.risky()).count();
@@ -520,16 +521,18 @@ impl App {
                         ui.selectable_value(&mut self.geo.slice_axis, k, *n);
                     }
                     ui.label("=");
-                    ui.add(egui::DragValue::new(&mut self.geo.slice_at).speed(0.1).max_decimals(4));
+                    let places = self.building().coords;
+                    ui.add(egui::DragValue::new(&mut self.geo.slice_at).speed(0.1).max_decimals(places as usize));
                     if ui.small_button("centre").on_hover_text("Use the centre of the selection").clicked()
                         && let Some(c) = self.selection_centre()
                     {
-                        self.geo.slice_at = (c[self.geo.slice_axis] * 1e4).round() / 1e4;
+                        let k = 10f64.powi(places as i32);
+                        self.geo.slice_at = (c[self.geo.slice_axis] * k).round() / k;
                     }
                 });
                 if ui.button("Split along the plane").clicked() {
                     let plane = Plane::axis(self.geo.slice_axis, self.geo.slice_at);
-                    let p = self.config.precision;
+                    let p = self.building();
                     self.run_tool("Slice", |app, scope| tools::slice(&app.doc, scope, plane, p));
                 }
                 ui.separator();
@@ -543,7 +546,7 @@ impl App {
                     if lines.is_empty() {
                         self.status = "Intersector: select the faces to cut first".into();
                     } else {
-                        let r = tools::intersect(&self.doc, &lines, self.geo.intersect, self.config.precision);
+                        let r = tools::intersect(&self.doc, &lines, self.geo.intersect, self.building());
                         self.commit_edits(&r.edits, "Intersector");
                         self.status = r.summary;
                     }
@@ -777,7 +780,7 @@ impl App {
             }
             Action::HeadLines => {
                 let around = self.surroundings();
-                let p = self.config.precision;
+                let p = self.building();
                 self.run_tool("Head lines", |app, scope| ldps_core::head::head_lines(&app.doc, scope, around.get(), p));
             }
             Action::Unificator => {
@@ -789,7 +792,7 @@ impl App {
             }
             Action::Slice => {
                 let plane = Plane::axis(self.geo.slice_axis, self.geo.slice_at);
-                let p = self.config.precision;
+                let p = self.building();
                 self.run_tool("Slice", |app, scope| tools::slice(&app.doc, scope, plane, p));
             }
             Action::Intersector => {
@@ -797,7 +800,7 @@ impl App {
                 if lines.is_empty() {
                     self.status = "Intersector: select the faces to cut first".into();
                 } else {
-                    let r = tools::intersect(&self.doc, &lines, self.geo.intersect, self.config.precision);
+                    let r = tools::intersect(&self.doc, &lines, self.geo.intersect, self.building());
                     self.commit_edits(&r.edits, "Intersector");
                     self.status = r.summary;
                 }
@@ -805,7 +808,7 @@ impl App {
             Action::FixTJunctions | Action::FixAllTJunctions => {
                 let (points, lines) = self.tjunction_around();
                 let opts = self.tjunction_options(a == Action::FixAllTJunctions);
-                let p = self.config.precision.coords;
+                let p = self.building().coords;
                 self.run_tool(a.label(), |app, scope| {
                     tjunction::fix(&app.doc, scope, Around { points: &points, lines: &lines }, opts, p)
                 });
@@ -877,7 +880,7 @@ impl App {
     /// points may go and the number of sides is worked out anew each time.
     fn run_even(&mut self, a: crate::actions::Action) {
         let label = a.label();
-        let places = self.config.precision.coords;
+        let places = self.building().coords;
         if !self.geo.rerun {
             let is_head = self.is_head();
             let g = &mut self.geo;
@@ -926,7 +929,7 @@ impl App {
     /// Split edges, subdivide or smooth, as one undo step; the result is selected.
     fn run_mesh_tool(&mut self, a: crate::actions::Action) {
         let label = a.label();
-        let places = self.config.precision.coords;
+        let places = self.building().coords;
         let (edits, verts, summary) = match self.mesh_input(a) {
             MeshInput::Edges(es) if es.is_empty() => {
                 self.status = format!("{label}: select edges first");
@@ -936,7 +939,7 @@ impl App {
                 let r = subdiv::split_edges(&self.doc, &es, self.geo.split_cuts, places);
                 (r.edits, r.verts, format!("{label}: {} edge(s), {} new point(s)", es.len(), r.made))
             }
-            MeshInput::Faces(fs) => match subdiv::subdivide(&self.doc, &fs, self.geo.subdiv, self.config.precision) {
+            MeshInput::Faces(fs) => match subdiv::subdivide(&self.doc, &fs, self.geo.subdiv, self.building()) {
                 Ok(r) => {
                     let s = format!("{label}: {} face(s) into {} ({})", fs.len(), r.faces, self.geo.subdiv.method.label());
                     (r.edits, r.verts, s)

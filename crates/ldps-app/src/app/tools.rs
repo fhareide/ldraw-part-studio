@@ -353,13 +353,15 @@ impl App {
     }
 
     /// Vertices drawn by the subfiles this file references, rounded to the
-    /// file's precision, without the file's own vertices.
+    /// building decimals, without the file's own vertices: also those the
+    /// file has with the final decimals only.
     pub(super) fn sub_vertices(&mut self) -> &[(Vertex, u32)] {
         if self.tools.sub_verts_cache.0 != self.version {
-            let places = self.config.precision.coords;
+            let places = self.building().coords;
             let own: HashSet<Vertex> = self.vertices().iter().copied().collect();
             let is_ref = |s: u32| matches!(self.doc.lines.get(s as usize).map(|l| &l.kind), Some(Kind::Ref(_)));
             let d = |x: f64| Dec::from_f64(x, places).unwrap_or(Dec::ZERO);
+            let last = self.config.precision.coords;
             let mut seen = HashSet::new();
             let mut out = Vec::new();
             let pts = self
@@ -374,7 +376,8 @@ impl App {
                     continue;
                 }
                 let v = Vertex::new(d(p[0]), d(p[1]), d(p[2]));
-                if !own.contains(&v) && seen.insert(v) {
+                let rounded = Vertex::new(v.x.round(last), v.y.round(last), v.z.round(last));
+                if !own.contains(&v) && !own.contains(&rounded) && seen.insert(rounded) {
                     out.push((v, src));
                 }
             }
@@ -441,7 +444,7 @@ impl App {
     }
 
     pub(super) fn edits_for(&self, doc: &Document, t: &Target, xf: &Affine) -> Vec<TextEdit> {
-        let p = self.config.precision;
+        let p = self.building();
         match t {
             Target::Verts(v) => transform_vertices(doc, v, xf, p).0,
             Target::Lines(l) if self.tools.move_adjacent => transform_lines_adjacent(doc, l, xf, p),
@@ -460,7 +463,7 @@ impl App {
         let edits = self.edits_for(&self.doc, &t, &xf);
         let before = self.sel.verts.clone();
         let tidied = self.commit_moved(&edits, label);
-        let places = self.config.precision.coords;
+        let places = self.building().coords;
         self.follow_verts(before.iter().map(|v| transform_vertex(v, &xf, places)).collect(), &tidied);
     }
 
@@ -504,7 +507,7 @@ impl App {
     }
 
     /// Select the vertices in their new places, and say what collapsed.
-    fn follow_verts(&mut self, verts: Vec<Vertex>, tidied: &str) {
+    pub(super) fn follow_verts(&mut self, verts: Vec<Vertex>, tidied: &str) {
         self.sel.verts = verts;
         if !tidied.is_empty() {
             self.drop_gone_verts();
@@ -559,7 +562,7 @@ impl App {
 
     pub(super) fn snap_selection(&mut self) {
         let grid = self.tools.grid;
-        let places = self.config.precision.coords;
+        let places = self.building().coords;
         let set: HashSet<Vertex> = match self.target() {
             Some(Target::Verts(v)) => v,
             Some(Target::Lines(l)) => l.iter().flat_map(|&i| self.doc.lines[i].kind.vertices().to_vec()).collect(),
@@ -581,7 +584,7 @@ impl App {
             self.status = "That vertex belongs to a subfile: it can be measured and built from, not moved".into();
             return;
         }
-        let places = self.config.precision.coords;
+        let places = self.building().coords;
         let d = |x: f64| Dec::from_f64(x, places).unwrap_or(Dec::ZERO);
         let new = Vertex::new(d(to[0]), d(to[1]), d(to[2]));
         let edits = map_vertices(&self.doc, |v| (*v == from).then_some(new));
@@ -665,7 +668,10 @@ impl App {
     fn update_grab(&mut self, v: &ViewResult, pos: Pos2, free: bool, fine: bool) {
         let Some(mut g) = self.tools.grab.take() else { return };
         let increment = self.settings.snap_to.increment;
-        let snap = |x: f64, step: f64| if free || !increment || step <= 0.0 { x } else { (x / step).round() * step };
+        // By hand, only as fine as the finished part: more would be chance.
+        let k = 10f64.powi(self.config.precision.coords.max(4) as i32);
+        let few = |x: f64| (x * k).round() / k;
+        let snap = |x: f64, step: f64| few(if free || !increment || step <= 0.0 { x } else { (x / step).round() * step });
         let c = if g.kind == Xform::Move { g.centre } else { g.pivot };
         let grid = if fine { self.tools.grid / 10.0 } else { self.tools.grid };
         let angle = |p: Pos2, cs: Pos2| ((p.y - cs.y) as f64).atan2((p.x - cs.x) as f64);
@@ -675,6 +681,8 @@ impl App {
         // point of what moves onto it, along the locked axis or plane.
         let to = self.settings.snap_to;
         g.snapped = None;
+        let places = self.building().coords as usize;
+        let shown_move = |d: DVec3| d.to_array().map(|x| super::selection_ui::plain(x, places)).join(" ");
         let element = (g.kind == Xform::Move && !free && typed.is_none() && (to.vertex || to.edge || to.face))
             .then(|| g.snap.find(to, v, pos, self.tools.pick_radius + 2.0))
             .flatten()
@@ -696,7 +704,7 @@ impl App {
                     }
                     None => {}
                 }
-                Some((Affine::translation(d.to_array()), along, format!("Move {:.4} {:.4} {:.4} (snapped)", d.x, d.y, d.z)))
+                Some((Affine::translation(d.to_array()), along, format!("Move {} (snapped)", shown_move(d))))
             }
             Xform::Move => {
                 // A typed distance goes along the locked axis (X when none is).
@@ -734,7 +742,7 @@ impl App {
                         _ => None,
                     },
                 };
-                moved.map(|(d, s)| (Affine::translation(d.to_array()), s, format!("Move {:.4} {:.4} {:.4}", d.x, d.y, d.z)))
+                moved.map(|(d, s)| (Affine::translation(d.to_array()), s, format!("Move {}", shown_move(d))))
             }
             Xform::Rotate => cs.map(|cs| {
                 let axis = match g.lock {
@@ -761,7 +769,7 @@ impl App {
                 let (d0, d) = (g.start - cs, pos - cs);
                 let f = (d.dot(d0) as f64 / (d0.length_sq() as f64).max(1.0)).max(0.0);
                 let step = if fine { 0.01 } else { 0.1 };
-                let f = typed.unwrap_or_else(|| if free { f } else { snap(f, step) });
+                let f = typed.unwrap_or_else(|| snap(f, step));
                 let lock = g.lock.map(|l| (g.basis(l.orient()).col(l.axis()), matches!(l, Lock::Plane(..))));
                 (affine_about(scale_matrix(f, lock), c), f, format!("Scale {f:.3}"))
             }),
@@ -773,7 +781,7 @@ impl App {
                 None => self.edits_for(&g.base_doc, &g.target, &xf),
                 Some(ex) => {
                     let d = DVec3::from(xf.apply([0.0; 3]));
-                    let places = self.config.precision.coords;
+                    let places = self.building().coords;
                     let along = |n: DVec3| if matches!(g.lock, Some(Lock::Axis(..))) { amount } else { d.dot(n) };
                     let r = match ex {
                         Extrude::Faces { groups, individual: false } => {
@@ -838,7 +846,7 @@ impl App {
                     self.sel.verts = g.extrude_moved.clone();
                 }
             } else {
-                let places = self.config.precision.coords;
+                let places = self.building().coords;
                 self.sel.verts = self.sel.verts.iter().map(|v| transform_vertex(v, &g.xf, places)).collect();
             }
             let tidied = self.tidy_moved(&g.base_doc);
@@ -1530,7 +1538,7 @@ impl App {
                             }
                         }
                         let len = DVec3::from(a.f()).distance(DVec3::from(b.f()));
-                        self.status = format!("Edge {} {} {} – {} {} {} (length {len:.3})", a.x, a.y, a.z, b.x, b.y, b.z);
+                        self.status = format!("Edge {} {} {} – {} {} {} (length {})", a.x, a.y, a.z, b.x, b.y, b.z, super::selection_ui::plain(len, self.building().coords as usize));
                     }
                     Some(PickHit::Inner(l, k)) => self.click_inner(l, k, ctrl || shift),
                     Some(PickHit::Line(l)) => {

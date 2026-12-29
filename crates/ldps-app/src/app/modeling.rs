@@ -189,7 +189,7 @@ impl App {
 
     /// The document with this bevel, shown live.
     fn apply_bevel(&mut self, run: &BevelRun) {
-        let places = self.config.precision.coords;
+        let places = self.building().coords;
         match ldps_core::meshops::bevel(&run.base_doc, &run.edges, &run.verts, run.opts, places) {
             Ok(edits) => {
                 let mut doc = run.base_doc.clone();

@@ -92,6 +92,11 @@ fn issue(line: usize, severity: Severity, code: &'static str, message: impl Into
 }
 
 impl Issue {
+    /// Whether this is the one note of [`sum_up_precision`].
+    pub fn is_precision_sum(&self) -> bool {
+        self.code == "precision" && self.line.is_none()
+    }
+
     pub(crate) fn with_fix(mut self, label: impl Into<String>, edits: Vec<TextEdit>) -> Issue {
         self.fix = Some(Fix { label: label.into(), edits });
         self
@@ -592,6 +597,28 @@ pub fn apply_fixes(doc: &mut Document, issues: &[Issue], wanted: impl Fn(&Issue)
     n
 }
 
+/// Put one note about the whole file in place of the problem of every line
+/// with too many decimals. For a part that is still being built with more
+/// decimals than it will have: a warning when the Parts Tracker would reject
+/// it as it is.
+pub fn sum_up_precision(doc: &Document, issues: &mut Vec<Issue>) {
+    let (long, rest): (Vec<Issue>, Vec<Issue>) = std::mem::take(issues).into_iter().partition(|i| i.code == "precision");
+    *issues = rest;
+    if long.is_empty() {
+        return;
+    }
+    let too_long = long.iter().filter_map(|i| i.line).filter(|&l| crate::tracker::max_decimals(&doc.lines[l]) > 5).count();
+    let (severity, message) = if too_long > 0 {
+        let s = "too many decimals for the Parts Tracker (it takes 5 at most): round them when the part is finished";
+        (Severity::Warning, format!("{too_long} line(s) with {s}"))
+    } else {
+        (Severity::Info, format!("{} line(s) with more decimals than the finished part should have", long.len()))
+    };
+    let mut edits: Vec<TextEdit> = long.into_iter().filter_map(|i| i.fix).flat_map(|f| f.edits).collect();
+    edits.sort_by_key(|e| e.line);
+    issues.push(Issue { line: None, severity, code: "precision", message, fix: None }.with_fix("Round the part", edits));
+}
+
 /// Edits that delete every helper vertex (`0 !LPE VERTEX`) in the file.
 pub fn helper_removal(doc: &Document) -> Vec<TextEdit> {
     (0..doc.lines.len()).filter(|&i| matches!(doc.lines[i].kind, Kind::Helper(_))).map(TextEdit::delete).collect()
@@ -796,6 +823,23 @@ mod tests {
         // Far away but off the line: fine.
         assert!(codes("5 24 0 0 0 0 1 0 500 0 0 -1 0 1").is_empty());
         assert_eq!(codes("1 24 0 0 0 1 0 0 0 1 0 0 0 1 a.dat"), ["edge-colour-on-face"]);
+    }
+
+    #[test]
+    fn too_many_decimals_can_be_one_note() {
+        let sum = |body: &str| {
+            let doc = Document::parse(body);
+            let mut is = check(&doc, &Context::default(), &CheckConfig::default());
+            let others = is.iter().filter(|i| i.code != "precision").count();
+            sum_up_precision(&doc, &mut is);
+            assert_eq!(is.iter().filter(|i| i.code != "precision").count(), others);
+            is.into_iter().find(|i| i.code == "precision")
+        };
+        let i = sum("2 24 0.1234567 0 0 1 0 0\n2 24 0.12345 0 0 5 0 0\n2 24 0.5 0 0 9 0 0\n").unwrap();
+        assert!(i.is_precision_sum() && i.severity == Severity::Warning && i.message.starts_with("1 line(s)"), "{i:?}");
+        assert_eq!(i.fix.unwrap().edits.len(), 2, "rounds the one with five too");
+        assert_eq!(sum("2 24 0.12345 0 0 5 0 0\n").unwrap().severity, Severity::Info);
+        assert!(sum("2 24 0.5 0 0 9 0 0\n").is_none());
     }
 
     #[test]

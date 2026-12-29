@@ -745,7 +745,7 @@ pub fn inline_lines(r: &SubfileRef, colour: &str, invert: bool, sub: &Document, 
 pub fn drawn_lines(doc: &Document, at: usize, file: &mut dyn FnMut(&str) -> Option<Rc<Document>>, p: Precision) -> Vec<Line> {
     fn expand(doc: &Document, at: usize, file: &mut dyn FnMut(&str) -> Option<Rc<Document>>, depth: u32, out: &mut Vec<Line>) {
         // Rounded only at the end, not at every depth.
-        const FINE: Precision = Precision { coords: 9, matrix: 9 };
+        const FINE: Precision = Precision { coords: 14, matrix: 14 };
         let Some(Line { kind: Kind::Ref(r), colour_raw, .. }) = doc.lines.get(at) else { return };
         let Some(sub) = file(&r.file).filter(|_| depth < 30) else { return };
         let invert = at > 0 && matches!(doc.lines[at - 1].kind.meta(), Some(("BFC", rest)) if rest.contains("INVERTNEXT"));

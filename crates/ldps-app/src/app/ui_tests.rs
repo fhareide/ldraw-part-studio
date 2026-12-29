@@ -1998,9 +1998,18 @@ fn a_rebound_copy_key_works_and_ctrl_c_then_does_nothing() {
 /// Three lines with too many decimals and a bent quad: two problem types.
 const PROBLEMS: &str = "2 24 0.123456 0 0 10 0 0\n2 24 0 0.123456 0 0 10 0\n4 16 0 0 0 10 0 0 10 10 0 0 10 5\n2 24 0 0 0.123456 0 0 10\n";
 
+/// With as many decimals while building as in the finished part, so every
+/// line with too many is a problem of its own.
+fn listed(body: &str) -> Harness {
+    let mut h = Harness::new(body);
+    h.app.settings.build_decimals = 4;
+    h.app.rebuild();
+    h
+}
+
 #[test]
 fn problems_group_by_type_with_counts_and_fold() {
-    let mut h = Harness::new(PROBLEMS);
+    let mut h = listed(PROBLEMS);
     let (groups, rows) = h.app.problem_groups();
     let prec = groups.iter().find(|g| g.code == "precision").expect("precision group");
     assert_eq!(prec.issues.len(), 3);
@@ -2023,7 +2032,7 @@ fn problems_group_by_type_with_counts_and_fold() {
 
 #[test]
 fn fix_similar_fixes_every_problem_of_the_type_in_one_undo_step() {
-    let mut h = Harness::new(PROBLEMS);
+    let mut h = listed(PROBLEMS);
     let before = h.app.text.clone();
     let bent: Vec<String> = h.app.issues.iter().filter(|i| i.code != "precision").map(|i| i.code.to_string()).collect();
     h.app.fix_similar("precision");
@@ -2038,7 +2047,7 @@ fn fix_similar_fixes_every_problem_of_the_type_in_one_undo_step() {
 
 #[test]
 fn select_similar_problems_selects_the_lines_in_text_and_3d() {
-    let mut h = Harness::new(PROBLEMS);
+    let mut h = listed(PROBLEMS);
     h.app.tools.mode = EditMode::Vertices;
     h.app.sel.verts = h.app.vertices().iter().take(2).copied().collect();
     h.app.select_similar_problems("precision");
@@ -2052,7 +2061,7 @@ fn select_similar_problems_selects_the_lines_in_text_and_3d() {
 
 #[test]
 fn copy_problem_info_names_the_line_and_its_text() {
-    let h = Harness::new(PROBLEMS);
+    let h = listed(PROBLEMS);
     let i = h.app.issues.iter().position(|i| i.code == "precision").unwrap();
     let l = h.app.issues[i].line.unwrap();
     let text = h.app.problem_info(&[i]);
@@ -2063,7 +2072,7 @@ fn copy_problem_info_names_the_line_and_its_text() {
 
 #[test]
 fn quick_fix_key_fixes_the_problem_at_the_text_cursor() {
-    let mut h = Harness::new(PROBLEMS);
+    let mut h = listed(PROBLEMS);
     assert_eq!(Action::QuickFix.default_shortcut(), Some(egui::KeyboardShortcut::new(Modifiers::COMMAND, Key::Period)));
     let lines: Vec<usize> = h.app.issues.iter().filter(|i| i.code == "precision").filter_map(|i| i.line).collect();
     h.app.cursor_line = lines[1];
@@ -3889,4 +3898,69 @@ fn edge_lines_turn_into_conditional_lines_and_back() {
     // Nothing to turn: it says so, and no undo step is made.
     add(&mut h, Action::CondsToEdges);
     assert_eq!(h.app.status, "Select the conditional lines to turn into edge lines first");
+}
+
+/// Issue 29.
+#[test]
+fn many_decimals_while_building_and_few_when_finished() {
+    let mut h = Harness::new("4 16 1 2 0 31 2 0 31 32 0 1 32 0\n2 24 1 2 0 31 2 0\n");
+    let before = h.body();
+    h.select_faces();
+    for _ in 0..9 {
+        h.app.apply_transform("Turn", |_| ldps_core::mesh::Affine::rotation(ldps_core::edit::Axis::Z, 7.0, [16.0, 17.0, 0.0]));
+    }
+    assert!(h.body()[0].split(' ').any(|n| n.split('.').nth(1).is_some_and(|d| d.len() >= 9)), "{:?}", h.body());
+    // Building: one note, not a problem per line, and Fix all leaves it alone.
+    let sums = |h: &Harness| h.app.issues.iter().filter(|i| i.code == "precision").map(|i| (i.line, i.severity)).collect::<Vec<_>>();
+    assert_eq!(sums(&h), [(None, ldps_core::Severity::Warning)]);
+    assert!(h.app.problem_groups().0.iter().any(|g| g.code == "precision"), "listed with something else selected too");
+    let turned = h.body();
+    add(&mut h, Action::FixAll);
+    assert_eq!(h.body(), turned);
+    // Review: each line.
+    h.app.settings.workspace = crate::dock::Workspace::Review;
+    h.app.rebuild();
+    assert!(sums(&h).len() == 2 && sums(&h).iter().all(|(l, _)| l.is_some()), "{:?}", sums(&h));
+    h.app.settings.workspace = crate::dock::Workspace::Build;
+    h.app.rebuild();
+    // Turned back, nothing was lost on the way.
+    // (Fix all put a line in the header.)
+    h.select_faces();
+    for _ in 0..9 {
+        h.app.apply_transform("Turn", |_| ldps_core::mesh::Affine::rotation(ldps_core::edit::Axis::Z, -7.0, [16.0, 17.0, 0.0]));
+    }
+    h.app.round_for_tracker();
+    assert_eq!(h.body(), before, "{}", h.app.status);
+    assert!(sums(&h).is_empty());
+    assert_eq!(h.app.status, "Rounded 2 line(s) to 4 decimals; no new problems");
+    h.app.undo();
+    assert_eq!(sums(&h).len(), 1, "one undo step brings the decimals back");
+}
+
+/// Dragging by hand gives no digits that are only chance.
+#[test]
+fn a_drag_by_hand_stays_at_the_finished_parts_decimals() {
+    let mut h = corner_selected();
+    h.key(Key::G);
+    let to = h.at([57.0, 13.0, 0.0]) + egui::vec2(0.37, 0.59);
+    h.mods = Modifiers::COMMAND | Modifiers::CTRL; // without snapping
+    h.hover(to);
+    h.click(h.pointer);
+    let most = h.app.vertices().iter().map(|v| v.max_decimals()).max().unwrap();
+    assert!((1..=4).contains(&most), "{:?}", h.body());
+}
+
+/// A subfile's points are kept exactly, but not shown beside the file's own
+/// ones that are the same but for the rounding.
+#[test]
+fn a_subfiles_point_is_not_shown_twice() {
+    let mut h = with_floor("same");
+    h.app.set_text("1 2 0 0 5 0.333333 0 0 0 0.333333 0 0 0 1 s\\sub.dat\n".into(), false);
+    h.app.rebuild();
+    let n = h.app.sub_vertices().len();
+    let exact = h.app.sub_vertices().iter().map(|(v, _)| *v).find(|v| v.max_decimals() > 4).expect("one kept with all its decimals");
+    let own = Vertex::new(exact.x.round(4), exact.y.round(4), exact.z.round(4));
+    h.app.set_text(format!("1 2 0 0 5 0.333333 0 0 0 0.333333 0 0 0 1 s\\sub.dat\n2 24 {} {} {} 90 90 90\n", own.x, own.y, own.z), false);
+    h.app.rebuild();
+    assert_eq!(h.app.sub_vertices().len(), n - 1);
 }

@@ -22,7 +22,7 @@ impl App {
 
     /// The cursor as a vertex, rounded to the file's precision.
     pub(super) fn cursor_vertex3d(&self) -> Vertex {
-        let places = self.config.precision.coords;
+        let places = self.building().coords;
         let d = |x: f64| Dec::from_f64(x, places).unwrap_or(Dec::ZERO);
         Vertex::new(d(self.cursor3d[0]), d(self.cursor3d[1]), d(self.cursor3d[2]))
     }
@@ -30,7 +30,7 @@ impl App {
     /// Put the cursor somewhere (rounded to the file's precision). The
     /// Primitives panel's centre follows it.
     pub(super) fn set_cursor3d(&mut self, p: [f64; 3]) {
-        let k = 10f64.powi(self.config.precision.coords as i32);
+        let k = 10f64.powi(self.building().coords as i32);
         let p = p.map(|x| {
             let r = (x * k).round() / k;
             if r == 0.0 { 0.0 } else { r }
@@ -79,9 +79,9 @@ impl App {
         }
         let xf = Affine::translation([-c[0], -c[1], -c[2]]);
         let all = (0..self.doc.lines.len()).collect();
-        let edits = transform_lines(&self.doc, &all, &xf, self.config.precision);
+        let edits = transform_lines(&self.doc, &all, &xf, self.building());
         self.commit_edits(&edits, "Origin to cursor");
-        let places = self.config.precision.coords;
+        let places = self.building().coords;
         self.sel.verts = self.sel.verts.iter().map(|v| ldps_core::edit::transform_vertex(v, &xf, places)).collect();
         self.viewport.camera.target -= DVec3::from(c);
         self.cursor3d = [0.0; 3];

@@ -237,9 +237,16 @@ pub fn open_edges(doc: &Document) -> Vec<Edge> {
 
 impl App {
     fn draw_round(&self, p: DVec3) -> Vertex {
-        let places = self.config.precision.coords;
+        let places = self.building().coords;
         let d = |x: f64| Dec::from_f64(x, places).unwrap_or(Dec::ZERO);
         Vertex::new(d(p.x), d(p.y), d(p.z))
+    }
+
+    /// A length chosen by hand: no finer than the finished part's numbers,
+    /// as more would be chance.
+    fn by_hand(&self, x: f64) -> f64 {
+        let k = 10f64.powi(self.config.precision.coords as i32);
+        (x * k).round() / k
     }
 
     fn open_edges_cached(&mut self) -> Vec<Edge> {
@@ -351,12 +358,20 @@ impl App {
                 }
                 let ab = sb - sa;
                 let k = ((pos - sa).dot(ab) / ab.length_sq().max(1e-6)).clamp(0.0, 1.0) as f64;
-                let p = dv(&a).lerp(dv(&b), k);
+                // Along the edge only as fine as the finished part.
+                let len = dv(&a).distance(dv(&b)).max(1e-9);
+                let p = dv(&a).lerp(dv(&b), (self.by_hand(k * len) / len).min(1.0));
                 return Some(Cursor { p: dv(&self.draw_round(p)), vertex: None, snap: Snap::Edge, plane, edge: Some((a, b)) });
             }
         }
         let (o, d) = ray(&vp, rect, pos);
         let mut p = plane.hit(o, d)?;
+        // On a plane square to an axis, only as fine as the finished part;
+        // on others that would take the point off the plane.
+        let n = plane.normal();
+        if let Some(k) = (0..3).find(|&k| n[k].abs() > 1.0 - 1e-9) {
+            (0..3).filter(|&j| j != k).for_each(|j| p[j] = self.by_hand(p[j]));
+        }
         // Grid steps only with Increment ticked; otherwise the plane as hit.
         let grid = if to.increment { self.tools.grid } else { 0.0 };
         let free = free || !to.increment;
@@ -369,7 +384,7 @@ impl App {
                 let b = ax.dot(d);
                 let den = 1.0 - b * b;
                 let s = if den > 1e-9 { (b * d.dot(w) - ax.dot(w)) / den } else { (p - a).dot(ax) };
-                let s = if free || grid <= 0.0 { s } else { (s / grid).round() * grid };
+                let s = self.by_hand(if free || grid <= 0.0 { s } else { (s / grid).round() * grid });
                 p = a + ax * s;
                 snap = Snap::Grid;
             }

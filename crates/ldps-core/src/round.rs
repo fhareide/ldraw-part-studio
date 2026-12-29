@@ -7,8 +7,11 @@ use std::collections::HashSet;
 pub type Axes = [bool; 3];
 pub const ALL_AXES: Axes = [true; 3];
 
+/// Float noise is cut where it would stay, with 6 to 8 decimals. Rounding to
+/// fewer cuts it anyway (and `denoise` would make 0.00007 a 0); with more,
+/// all digits are meant.
 fn round_dec(d: crate::Dec, places: u32) -> crate::Dec {
-    d.denoise().round(places)
+    if (6..=8).contains(&places) { d.denoise().round(places) } else { d.round(places) }
 }
 
 /// A vertex rounded on the axes asked for (float noise cut first).
@@ -108,6 +111,16 @@ mod tests {
     fn rounding_cuts_float_noise_first() {
         let l = Line::parse("2 24 1.20000004 0 0 0.99999996 0 0");
         assert_eq!(round_line(&l, Precision { coords: 8, matrix: 8 }).unwrap(), "2 24 1.2 0 0 1 0 0");
+    }
+
+    #[test]
+    fn small_numbers_round_to_the_nearest() {
+        let p = |n| Precision { coords: n, matrix: n };
+        let l = Line::parse("2 24 0.0000712345 1.0000512345 0 1 0 0");
+        assert_eq!(round_line(&l, p(4)).unwrap(), "2 24 0.0001 1.0001 0 1 0 0", "not cut to 0 as float noise");
+        // While building, every digit is meant.
+        let l = Line::parse("2 24 0.12000012345 0 0 1 0 0");
+        assert_eq!(round_line(&l, p(10)).unwrap(), "2 24 0.1200001235 0 0 1 0 0");
     }
 
     #[test]

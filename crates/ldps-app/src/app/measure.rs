@@ -109,22 +109,23 @@ impl App {
 
     pub(super) fn measure(&mut self) {
         let all = self.measures();
+        let places = self.building().coords as usize;
         self.status = if all.is_empty() {
             "Measure: select 2 vertices (distance), 3 (angle at the second) or 1-2 edge lines".into()
         } else {
-            all.iter().map(Measure::text).collect::<Vec<_>>().join(" · ")
+            all.iter().map(|m| m.text(places)).collect::<Vec<_>>().join(" · ")
         };
     }
 }
 
-/// A number as it is shown and copied.
-pub(super) fn shown(v: Option<f64>) -> String {
-    v.map_or("–".into(), |v| plain(v, 4))
-}
-
 impl Measure {
-    fn text(&self) -> String {
-        let v: Vec<String> = self.values.iter().map(|(k, v)| format!("{k} {}{}", shown(*v), if v.is_some() { self.unit } else { "" })).collect();
+    /// A number as it is shown and copied: lengths with `places` decimals.
+    pub(super) fn shown(&self, v: Option<f64>, places: usize) -> String {
+        v.map_or("–".into(), |v| plain(v, if self.unit == "°" { 4 } else { places }))
+    }
+
+    fn text(&self, places: usize) -> String {
+        let v: Vec<String> = self.values.iter().map(|(k, v)| format!("{k} {}{}", self.shown(*v, places), if v.is_some() { self.unit } else { "" })).collect();
         format!("{} {}", self.name, v.join(", ").trim_start())
     }
 }
@@ -135,7 +136,7 @@ mod tests {
     use ldps_core::Document;
 
     fn text(m: &[Measure]) -> String {
-        m.iter().map(Measure::text).collect::<Vec<_>>().join("; ")
+        m.iter().map(|m| m.text(4)).collect::<Vec<_>>().join("; ")
     }
 
     fn lines(t: &str) -> String {

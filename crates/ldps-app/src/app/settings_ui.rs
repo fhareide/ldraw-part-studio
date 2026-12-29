@@ -625,9 +625,11 @@ fn mouse_page(r: &mut Rows, d: &mut Settings) {
 }
 
 fn precision_page(r: &mut Rows, d: &mut Settings) {
-    r.section("Rounding", |r| {
-        r.num("Coordinate decimals", "LDraw.org parts use at most 4; 3 is common.", "precision places", &mut d.coord_decimals, 0..=8, 0.05, "");
-        r.num("Matrix decimals", "For the rotation part of type 1 lines.", "precision rotation", &mut d.matrix_decimals, 0..=8, 0.05, "");
+    r.section("Decimals", |r| {
+        let desc = "For new and moved points, so that rounding does not add up. The Parts Tracker takes 5 at most: round the part when it is finished (Tools > Round all numbers).";
+        r.num("While building", desc, "precision places rounding coordinate matrix", &mut d.build_decimals, 0..=10, 0.05, "");
+        r.num("Finished part, coordinates", "Rounding and the checks use these. LDraw.org parts use at most 4; 3 is common.", "precision places", &mut d.coord_decimals, 0..=8, 0.05, "");
+        r.num("Finished part, matrices", "For the rotation part of type 1 lines.", "precision rotation", &mut d.matrix_decimals, 0..=8, 0.05, "");
     });
     r.section("Checks", |r| {
         r.num("Collinear angle", "A corner this close to 0° or 180° is an error.", "degenerate", &mut d.collinear_deg, 0.0..=5.0, 0.001, "°");
@@ -709,7 +711,7 @@ fn copy_page(page: Page, s: &Settings, dst: &mut Settings) {
         Page::Library => copy!(library_path, other_libraries, tex2ldraw_command, import_folder),
         Page::NewParts => copy!(author_name, author_user, default_license),
         Page::Precision => {
-            copy!(coord_decimals, matrix_decimals, collinear_deg, coplanar_warn_deg, coplanar_error_deg, show_info_issues, warn_tjunctions)
+            copy!(build_decimals, coord_decimals, matrix_decimals, collinear_deg, coplanar_warn_deg, coplanar_error_deg, show_info_issues, warn_tjunctions)
         }
         Page::Editor => copy!(editor_font_size, editor_line_numbers, editor_highlight_line, editor_group_colours),
         Page::View3D => copy!(

@@ -86,7 +86,7 @@ impl App {
     }
 
     pub(super) fn run_construct(&mut self, a: Action) {
-        let p = self.config.precision;
+        let p = self.building();
         match a {
             Action::Isecalc => {
                 // Selected faces inside subfiles count as faces of the file here.
@@ -175,7 +175,7 @@ impl App {
             self.status = "Inline: select subfile lines (type 1)".into();
             return;
         }
-        let p = self.config.precision;
+        let p = self.building();
         let mut edits = vec![];
         let mut missing = vec![];
         let mut count = 0;
@@ -277,7 +277,7 @@ impl App {
         // Cut what crosses the plane first, so the halves meet there and
         // pair up instead of a face lying across both.
         let mut doc = self.doc.clone();
-        let cut = ldps_core::tools::slice(&doc, None, ldps_core::tools::Plane::axis(axis, at), self.config.precision);
+        let cut = ldps_core::tools::slice(&doc, None, ldps_core::tools::Plane::axis(axis, at), self.building());
         doc.apply(&cut.edits);
         let s = construct::symmetry_split(&doc, axis, at, &name, self.geo.build.sym_near);
         if s.half.is_empty() {
@@ -301,7 +301,7 @@ impl App {
     pub(super) fn part_middle(&self, axis: usize) -> Option<f64> {
         let (lo, hi) = self.mesh.bounds_of(|s| s != ldps_core::mesh::CONTEXT)?;
         let m = (lo[axis] + hi[axis]) * 0.5;
-        let k = 10f64.powi(self.config.precision.coords as i32);
+        let k = 10f64.powi(self.building().coords as i32);
         Some((m * k).round() / k)
     }
 

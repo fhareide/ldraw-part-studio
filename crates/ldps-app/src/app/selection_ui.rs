@@ -5,7 +5,7 @@
 //! replaced a second copy of these fields that floated over the 3D view.
 
 use super::App;
-use super::measure::{Measure, shown};
+use super::measure::Measure;
 use super::settings_ui::{ICON_X, Look, icon_button, inter, segments, strong};
 use super::tools::Selection;
 use crate::actions::Action;
@@ -358,7 +358,7 @@ impl App {
     /// X, Y and Z of the selection. Enter, leaving a field or letting go of a
     /// drag moves it there.
     fn position(&mut self, ui: &mut Ui, k: &Look, info: &Info, mid: [f64; 3], can_edit: bool) {
-        let places = self.config.precision.coords as usize;
+        let places = self.building().coords as usize;
         heading(ui, k, if info.several { "Position of the middle" } else { "Position" });
         let cols = axis_colours(ui);
         let w = ui.available_width();
@@ -384,7 +384,7 @@ impl App {
                         ui.painter().rect_stroke(r, 4.0, Stroke::new(1.0, k.line), StrokeKind::Inside);
                         ui.painter().text(pos2(r.left() + 7.0, r.center().y), egui::Align2::LEFT_CENTER, AXES[a], strong(12.0), cols[a]);
                         let text = Rect::from_min_max(pos2(r.left() + 20.0, r.top()), pos2(r.right() - 6.0, r.bottom()));
-                        ui.put(text, egui::Label::new(RichText::new(plain(mid[a], places)).monospace().color(k.weak)).selectable(true));
+                        ui.put(text, egui::Label::new(RichText::new(plain(mid[a], places)).monospace().color(k.weak)).selectable(true).truncate());
                     }
                 }
             });
@@ -404,7 +404,7 @@ impl App {
             return; // Letting go says why it cannot move.
         }
         let to = self.tools.panel.edit;
-        let places = self.config.precision.coords;
+        let places = self.building().coords;
         let mut live = match self.tools.panel.live.take() {
             Some(l) => l,
             None if to == mid => return,
@@ -466,6 +466,7 @@ impl App {
     /// Lengths and angles; a click on a number copies it.
     fn measured(&mut self, ui: &mut Ui, k: &Look, measures: &[Measure]) {
         let mut copy = None;
+        let places = self.building().coords as usize;
         for m in measures {
             ui.horizontal_wrapped(|ui| {
                 let name = ui.allocate_ui_with_layout(vec2(62.0, 24.0), Layout::left_to_right(Align::Center), |ui| {
@@ -477,7 +478,7 @@ impl App {
                     name.on_hover_text(m.tip);
                 }
                 for (part, v) in &m.values {
-                    let text = shown(*v);
+                    let text = m.shown(*v, places);
                     let mut job = egui::text::LayoutJob::default();
                     if !part.is_empty() {
                         RichText::new(format!("{part} ")).color(k.weak).append_to(&mut job, ui.style(), egui::FontSelection::Default, Align::Center);
@@ -501,7 +502,7 @@ impl App {
     fn move_middle(&mut self, mid: [f64; 3]) {
         let to = self.tools.panel.edit;
         // Smaller than the file can hold: only the rounding on screen.
-        let least = 0.5 * 0.1f64.powi(self.config.precision.coords as i32);
+        let least = 0.5 * 0.1f64.powi(self.building().coords as i32);
         let d: [f64; 3] = std::array::from_fn(|k| if (to[k] - mid[k]).abs() < least { 0.0 } else { to[k] - mid[k] });
         if d == [0.0; 3] {
             self.tools.panel.edit = mid;
@@ -640,7 +641,7 @@ impl App {
         }
         ui.add_space(6.0);
         let cols = axis_colours(ui);
-        let places = self.config.precision.coords as usize;
+        let places = self.building().coords as usize;
         let t = &mut self.tools;
         let third = |w: f32| vec2((w - 12.0) / 3.0, 28.0);
         let go = row(ui, "Move", true, |ui, w| {

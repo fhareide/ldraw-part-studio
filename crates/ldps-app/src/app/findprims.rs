@@ -115,6 +115,7 @@ impl App {
     }
 
     fn find_apply(&mut self) {
+        let p = self.building();
         let f = &mut self.panes.prims.find;
         if f.found_for != self.text {
             f.error = Some("The part changed since the search: find again".into());
@@ -123,7 +124,7 @@ impl App {
         let ticked: Vec<&Find> = f.found.iter().filter(|(_, t)| *t).map(|(x, _)| x).collect();
         let n = ticked.len();
         let lines: usize = ticked.iter().map(|x| x.removes.len()).sum();
-        let edits = primfind::apply(&ticked, self.config.precision);
+        let edits = primfind::apply(&ticked, p);
         f.found.clear();
         f.compare = None;
         f.preview = None;
@@ -181,7 +182,7 @@ impl App {
         if self.panes.prims.find.preview.as_ref().is_none_or(|p| p.key != key) {
             let f = &self.panes.prims.find;
             let ticked: Vec<&Find> = f.found.iter().filter(|(_, t)| *t).map(|(x, _)| x).collect();
-            let edits = primfind::apply(&ticked, self.config.precision);
+            let edits = primfind::apply(&ticked, self.building());
             let added: BTreeSet<String> = edits.iter().flat_map(|e| e.insert.iter().map(|l| l.trim().to_string())).collect();
             let mut doc = self.doc.clone();
             doc.apply(&edits);

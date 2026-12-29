@@ -398,9 +398,19 @@ impl App {
                 ui.separator();
                 ui.label(format!("Ln {}/{}", self.cursor_line + 1, self.doc.lines.len()));
                 ui.separator();
-                let p = self.config.precision;
-                ui.label(RichText::new(format!("{}/{} decimals", p.coords, p.matrix)).weak())
-                    .on_hover_text("Coordinate / matrix decimals (Settings > Precision and checks)");
+                let (b, p) = (self.building(), self.config.precision);
+                let (text, tip) = if b == p {
+                    (format!("{}/{} decimals", p.coords, p.matrix), "Coordinate / matrix decimals (Settings > Precision and checks)".to_string())
+                } else {
+                    let tip = format!(
+                        "Decimals while building. Tools > {} makes it {} for coordinates and {} for matrices, for the finished part (Settings > Precision and checks)",
+                        Action::RoundAll.label(),
+                        p.coords,
+                        p.matrix
+                    );
+                    (format!("{} decimals", b.coords), tip)
+                };
+                ui.label(RichText::new(text).weak()).on_hover_text(tip);
                 ui.separator();
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     let fresh = self.status_time.elapsed().as_secs() < 8;

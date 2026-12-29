@@ -589,7 +589,8 @@ pub fn unify(doc: &Document, scope: Scope, fixed: &[V3], tolerance: f64, p: Prec
     }
     // Where the nearest point that stays put is, for the vertices near one.
     // One that only differs by the rounding of the file is there already.
-    let rounding = 0.5 * 0.1f64.powi(p.coords as i32) * 3f64.sqrt() + 1e-9;
+    // One with few decimals is so to the finished part's four.
+    let rounding = |v: &Vertex| 0.5 * 0.1f64.powi(v.max_decimals().max(4).min(p.coords) as i32) * 3f64.sqrt() + 1e-9;
     let mut near: HashMap<Vertex, (f64, Vertex)> = HashMap::new();
     let mut offer = |q: V3, to: Option<Vertex>| {
         let c = cell_of(q);
@@ -600,7 +601,7 @@ pub fn unify(doc: &Document, scope: Scope, fixed: &[V3], tolerance: f64, p: Prec
                         let v = verts[i];
                         let d = len(sub(v.f(), q));
                         if d <= tolerance && near.get(&v).is_none_or(|n| d < n.0) {
-                            let there = to.is_none() && d <= rounding;
+                            let there = to.is_none() && d <= rounding(&v);
                             near.insert(v, (d, if there { v } else { to.unwrap_or_else(|| new_vertex(q, p.coords)) }));
                         }
                     }

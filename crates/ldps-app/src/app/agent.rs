@@ -491,8 +491,17 @@ impl App {
         }
         self.sel.lines.extend(lines.iter().map(|l| l - 1));
         for v in vertices {
-            let d = |x: f64| ldps_core::Dec::from_f64(x, 6).ok_or("not a number");
-            let v = ldps_core::model::Vertex::new(d(v[0])?, d(v[1])?, d(v[2])?);
+            let places = self.building().coords.max(6);
+            let d = |x: f64| ldps_core::Dec::from_f64(x, places).ok_or("not a number");
+            let mut v = ldps_core::model::Vertex::new(d(v[0])?, d(v[1])?, d(v[2])?);
+            // Given with fewer decimals than it has: the one that is there.
+            if !self.vertices().contains(&v) {
+                let near = |x: &ldps_core::model::Vertex| (0..3).all(|k| (x.f()[k] - v.f()[k]).abs() < 1e-4);
+                let there = self.vertices().iter().find(|x| near(x)).copied();
+                if let Some(x) = there.or_else(|| self.sub_vertices().iter().map(|(x, _)| *x).find(|x| near(x))) {
+                    v = x;
+                }
+            }
             if !self.sel.verts.contains(&v) {
                 self.sel.verts.push(v);
             }

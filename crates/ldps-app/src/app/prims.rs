@@ -137,6 +137,8 @@ impl App {
             .iter()
             .map(|p| (dot(v3(*p, centre, |a, b| a - b), v3(*p, centre, |a, b| a - b)).sqrt() - radius).abs())
             .fold(0.0, f64::max);
+        // Points right on a circle give it exactly; rounded ones do not.
+        let k = 10f64.powi(if off < 1e-7 { self.building().coords } else { 4 } as i32);
         let s = &mut self.panes.prims.shape;
         // Snap the axis to X, Y or Z when it is one; keep its sign if it matches.
         let mut axis = AXES.iter().map(|a| a.1).find(|a| dot(*a, normal) > 0.9999).unwrap_or(normal);
@@ -153,10 +155,10 @@ impl App {
             (0..n).map(|i| (i, (angles[(i + 1) % n] - angles[i]).rem_euclid(360.0))).max_by(|a, b| a.1.partial_cmp(&b.1).unwrap()).unwrap();
         // Points spread evenly all the way round make a full circle.
         let full = gap <= 360.0 / n as f64 + 1e-6 && n >= 8;
-        s.centre = centre.map(|c| (c * 1e4).round() / 1e4);
+        s.centre = centre.map(|c| (c * k).round() / k);
         s.axis = axis;
         s.start_dir = start_dir;
-        s.outer = (radius * 1e4).round() / 1e4;
+        s.outer = (radius * k).round() / k;
         if s.family.has_inner() && s.inner >= s.outer {
             s.inner = 0.0;
         }
@@ -209,7 +211,7 @@ impl App {
         let Some(Ok(r)) = &self.panes.prims.result else { return };
         let colour = self.panes.prims.colour.trim().to_string();
         let lines: Vec<String> =
-            r.lines.iter().map(|l| l.line(if colour.is_empty() { "16" } else { &colour }, self.config.precision)).collect();
+            r.lines.iter().map(|l| l.line(if colour.is_empty() { "16" } else { &colour }, self.building())).collect();
         let at = self.sel.lines.iter().next_back().map_or(self.doc.lines.len(), |l| l + 1).min(self.doc.lines.len());
         let n = lines.len();
         let edit = TextEdit { line: at, remove: 0, insert: lines };
@@ -220,7 +222,8 @@ impl App {
     }
 
     pub(super) fn prims_pane(&mut self, ui: &mut egui::Ui) {
-        let drag = |ui: &mut egui::Ui, v: &mut f64, speed: f64| ui.add(egui::DragValue::new(v).speed(speed).max_decimals(4)).changed();
+        let places = self.building().coords.max(4) as usize;
+        let drag = |ui: &mut egui::Ui, v: &mut f64, speed: f64| ui.add(egui::DragValue::new(v).speed(speed).max_decimals(places)).changed();
         ui.horizontal_wrapped(|ui| {
             if ui.button("From selection").on_hover_text("Centre, radius, axis and arc from the selected vertices or lines").clicked() {
                 self.prims_from_selection();
@@ -314,7 +317,7 @@ impl App {
             Some(Ok(r)) => {
                 let colour = self.panes.prims.colour.clone();
                 for l in &r.lines {
-                    ui.label(RichText::new(l.line(&colour, self.config.precision)).monospace().size(11.0));
+                    ui.label(RichText::new(l.line(&colour, self.building())).monospace().size(11.0));
                 }
                 for n in &r.notes {
                     ui.label(RichText::new(n).color(ui.visuals().warn_fg_color));

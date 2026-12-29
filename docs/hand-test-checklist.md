@@ -324,3 +324,7 @@ the line says (a screenshot helps), and I fix it.
     lines in the Selection panel: its text line starts with 5 and it stays selected.
     Edge lines there turns it back. A line on the outer border stays an edge line,
     and the status bar says why.
+119. Turn a face by 7 degrees: its numbers get up to 10 decimals, and Problems has one
+    warning with Round the part. That rounds to 4 decimals and says whether there are
+    new problems; Undo brings the decimals back. Review lists each line instead.
+    Dragging a vertex by hand gives 4 decimals at most.

@@ -254,6 +254,9 @@ pub struct Settings {
     pub pick_radius: f32,
 
     // Precision and checks
+    /// Decimals new numbers get while a part is built (coordinates and matrices).
+    pub build_decimals: u32,
+    /// Decimals of a finished part, for rounding and the checks.
     pub coord_decimals: u32,
     pub matrix_decimals: u32,
     pub collinear_deg: f64,
@@ -346,6 +349,7 @@ impl Default for Settings {
             show_floor: true,
             vertex_marker_size: 4.0,
             pick_radius: 8.0,
+            build_decimals: 10,
             coord_decimals: 4,
             matrix_decimals: 5,
             collinear_deg: 0.025,

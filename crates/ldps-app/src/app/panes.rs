@@ -1076,7 +1076,8 @@ impl App {
         let of_sel = if has_sel { (0..self.issues.len()).filter(|&i| in_sel(self.issues[i].line)).count() } else { 0 };
         let shown: Vec<usize> = (0..self.issues.len())
             .filter(|&i| show_info || self.issues[i].severity > Severity::Info)
-            .filter(|&i| !only_sel || in_sel(self.issues[i].line))
+            // The whole part's rounding shows whatever is selected.
+            .filter(|&i| !only_sel || self.issues[i].is_precision_sum() || in_sel(self.issues[i].line))
             .collect();
         (shown, has_sel, only_sel, of_sel)
     }

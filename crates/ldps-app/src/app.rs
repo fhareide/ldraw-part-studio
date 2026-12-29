@@ -748,8 +748,12 @@ impl App {
             if self.config.tjunctions {
                 let (points, lines) = self.tjunction_around();
                 let around = ldps_core::tjunction::Around { points: &points, lines: &lines };
-                self.issues.extend(ldps_core::tjunction::issues(&self.doc, around, self.config.precision.coords));
+                self.issues.extend(ldps_core::tjunction::issues(&self.doc, around, self.building().coords));
                 lap("t-junctions", &mut t);
+            }
+            // While building, they are one problem to see to at the end.
+            if !self.reviewing() && self.building() != self.config.precision {
+                ldps_core::check::sum_up_precision(&self.doc, &mut self.issues);
             }
             self.issues.sort_by_key(|i| (std::cmp::Reverse(i.severity), i.line));
             self.marks.clear();
@@ -823,7 +827,8 @@ impl App {
         for _ in 0..5 {
             let issues = self.issues.clone();
             let mut doc = self.doc.clone();
-            let n = apply_fixes(&mut doc, &issues, |i| i.severity > Severity::Info || i.code == "precision");
+            // Not the whole part's rounding, which is for when it is finished.
+            let n = apply_fixes(&mut doc, &issues, |i| (i.severity > Severity::Info || i.code == "precision") && !i.is_precision_sum());
             if n == 0 {
                 break;
             }
@@ -831,6 +836,38 @@ impl App {
             self.commit(doc.to_text(), "Fix all");
         }
         self.set_status(format!("Fix all: {total} fix(es) applied"));
+    }
+
+    /// The decimals new numbers get while the part is built: never fewer than
+    /// the finished part has.
+    pub(super) fn building(&self) -> Precision {
+        let (b, p) = (self.settings.build_decimals, self.config.precision);
+        Precision { coords: b.max(p.coords), matrix: b.max(p.matrix) }
+    }
+
+    /// Round the whole file, for a part that is finished, as one undo step
+    /// with the faces that collapse by it. Says how many problems that made.
+    pub(super) fn round_all(&mut self, p: Precision) {
+        if self.refuse_in_review() {
+            return;
+        }
+        let edits = round_document(&self.doc, p);
+        if edits.is_empty() {
+            return self.set_status(format!("Round: already at {} decimals (matrices {})", p.coords, p.matrix));
+        }
+        let problems = |a: &App| a.issues.iter().filter(|i| i.severity > Severity::Info && i.code != "precision").count();
+        let (before, version) = (problems(self), self.version);
+        let verts: Vec<_> = self.sel.verts.iter().map(|v| ldps_core::round::round_vertex(v, p.coords, ldps_core::round::ALL_AXES)).collect();
+        let tidied = self.commit_moved(&edits, "Round");
+        if self.version == version {
+            return; // Refused; the status says why.
+        }
+        self.follow_verts(verts, &tidied);
+        let more = match problems(self).saturating_sub(before) {
+            0 => "no new problems".to_string(),
+            n => format!("{n} new problem(s), see the Problems panel"),
+        };
+        self.set_status(format!("Rounded {} line(s) to {} decimals{tidied}; {more}", edits.len(), p.coords));
     }
 
     /// Insert a line after the cursor (or the selection), as one undo step.
@@ -1290,17 +1327,7 @@ impl App {
             Action::FixAll => self.fix_all(),
             Action::QuickFix => self.quick_fix(),
             Action::RoundSelection => self.round_selection(),
-            Action::RoundAll => {
-                let p = self.config.precision;
-                self.apply_doc_change(
-                    |d| {
-                        let e = round_document(d, p);
-                        d.apply(&e);
-                        e.len()
-                    },
-                    "Round",
-                );
-            }
+            Action::RoundAll => self.round_all(self.config.precision),
 
             Action::ResetLayout => self.dock.reset(),
             Action::FocusText => {
@@ -1562,6 +1589,10 @@ impl App {
         self.settings.workspace = ws;
         let _ = self.settings.save();
         self.put_down_tools();
+        // Too many decimals are listed line by line in Review only.
+        if self.building() != self.config.precision && !self.text.is_empty() {
+            self.rebuild();
+        }
     }
 
     /// In Review mode, put down whatever editing tool is in hand: a move,
