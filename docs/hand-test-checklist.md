@@ -328,3 +328,6 @@ the line says (a screenshot helps), and I fix it.
     warning with Round the part. That rounds to 4 decimals and says whether there are
     new problems; Undo brings the decimals back. Review lists each line instead.
     Dragging a vertex by hand gives 4 decimals at most.
+120. Over the text, open the rounding button and set Decimals to 2: Round the selection and
+    Round all numbers in the file there round to 2, and matrices still to 5. Back to 4
+    sets it back; Settings and Round the part never change.

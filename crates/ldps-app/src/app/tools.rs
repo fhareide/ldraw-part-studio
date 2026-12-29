@@ -195,6 +195,9 @@ pub struct ToolState {
     pub move_adjacent: bool,
     /// Which of X, Y and Z Round the selection works on.
     pub round_axes: [bool; 3],
+    /// Decimals for the coordinates when rounding from the text bar, in place
+    /// of those in the settings. Not saved.
+    pub round_places: Option<u32>,
     /// A click to handle on the next frame, after switching files: the
     /// point clicked (in the scene, as the view places the mesh), so it
     /// lands on the same spot however the view moved or the bar above it
@@ -280,6 +283,7 @@ impl Default for ToolState {
             scale_by: 1.0,
             move_adjacent: true,
             round_axes: [true; 3],
+            round_places: None,
             verts_cache: (u64::MAX, vec![]),
             select: Default::default(),
             bevel: Default::default(),

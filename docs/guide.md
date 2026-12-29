@@ -375,7 +375,8 @@ cargo run --release -p ldps-app -- path/to/part.dat
   selection; find and replace (Ctrl+F, Ctrl+H, match case, within the
   selected lines, Replace all); Round the selection (Alt+C) on the axes
   ticked, moving shared corners together and cutting float noise such as
-  `1.20000004`; Sort by line type or colour; move lines up and down
+  `1.20000004`, with a **Decimals** field to round to another number than the one in
+  Settings; Sort by line type or colour; move lines up and down
   (Alt+Up/Down); Flip, Inline, Split quads, To quads; Insert a history,
   keywords or subfile reference line after the cursor.
 
@@ -388,6 +389,10 @@ not add up. The Parts Tracker takes 5 at most, so a finished part must be rounde
   decimals, with a **Round the part** button. **Tools > Round all numbers** does the same.
   It rounds to 4 decimals (5 for matrices), as one undo step, with the faces that
   collapse by it removed, and says whether that made new problems, such as bent quads.
+- To round to fewer decimals, such as 2 for a flat pattern, open the rounding button over
+  the text and set **Decimals** there. It goes for that menu and for Round the selection
+  (Alt+C) until you choose **Back to 4** or close the program. The settings, Round the part
+  and Tools > Round all numbers stay as they are, and so do the decimals of matrices.
 - Saving never rounds. Review lists every line with too many decimals.
 - Coordinates and lengths are shown with the same decimals; angles with 4.
 - Moving, drawing on a plane square to an axis, turning and scaling by hand go in steps

@@ -852,17 +852,24 @@ impl App {
             return;
         }
         let edits = round_document(&self.doc, p);
+        self.round_with(&edits, p, ldps_core::round::ALL_AXES);
+    }
+
+    /// Commit edits that round, as one undo step, and say whether they made
+    /// new problems. The selected vertices follow.
+    fn round_with(&mut self, edits: &[ldps_core::model::TextEdit], p: Precision, axes: ldps_core::round::Axes) {
         if edits.is_empty() {
             return self.set_status(format!("Round: already at {} decimals (matrices {})", p.coords, p.matrix));
         }
         let problems = |a: &App| a.issues.iter().filter(|i| i.severity > Severity::Info && i.code != "precision").count();
         let (before, version) = (problems(self), self.version);
-        let verts: Vec<_> = self.sel.verts.iter().map(|v| ldps_core::round::round_vertex(v, p.coords, ldps_core::round::ALL_AXES)).collect();
-        let tidied = self.commit_moved(&edits, "Round");
+        let verts: Vec<_> = self.sel.verts.iter().map(|v| ldps_core::round::round_vertex(v, p.coords, axes)).collect();
+        let tidied = self.commit_moved(edits, "Round");
         if self.version == version {
             return; // Refused; the status says why.
         }
         self.follow_verts(verts, &tidied);
+        self.drop_gone_verts(); // Few decimals can bring two together.
         let more = match problems(self).saturating_sub(before) {
             0 => "no new problems".to_string(),
             n => format!("{n} new problem(s), see the Problems panel"),

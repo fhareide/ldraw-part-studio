@@ -85,6 +85,7 @@ impl App {
         let mut only = false;
         let mut go = None;
         let mut panel = false;
+        let mut round_file = false;
         let review = self.reviewing();
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
@@ -141,10 +142,24 @@ impl App {
                     }
                 });
                 let p = self.config.precision;
-                ui.label(egui::RichText::new(format!("To {} decimals, matrices {} (Settings)", p.coords, p.matrix)).weak());
+                ui.horizontal(|ui| {
+                    // Menus draw buttons bare; this must look like a field.
+                    let w = &mut ui.visuals_mut().widgets.inactive;
+                    w.weak_bg_fill = w.bg_fill;
+                    let mut places = self.tools.round_places.unwrap_or(p.coords);
+                    let label = ui.label("Decimals");
+                    let field = ui.add(egui::DragValue::new(&mut places).range(0..=8).speed(0.05)).labelled_by(label.id);
+                    if field.on_hover_text("For the coordinates, when rounding from here. The settings stay as they are.").changed() {
+                        self.tools.round_places = (places != p.coords).then_some(places);
+                    }
+                    if self.tools.round_places.is_some() && ui.small_button(format!("Back to {}", p.coords)).on_hover_text("The decimals in Settings").clicked() {
+                        self.tools.round_places = None;
+                    }
+                });
+                ui.label(egui::RichText::new(format!("Matrices to {} (Settings)", p.matrix)).weak());
                 ui.separator();
                 if ui.button("Round all numbers in the file").clicked() {
-                    act = Some(Action::RoundAll);
+                    round_file = true;
                     ui.close();
                 }
             });
@@ -197,6 +212,9 @@ impl App {
         }
         if let Some(a) = act {
             self.queue(a);
+        }
+        if round_file {
+            self.round_all(self.round_precision());
         }
         if let Some(by) = sort {
             self.sort_lines(by);

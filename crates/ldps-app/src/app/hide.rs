@@ -168,8 +168,11 @@ impl App {
 impl App {
     /// Round the selected vertices (and every corner of the selected lines)
     /// wherever they are used, and the selected subfile references, on the
-    /// axes ticked in the text bar. One undo step.
+    /// axes ticked and to the decimals set in the text bar. One undo step.
     pub(super) fn round_selection(&mut self) {
+        if self.refuse_in_review() {
+            return;
+        }
         let mut verts: std::collections::HashSet<ldps_core::model::Vertex> = self.sel.verts.iter().copied().collect();
         let mut refs = std::collections::HashSet::new();
         for &i in &self.sel.lines {
@@ -184,19 +187,16 @@ impl App {
         if verts.is_empty() && refs.is_empty() {
             return self.set_status("Round: select something first (Tools > Round all numbers does the whole file)");
         }
-        let (p, axes) = (self.config.precision, self.tools.round_axes);
+        let (p, axes) = (self.round_precision(), self.tools.round_axes);
         let edits = ldps_core::round::round_vertices(&self.doc, &verts, &refs, p, axes);
-        if edits.is_empty() {
-            return self.set_status(format!("Round: already at {} decimals (matrix {})", p.coords, p.matrix));
-        }
-        let n = edits.len();
-        let mut doc = self.doc.clone();
-        doc.apply(&edits);
-        // The selected vertices move with the rounding.
-        let moved: Vec<_> = self.sel.verts.iter().map(|v| ldps_core::round::round_vertex(v, p.coords, axes)).collect();
-        self.commit_doc(doc, "Round");
-        self.sel.verts = moved;
-        self.set_status(format!("Rounded {n} line(s) to {} decimals", p.coords));
+        self.round_with(&edits, p, axes);
+    }
+
+    /// What the text bar's rounding rounds to: the decimals given there, or
+    /// those of the settings. Matrices always go by the settings.
+    pub(super) fn round_precision(&self) -> ldps_core::round::Precision {
+        let p = self.config.precision;
+        ldps_core::round::Precision { coords: self.tools.round_places.unwrap_or(p.coords), ..p }
     }
 }
 

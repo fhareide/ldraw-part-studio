@@ -3964,3 +3964,45 @@ fn a_subfiles_point_is_not_shown_twice() {
     h.app.rebuild();
     assert_eq!(h.app.sub_vertices().len(), n - 1);
 }
+
+/// Issue 37.
+#[test]
+fn rounding_to_other_decimals_leaves_the_settings_alone() {
+    let text = "1 16 1.23456 0 0 0.333333 0 0 0 1 0 0 0 1 s\\none.dat\n3 16 0.126 0 0 10.4567 0 0 0 0 9.8765\n3 16 0.126 0 0 0.1264 0 0.0001 0 0 9.8765\n";
+    let mut h = Harness::new(text);
+    let settings = (h.app.settings.coord_decimals, h.app.config.precision);
+    assert_eq!(h.app.round_precision(), settings.1, "as in Settings until it is changed");
+    h.app.tools.round_places = Some(2);
+    // Only the selection. The point it shares moves in the other face too,
+    // and that face collapses.
+    h.app.sel.lines = [h.app.doc.lines.iter().position(|l| l.raw.contains("10.4567")).unwrap()].into();
+    add(&mut h, Action::RoundSelection);
+    assert!(h.body().iter().any(|l| l == "3 16 0.13 0 0 10.46 0 0 0 0 9.88"), "{:?}", h.body());
+    assert!(h.body()[0].contains("1.23456"), "not selected");
+    assert!(h.app.status.contains("to 2 decimals"), "{}", h.app.status);
+    h.app.undo();
+    // The whole file: the matrix goes by the settings, and the face that
+    // collapses goes, in the same undo step.
+    let before = h.app.text.clone();
+    let p = h.app.round_precision();
+    h.app.round_all(p);
+    assert_eq!(h.body(), ["1 16 1.23 0 0 0.33333 0 0 0 1 0 0 0 1 s\\none.dat", "3 16 0.13 0 0 10.46 0 0 0 0 9.88"]);
+    h.app.undo();
+    assert_eq!(h.app.text, before);
+    // Everything else still rounds as the settings say.
+    add(&mut h, Action::RoundAll);
+    assert!(h.body()[0].starts_with("1 16 1.2346 0 0 0.33333 "), "{:?}", h.body());
+    assert_eq!((h.app.settings.coord_decimals, h.app.config.precision), settings);
+}
+
+/// Points that few decimals bring together are selected once.
+#[test]
+fn rounding_joins_selected_points() {
+    let mut h = Harness::new("2 24 0.001 0 0 10 0 0\n2 24 0.002 0 0 0 10 0\n");
+    h.app.sel.verts = h.app.vertices().iter().copied().filter(|v| v.max_decimals() == 3).collect();
+    assert_eq!(h.app.sel.verts.len(), 2);
+    h.app.tools.round_places = Some(2);
+    add(&mut h, Action::RoundSelection);
+    assert_eq!(h.body(), ["2 24 0 0 0 10 0 0", "2 24 0 0 0 0 10 0"]);
+    assert_eq!(h.app.sel.verts.len(), 1);
+}
