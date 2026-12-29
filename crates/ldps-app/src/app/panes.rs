@@ -503,6 +503,21 @@ impl App {
                 if let Some(on) = usual {
                     ui.ctx().memory_mut(|m| m.options.input_options.surrender_focus_on = on);
                 }
+                // Selecting with the mouse past an edge: the text follows, faster
+                // the farther out the pointer is (issue 30).
+                let (held, pointer, dt) = ui.input(|i| (i.pointer.primary_down(), i.pointer.latest_pos(), i.stable_dt.min(0.1)));
+                if held && out.response.is_pointer_button_down_on() && let Some(pos) = pointer {
+                    let clip = ui.clip_rect();
+                    let past = |v: f32, r: egui::Rangef| if v < r.min { v - r.min } else if v > r.max { v - r.max } else { 0.0 };
+                    let (x, y) = (past(pos.x, clip.x_range()), past(pos.y, clip.y_range()));
+                    // One way at a time: down past the bottom must not drift sideways.
+                    let by = if y != 0.0 { egui::vec2(0.0, y) } else { egui::vec2(x, 0.0) };
+                    if by != egui::Vec2::ZERO {
+                        let step = by.normalized() * (60.0 + 8.0 * by.length()) * dt;
+                        ui.scroll_with_delta_animation(-step, egui::style::ScrollAnimation::none());
+                        ui.ctx().request_repaint();
+                    }
+                }
                 changed = out.response.changed();
                 cursor = out.cursor_range;
                 pressed = std::mem::take(&mut self.panes.margin_moved) || out.response.contains_pointer() && ui.input(|i| i.pointer.any_down() || i.pointer.any_released());
@@ -545,6 +560,12 @@ impl App {
                     }
                 }
                 let last_row = out.galley.rows.len().saturating_sub(1);
+                // Where to scroll for a row: its start, with the line type and
+                // the colour, not its middle (issue 31).
+                let row_start = |r: usize| {
+                    let g = out.galley.rows.get(r)?.rect().translate(out.galley_pos.to_vec2());
+                    Some(egui::Rect::from_x_y_ranges(gutter.left()..=gutter.left() + 1.0, g.y_range()))
+                };
                 // The margin with the line numbers: a click selects the line, a
                 // drag several, Shift+click up to there.
                 let margin = egui::Rect::from_x_y_ranges(gutter.left() + fold_w..=gutter.right(), out.response.rect.y_range());
@@ -568,9 +589,9 @@ impl App {
                     }
                     // Dragged past the top or bottom: the text follows.
                     if !ui.clip_rect().y_range().contains(pos.y)
-                        && let Some(g) = out.galley.rows.get(row)
+                        && let Some(r) = row_start(row)
                     {
-                        ui.scroll_to_rect(g.rect().translate(out.galley_pos.to_vec2()), None);
+                        ui.scroll_to_rect(r, None);
                     }
                     ui.ctx().request_repaint();
                 }
@@ -588,8 +609,7 @@ impl App {
                         let new = (start + at - line_char_range(shown, row).0).min(end);
                         self.text_select = Some((if page_select { range.secondary.index.0 } else { new }, new));
                         // A caret out of sight: go where it is now.
-                        let y = |r: usize| out.galley.rows.get(r).map(|g| g.rect().translate(out.galley_pos.to_vec2()));
-                        if let (Some(from), Some(to)) = (y(row), y(to))
+                        if let (Some(from), Some(to)) = (row_start(row), row_start(to))
                             && !clip.y_range().contains(from.center().y)
                         {
                             ui.scroll_to_rect_animation(to, Some(egui::Align::Center), egui::style::ScrollAnimation::none());
@@ -814,14 +834,20 @@ impl App {
                     ui.painter().rect(r.expand(1.0), 2.0, c.gamma_multiply(0.25), egui::Stroke::new(1.5, c), egui::StrokeKind::Outside);
                 }
                 if let Some((a, _, _)) = self.jump.take()
-                    && let Some(row) = out.galley.rows.get(to_row(&view, a))
+                    && let Some(mut r) = row_start(to_row(&view, a))
                 {
-                    let r = row.rect().translate(out.galley_pos.to_vec2());
+                    // A find match far along its line is what to show.
+                    if let Some((_, b)) = find_hit {
+                        let hit = out.galley.pos_from_cursor(CCursor::new(b)).translate(out.galley_pos.to_vec2());
+                        if r.y_range().contains(hit.center().y) {
+                            (r.min.x, r.max.x) = (hit.left(), hit.left() + 1.0);
+                        }
+                    }
                     ui.scroll_to_rect(r, Some(egui::Align::Center));
                 }
                 // A row of the shown text (one inside an unfolded subfile).
-                if let Some(row) = self.scroll_row.take().and_then(|r| out.galley.rows.get(r)) {
-                    ui.scroll_to_rect(row.rect().translate(out.galley_pos.to_vec2()), Some(egui::Align::Center));
+                if let Some(row) = self.scroll_row.take().and_then(row_start) {
+                    ui.scroll_to_rect(row, Some(egui::Align::Center));
                 }
             });
         });

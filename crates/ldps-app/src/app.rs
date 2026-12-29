@@ -506,19 +506,46 @@ impl App {
         path.is_some_and(|p| self.save_to(p))
     }
 
+    /// The text with the file name of `path` on its `Name:` line (a folder
+    /// such as `s\` stays): `None` when it is there already, when there is no
+    /// such line, or in a file that holds several.
+    fn text_named(&self, path: &std::path::Path) -> Option<String> {
+        if !self.doc.embedded_files().is_empty() {
+            return None;
+        }
+        let file = path.file_name()?.to_string_lossy();
+        let (line, name) = ldps_core::header::Header::read(&self.doc).name?;
+        let (folder, old) = name.trim().rfind(['\\', '/']).map_or(("", name.trim()), |i| name.trim().split_at(i + 1));
+        if old == file {
+            return None;
+        }
+        let mut doc = self.doc.clone();
+        doc.apply(&[ldps_core::model::TextEdit::replace(line, format!("0 Name: {folder}{file}"))]);
+        Some(doc.to_text())
+    }
+
     /// Write the file to `path`, which becomes its place.
     fn save_to(&mut self, path: PathBuf) -> bool {
+        // A new file name goes on the Name: line too, as an undo step.
+        let moved = !self.path.as_deref().is_some_and(|p| tabs::same_file(p, &path));
+        let in_library = self.library.as_deref().is_some_and(|l| l.entries().any(|(_, p)| p == path));
+        let renamed = if moved && !in_library { self.text_named(&path) } else { None };
+        let text = renamed.as_ref().unwrap_or(&self.text);
         let out = match self.eol {
-            Eol::CrLf => self.text.replace('\n', "\r\n"),
-            Eol::Lf => self.text.clone(),
+            Eol::CrLf => text.replace('\n', "\r\n"),
+            Eol::Lf => text.clone(),
         };
         match std::fs::write(&path, out) {
             Ok(()) => {
+                if let Some(text) = renamed {
+                    self.history.record(&self.text, "Name after Save as");
+                    self.text = text;
+                    self.last_text = self.text.clone();
+                }
                 self.saved_text = self.text.clone();
                 self.set_status(format!("Saved {}", path.display()));
                 // A library file saved somewhere else is the user's own copy.
-                let moved = !self.path.as_deref().is_some_and(|p| tabs::same_file(p, &path));
-                if moved && !self.library.as_deref().is_some_and(|l| l.entries().any(|(_, p)| p == path)) {
+                if moved && !in_library {
                     self.tabs.current_mut().locked = false;
                 }
                 if moved && self.path.is_some() {

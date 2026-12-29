@@ -53,8 +53,8 @@ pub struct GeoState {
 }
 
 /// The pairs of vertices that almost meet, and what they were found for: the
-/// file's version and the two distances.
-type NearCache = ((u64, [u64; 2]), Vec<[[f64; 3]; 2]>);
+/// file's version, the decimals in Settings and the two distances.
+type NearCache = ((u64, [u64; 3]), Vec<[[f64; 3]; 2]>);
 
 /// What subfiles draw: see [`Surroundings`].
 pub(super) struct SubGeometry {
@@ -72,7 +72,7 @@ impl SubGeometry {
 
 const SUB_OPTION: &str = "Also on open edges of subfiles";
 const SUB_HOVER: &str = "Shows where a subfile or primitive is not joined to anything: a gap, or a T-junction.";
-const NEAR_HOVER: &str = "Orange rings in the 3D view where two vertices are this close without being the same: farther apart than the Edger's \"Same vertex within\". The ends of one edge do not count.";
+const NEAR_HOVER: &str = "Orange rings in the 3D view where two vertices are this close without being the same. Gaps that come only from rounding to the decimals the part uses do not count. The ends of one edge do not count.";
 
 fn match_field(ui: &mut egui::Ui, v: &mut f64) -> bool {
     ui.add(egui::DragValue::new(v).range(0.0001..=0.1).speed(0.0002).max_decimals(4).suffix(" LDU"))
@@ -310,20 +310,31 @@ impl App {
         self.run_tool("Unificator", |app, scope| tools::unify(&app.doc, scope, &fixed, tol, p));
     }
 
-    /// Pairs of vertices that nearly meet: too far apart for the Edger to
-    /// match them, but closer than the distance set in Geometry tools.
+    /// Pairs of vertices that nearly meet: farther apart than rounding to the
+    /// decimals the file uses explains, but closer than the distance set in Geometry
+    /// tools. Not only those the Edger tells apart: a smaller gap is still one
+    /// that shows close up (issue 27).
     pub(super) fn near_misses(&mut self) -> &[[[f64; 3]; 2]] {
-        let key = (self.version, [self.geo.edger.match_dist, self.geo.near_miss].map(f64::to_bits));
+        let from = self.geo.edger.match_dist;
+        let key = (self.version, [f64::from(self.config.precision.coords), from, self.geo.near_miss].map(f64::to_bits));
         if self.geo.near_cache.as_ref().is_none_or(|c| c.0 != key) {
             let mut points: Vec<([f64; 3], Option<u32>)> = self.vertices().iter().map(|v| (v.f(), None)).collect();
             let from_ref = |s: u32| matches!(self.doc.lines.get(s as usize).map(|l| &l.kind), Some(Kind::Ref(_)));
             let mut seen = std::collections::HashSet::new();
             let corners = self.mesh.tris.iter().filter(|t| from_ref(t.source)).flat_map(|t| t.p.map(|p| (p, Some(t.source))));
             points.extend(corners.filter(|(p, s)| seen.insert((p.map(f64::to_bits), *s))));
-            let found = tools::near_misses(&self.doc, &points, self.geo.edger.match_dist, self.geo.near_miss);
+            let rounding = self.rounding();
+            let found = tools::near_misses(&self.doc, &points, rounding, from, self.geo.near_miss);
             self.geo.near_cache = Some((key, found));
         }
         &self.geo.near_cache.as_ref().unwrap().1
+    }
+
+    /// The most that rounding moves a coordinate, with as many decimals as
+    /// this file uses, up to those in Settings.
+    fn rounding(&mut self) -> f64 {
+        let used = self.vertices().iter().flat_map(|v| [v.x, v.y, v.z]).map(|d| d.decimals()).max().unwrap_or(0);
+        0.5 * 10f64.powi(-(used.min(self.config.precision.coords) as i32))
     }
 
     /// Mark the vertices that almost meet: the switch, and how many there are.
@@ -338,7 +349,7 @@ impl App {
         if self.settings.show_near_misses {
             ui.horizontal_wrapped(|ui| {
                 ui.label("Up to");
-                let from = self.geo.edger.match_dist;
+                let from = 0.0001;
                 ui.add(egui::DragValue::new(&mut self.geo.near_miss).range(from..=1.0).speed(0.001).max_decimals(4).suffix(" LDU")).on_hover_text(NEAR_HOVER);
             });
         }

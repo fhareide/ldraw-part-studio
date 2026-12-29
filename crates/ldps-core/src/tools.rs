@@ -605,11 +605,12 @@ pub fn unify(doc: &Document, scope: Scope, fixed: &[V3], tolerance: f64, p: Prec
     }
 }
 
-/// Pairs of vertices that nearly meet: at least `from` and at most `to`
-/// apart. Each vertex has a number for the subfile that draws it, or `None`
+/// Pairs of vertices that nearly meet: at most `to` apart, and at least
+/// `from`, or for the document's own vertices more than `rounding` in some
+/// coordinate (what rounding alone can do). Each vertex has a number for the subfile that draws it, or `None`
 /// for one of the document's own lines. Vertices of one subfile are not
 /// compared, nor the two ends of one of the document's own edges.
-pub fn near_misses(doc: &Document, points: &[(V3, Option<u32>)], from: f64, to: f64) -> Vec<[V3; 2]> {
+pub fn near_misses(doc: &Document, points: &[(V3, Option<u32>)], rounding: f64, from: f64, to: f64) -> Vec<[V3; 2]> {
     let cell = to.max(1e-9);
     let key = |p: V3| p.map(|v| (v / cell).floor() as i64);
     let mut grid: HashMap<[i64; 3], Vec<usize>> = HashMap::new();
@@ -622,7 +623,11 @@ pub fn near_misses(doc: &Document, points: &[(V3, Option<u32>)], from: f64, to: 
                     for &j in grid.get(&[c[0] + x, c[1] + y, c[2] + z]).into_iter().flatten() {
                         let (q, r) = points[j];
                         let d = len(sub(p, q));
-                        if d >= from * (1.0 - 1e-6) && d <= to && (o != r || o.is_none()) {
+                        // Two subfiles that differ a little: rounding in the
+                        // primitives, which nobody can mend here.
+                        let own = o.is_none() || r.is_none();
+                        let apart = d >= from * (1.0 - 1e-6) || own && (0..3).any(|k| (p[k] - q[k]).abs() > rounding * (1.0 + 1e-6));
+                        if apart && d <= to && (o != r || o.is_none()) {
                             out.push((j, i));
                         }
                     }
@@ -1323,10 +1328,12 @@ mod tests {
         let doc = Document::parse("2 24 0 0 0 0.005 0 0\n2 24 5 0 0 9 0 0\n");
         let own = |x: f64| ([x, 0.0, 0.0], None);
         let sub = |x: f64, s: u32| ([x, 0.0, 0.0], Some(s));
-        let find = |p: &[(V3, Option<u32>)]| near_misses(&doc, p, 0.001, 0.01).len();
+        let find = |p: &[(V3, Option<u32>)]| near_misses(&doc, p, 0.0005, 0.001, 0.01).len();
         assert_eq!(find(&[own(0.0), own(0.005)]), 0, "the two ends of an edge");
         assert_eq!(find(&[own(5.0), sub(5.004, 0)]), 1);
-        assert_eq!(find(&[own(5.0), sub(5.0004, 0)]), 0, "the same vertex");
+        assert_eq!(find(&[own(5.0), sub(5.0004, 0)]), 0, "rounding");
+        assert_eq!(find(&[own(5.0), sub(5.0006, 0)]), 1);
+        assert_eq!(find(&[sub(5.0, 1), sub(5.0006, 0)]), 0, "rounding in a primitive");
         assert_eq!(find(&[own(5.0), sub(5.02, 0)]), 0, "too far apart");
         assert_eq!(find(&[sub(5.0, 0), sub(5.004, 0)]), 0, "inside one subfile");
         assert_eq!(find(&[sub(5.0, 0), sub(5.004, 1)]), 1);

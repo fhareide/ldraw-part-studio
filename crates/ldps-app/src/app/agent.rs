@@ -594,19 +594,18 @@ impl App {
 
     fn agent_save(&mut self, file: Option<String>, replace: bool) -> Result<Value, String> {
         let old = self.path.clone();
-        match file {
+        let saved = match file {
             Some(f) => {
                 let p = PathBuf::from(&f);
                 if p.exists() && !replace && old.as_deref().is_none_or(|o| !tabs::same_file(o, &p)) {
                     return Err(format!("{f} is there already: replace to write over it"));
                 }
-                self.path = Some(p);
+                self.save_to(p)
             }
             None if old.is_none() => return Err("never saved: give a file".into()),
-            None => {}
-        }
-        if !self.save(false) {
-            self.path = old;
+            None => self.save(false),
+        };
+        if !saved {
             return Err(self.status.clone());
         }
         self.save_unfolded();

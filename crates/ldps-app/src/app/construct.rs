@@ -218,14 +218,31 @@ impl App {
             return;
         };
         let (lines, edits) = construct::extract_subfile(&self.doc, &sel, &name);
-        let first = *sel.iter().next().unwrap() as u32;
+        // Where the line that refers to the subfile goes.
+        let Some(at) = edits.iter().find(|e| !e.insert.is_empty()).map(|e| e.line) else {
+            self.status = "New subfile: nothing selected that can move".into();
+            return;
+        };
         let (author, license) = self.author();
         let title = self.doc_title();
         let text = construct::subfile_text(&name, &title, &author, &license, &lines);
+        let before = self.version;
         self.commit_edits(&edits, "Move to subfile");
+        if self.version == before {
+            return;
+        }
         let n = lines.len();
-        self.new_subfile_tab_behind(&name, path, text, Some(first));
+        self.new_subfile_tab_behind(&name, path, text, Some(at as u32));
+        self.select_new_refs(at, 1);
         self.status = format!("Moved {n} line(s) to {name}: save it with Save all");
+    }
+
+    /// Select the `n` new lines from `at` that refer to a subfile: the lines
+    /// selected before have moved into it, and others have their numbers.
+    fn select_new_refs(&mut self, at: usize, n: usize) {
+        self.sel = super::Selection { lines: (at..at + n).collect(), ..Default::default() };
+        self.cursor_line = at;
+        self.jump = Some((at, at, false));
     }
 
     /// The part's title, for a subpart's description.
@@ -267,12 +284,15 @@ impl App {
             self.status = format!("Symmetry split: no mirrored pairs of lines found across {} = {at}", ["X", "Y", "Z"][axis]);
             return;
         }
-        let first = s.edits.last().map(|e| e.line as u32);
+        let refs = s.edits.last().map(|e| (e.line, e.insert.len()));
         let (author, license) = self.author();
         let text = construct::subfile_text(&name, &self.doc_title(), &author, &license, &s.half);
         doc.apply(&s.edits);
         self.commit(doc.to_text(), "Symmetry split");
-        self.new_subfile_tab_behind(&name, path, text, first);
+        self.new_subfile_tab_behind(&name, path, text, refs.map(|r| r.0 as u32));
+        if let Some((at, n)) = refs {
+            self.select_new_refs(at, n);
+        }
         self.status = format!("{} (mirrored across {} = {at}): save it with Save all", s.summary, ["X", "Y", "Z"][axis]);
     }
 

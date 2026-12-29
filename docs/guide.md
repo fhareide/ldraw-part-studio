@@ -648,8 +648,10 @@ only new points.
   subfile draws, or (with Selection only) to one of a line that is not selected,
   move onto that one instead, as those cannot move.
 - **Mark vertices that almost meet** (under Unificator, or Overlays): orange rings
-  where two vertices are farther apart than the Edger's "Same vertex within" but
-  no more than a distance you choose (0.01 LDU).
+  where two vertices are no more than a distance you choose (0.01 LDU) apart without
+  being the same. Gaps that come only from rounding do not count: in a part written
+  with 4 decimals, up to 0.00005 LDU along each axis. Two subfiles count as meeting
+  within the Edger's "Same vertex within", as their own rounding cannot be mended here.
 - **Rectifier:** joins flat neighbouring triangles of the same colour into
   convex quads with the same winding, and removes the conditional line inside.
 - **Slice:** splits faces, edges and conditional lines along an X, Y or Z plane.

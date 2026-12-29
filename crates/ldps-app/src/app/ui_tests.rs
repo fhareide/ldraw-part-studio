@@ -3354,6 +3354,110 @@ fn every_panel_fits_a_narrow_sidebar() {
     assert!(bad.is_empty(), "{bad:?}");
 }
 
+/// Issue 27: a gap too small for the Edger to see still shows close up.
+#[test]
+fn vertices_that_almost_meet_show_however_close() {
+    let mut h = with_floor("near27");
+    let at = |x: &str| format!("1 16 0 0 5 1 0 0 0 1 0 0 0 1 s\\sub.dat\n3 16 {x} 40 5 80 40 5 80 80 5\n");
+    for (x, marks) in [("40.0001", 1), ("40.0008", 1), ("40.00005", 0), ("40", 0), ("40.02", 0), ("40.001", 1)] {
+        h.app.set_text(at(x), false);
+        h.app.rebuild();
+        assert_eq!(h.app.near_misses().len(), marks, "{x}");
+    }
+}
+
+/// Issue 35: lines of a new subfile end as those of other files, and what is
+/// selected afterwards is the line that refers to it.
+#[test]
+fn moving_to_a_new_subfile_selects_its_line_and_saves_clean_line_endings() {
+    let (mut app, path) = on_disk("newsub", "part.dat", "0 A\n0 Name: part.dat\n0 BFC CERTIFY CCW\n\n3 4 0 0 0 1 0 0 0 1 0\n3 16 0 0 0 2 0 0 0 2 0\n3 16 0 0 0 3 0 0 0 3 0\n3 16 0 0 0 4 0 0 0 4 0\n");
+    app.sel.lines = [5, 6].into();
+    app.run(&egui::Context::default(), Action::MakeSubfile);
+    let lines: Vec<&str> = app.sel.lines.iter().map(|&l| app.doc.lines[l].raw.as_str()).collect();
+    assert_eq!(lines, ["1 16 0 0 0 1 0 0 0 1 0 0 0 1 s\\parts01.dat"], "{}", app.status);
+    let i = app.tabs.list.iter().position(|t| t.ref_name.is_some()).unwrap();
+    app.activate(i);
+    let to = path.with_file_name("parts01.dat");
+    assert!(app.save_to(to.clone()));
+    let bytes = std::fs::read(&to).unwrap();
+    let text = String::from_utf8(bytes).unwrap();
+    assert!(text.contains("3 16 0 0 0 2 0 0 0 2 0\r\n") && !text.contains("\r\r"), "{text:?}");
+    assert!(text.contains("0 Name: s\\parts01.dat\r\n"), "{text:?}");
+}
+
+/// Issue 34.
+#[test]
+fn save_as_puts_the_new_file_name_on_the_name_line() {
+    let (mut app, path) = on_disk("rename", "old.dat", "0 A\n0 Name: s\\old.dat\n3 16 0 0 0 1 0 0 0 1 0\n");
+    let new = path.with_file_name("New one.dat");
+    assert!(app.save_to(new.clone()));
+    assert!(std::fs::read_to_string(&new).unwrap().contains("0 Name: s\\New one.dat\n"));
+    assert!(app.text.contains("0 Name: s\\New one.dat\n") && !app.dirty());
+    assert!(std::fs::read_to_string(&path).unwrap().contains("old.dat"), "the old file stays as it was");
+    app.undo();
+    assert!(app.text.contains("0 Name: s\\old.dat\n") && app.dirty(), "one undo step");
+    // An ordinary save leaves the line alone.
+    assert!(app.save_to(new.clone()));
+    assert!(app.text.contains("0 Name: s\\old.dat\n"));
+    // A file holding several has a name for each.
+    app.set_text("0 FILE a.ldr\n0 A\n0 Name: a.ldr\n0 FILE b.ldr\n0 B\n0 Name: b.ldr\n".into(), false);
+    let mpd = path.with_file_name("all.mpd");
+    assert!(app.save_to(mpd));
+    assert!(app.text.contains("0 Name: a.ldr"));
+}
+
+/// Issue 30: selecting with the mouse past the top or bottom of the text.
+#[test]
+fn selecting_text_past_the_edge_scrolls() {
+    let mut t = TextPane::new(200);
+    let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    let at = |t: &TextPane, row: usize| t.number(row) + egui::vec2(40.0, 0.0);
+    t.app.jump = Some((100, 100, false));
+    for _ in 0..40 {
+        t.frame(vec![], Modifiers::NONE);
+    }
+    for (dy, up) in [(-30.0, true), (330.0, false)] {
+        let top = t.top_row();
+        assert!(top > 20 && top < 150, "{top}");
+        let from = top + 4;
+        let p = at(&t, from);
+        t.frame(vec![Event::PointerMoved(p)], Modifiers::NONE);
+        t.frame(vec![button(p, true)], Modifiers::NONE);
+        let out = pos2(p.x, dy);
+        t.frame(vec![Event::PointerMoved(out)], Modifiers::NONE);
+        // Held still there: it goes on.
+        for _ in 0..30 {
+            t.frame(vec![], Modifiers::NONE);
+        }
+        let now = t.top_row();
+        assert!(if up { now + 5 < top } else { now > top + 5 }, "from {top} to {now}");
+        let sel = t.selected();
+        assert!(sel.contains(&from) || sel.contains(&(from - 1)), "{sel:?}");
+        assert!(if up { sel[0] <= now + 1 } else { *sel.last().unwrap() >= now + 5 }, "{sel:?} at {now}");
+        t.frame(vec![button(out, false)], Modifiers::NONE);
+        for _ in 0..40 {
+            t.frame(vec![], Modifiers::NONE);
+        }
+    }
+}
+
+/// Issue 31: going to a line shows its start.
+#[test]
+fn going_to_a_long_line_shows_its_start() {
+    let mut t = TextPane::new(3);
+    let long = format!("0 {}\n", "word ".repeat(60));
+    t.app.set_text(long.repeat(80), true);
+    for row in [70, 5] {
+        t.app.jump = Some((row, row, false));
+        for _ in 0..60 {
+            t.frame(vec![], Modifiers::NONE);
+        }
+        let (_, at, clip) = t.app.agent.text.as_ref().unwrap();
+        assert!(at.x >= clip.left(), "the start is in view: {} {}", at.x, clip.left());
+        assert!((t.top_row()..t.top_row() + 25).contains(&row), "{row} {}", t.top_row());
+    }
+}
+
 /// Issue 21: vertices of the file and of a subfile that almost meet.
 #[test]
 fn near_misses_show_and_the_unificator_joins_them() {

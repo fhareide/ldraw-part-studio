@@ -200,6 +200,8 @@ impl App {
 
     /// Add a tab without switching to it.
     pub(super) fn push_tab_behind(&mut self, mut tab: Tab, path: Option<PathBuf>, text: String, eol: Eol) -> usize {
+        // In memory every line ends in \n alone: saving adds the \r (issue 35).
+        let text = if text.contains('\r') { text.replace("\r\n", "\n") } else { text };
         tab.stash = Some(Box::new(Stash {
             path,
             saved_text: text.clone(),

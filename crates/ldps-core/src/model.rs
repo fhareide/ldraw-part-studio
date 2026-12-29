@@ -317,7 +317,8 @@ impl Document {
         let crlf_judged = parts[..judged].iter().filter(|p| p.ends_with('\r')).count();
         let eol = if crlf * 2 > parts.len().max(1) { Eol::CrLf } else { Eol::Lf };
         let mixed_eol = crlf_judged != 0 && crlf_judged != judged;
-        let lines = parts.iter().enumerate().map(|(i, p)| parse(i, p.strip_suffix('\r').unwrap_or(p))).collect();
+        // More than one \r: 0.10.0 and older wrote new subfiles so (issue 35).
+        let lines = parts.iter().enumerate().map(|(i, p)| parse(i, p.trim_end_matches('\r'))).collect();
         Document { lines, eol, final_newline, had_bom, mixed_eol, not_utf8: false }
     }
 
@@ -397,6 +398,13 @@ pub fn normalize_name(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_doubled_carriage_return_is_read_as_one_line_ending() {
+        let d = Document::parse("0 a\r\r\n3 16 0 0 0 1 0 0 0 1 0\r\r\n");
+        assert_eq!((d.lines.len(), d.eol, d.lines[0].raw.as_str()), (2, Eol::CrLf, "0 a"));
+        assert_eq!(d.to_text(), "0 a\r\n3 16 0 0 0 1 0 0 0 1 0\r\n");
+    }
 
     const SAMPLE: &str = "0 Brick  2 x  4\r\n0 Name: 3001.dat\r\n\r\n0 BFC CERTIFY CCW\r\n1 16 0 0 0 1 0 0 0 1 0 0 0 1 s\\3001s01.dat\r\n4 16 -40 0 -20 -40 24 -20 40 24 -20 40 0 -20\r\n2 24 0.5000 1 2 3 4 5\r\n0\r\n";
 

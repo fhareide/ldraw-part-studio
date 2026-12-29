@@ -304,3 +304,10 @@ the line says (a screenshot helps), and I fix it.
     round: the box says Worked out: minifig head, and the rounded top and bottom
     keep their shape. Choose Cylinder: axis Y and radius 13 show. Change Sides or
     Radius: the faces follow.
+110. In the text, press on a line and drag below the pane, and hold still: the text
+    keeps scrolling and selecting, faster farther out. The same upwards.
+111. Scroll the text far to the right, then click a face in 3D: its line shows from
+    the start. Find a word at the end of a long line: the word shows.
+112. Select some faces, Tools > Move selection to new subfile: the new type 1 line is
+    selected and nothing else. Save all: the subfile opens well in another editor.
+113. Save as under a new name: the Name: line has it, and Ctrl+Z takes it back.
