@@ -53,8 +53,13 @@ impl App {
             MergeAt::Average => "Merge at average",
         };
         let (edits, to) = merge_at(&self.doc, &self.sel.verts, at, self.config.precision);
-        self.commit_edits(&edits, label);
-        self.sel.verts = vec![to];
+        let before = self.version;
+        let tidied = self.commit_moved(&edits, label);
+        if self.version != before {
+            self.sel.verts = vec![to];
+            self.drop_gone_verts();
+            self.status += &tidied;
+        }
     }
 
     /// What subfiles draw, which own vertices can merge onto.
@@ -83,11 +88,14 @@ impl App {
         let limit = self.settings.merge_limit;
         let r = merge_nearest(&self.doc, &self.sel.verts, to, limit, &fixed, self.config.precision);
         let before = self.sel.verts.clone();
-        self.commit_edits(&r.edits, label);
+        let tidied = self.commit_moved(&r.edits, label);
         // The commit drops vertices that are gone; follow them instead.
         self.sel.verts = before.iter().map(|v| r.moved.get(v).copied().unwrap_or(*v)).collect();
         let mut seen = std::collections::HashSet::new();
         self.sel.verts.retain(|v| seen.insert(*v));
+        if !tidied.is_empty() {
+            self.drop_gone_verts();
+        }
         let mut status = format!("{label}: moved {} vertex(es)", r.moved.len());
         if r.split > 0 {
             status += &format!(", split {} line(s)", r.split);
@@ -96,6 +104,6 @@ impl App {
             let reach = if limit > 0.0 { format!("within {limit} LDU") } else { "at all".into() };
             status += &format!("; {} had nothing {reach}", r.stayed);
         }
-        self.status = status;
+        self.status = status + &tidied;
     }
 }

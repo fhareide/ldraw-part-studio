@@ -433,8 +433,12 @@ impl App {
         if keep && self.text != live.text {
             self.history.record(&live.text, "Move");
             self.last_text = self.text.clone();
+            let tidied = self.tidy_moved(&live.doc);
             self.rebuild();
-            self.status = "Move done".into();
+            if !tidied.is_empty() {
+                self.drop_gone_verts();
+            }
+            self.status = format!("Move done{tidied}");
         } else {
             self.text = live.text;
             self.sel.verts = live.verts;

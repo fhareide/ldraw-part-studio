@@ -18,6 +18,7 @@ use ldps_core::edit::{
 use ldps_core::mesh::Affine;
 use ldps_core::mesh::ray_triangle;
 use ldps_core::model::{Colour, Kind, Line, SubfileRef, TextEdit, Vertex};
+use ldps_core::tools::newly_collapsed;
 use ldps_core::{Dec, Document};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
@@ -70,6 +71,25 @@ impl Selection {
             None => self.verts.push(v),
         }
     }
+}
+
+/// Where these lines are after `edits`, without the deleted ones.
+fn lines_after(lines: &BTreeSet<usize>, edits: &[TextEdit]) -> BTreeSet<usize> {
+    let gone: BTreeSet<usize> = edits.iter().filter(|e| e.insert.is_empty()).map(|e| e.line).collect();
+    lines.iter().filter(|i| !gone.contains(i)).map(|&i| i - gone.range(..i).count()).collect()
+}
+
+/// What cleaning up collapsed lines did, for the end of a status.
+fn tidied(edits: &[TextEdit]) -> String {
+    let gone = edits.iter().filter(|e| e.insert.is_empty()).count();
+    let mut s = String::new();
+    if gone > 0 {
+        s += &format!("; {gone} collapsed line(s) removed");
+    }
+    if edits.len() > gone {
+        s += &format!("; {} quad(s) made triangles", edits.len() - gone);
+    }
+    s
 }
 
 /// The colours these lines use and how many use each, by number. Without 24
@@ -438,9 +458,65 @@ impl App {
         let Some(c) = centre(self.target_points(&t)) else { return };
         let xf = make(self.pivot_or(c));
         let edits = self.edits_for(&self.doc, &t, &xf);
-        self.commit_edits(&edits, label);
+        let before = self.sel.verts.clone();
+        let tidied = self.commit_moved(&edits, label);
         let places = self.config.precision.coords;
-        self.sel.verts = self.sel.verts.iter().map(|v| transform_vertex(v, &xf, places)).collect();
+        self.follow_verts(before.iter().map(|v| transform_vertex(v, &xf, places)).collect(), &tidied);
+    }
+
+    /// Commit edits that move vertices. Faces and lines that collapse because
+    /// of it are cleaned up in the same undo step. Returns what to add to the
+    /// status about that (empty when nothing collapsed).
+    pub(super) fn commit_moved(&mut self, edits: &[TextEdit], label: &str) -> String {
+        let mut doc = self.doc.clone();
+        doc.apply(edits);
+        let tidy = newly_collapsed(&self.doc, &doc);
+        if tidy.is_empty() {
+            self.commit_edits(edits, label);
+            return String::new();
+        }
+        doc.apply(&tidy);
+        let (version, lines) = (self.version, self.sel.lines.clone());
+        self.commit(doc.to_text(), label);
+        if self.version == version {
+            return String::new();
+        }
+        self.sel.lines = lines_after(&lines, &tidy);
+        self.status = format!("{label}: {} line(s) changed", edits.len());
+        tidied(&tidy)
+    }
+
+    /// The same for a move that was shown while dragging, when it ends: the
+    /// text is already changed, and its undo step recorded.
+    pub(super) fn tidy_moved(&mut self, base: &Document) -> String {
+        let tidy = newly_collapsed(base, &self.doc);
+        if tidy.is_empty() {
+            return String::new();
+        }
+        let mut doc = self.doc.clone();
+        doc.apply(&tidy);
+        self.text = doc.to_text();
+        self.last_text = self.text.clone();
+        let lines = lines_after(&self.sel.lines, &tidy);
+        self.rebuild_from(doc, false);
+        self.sel.lines = lines;
+        tidied(&tidy)
+    }
+
+    /// Select the vertices in their new places, and say what collapsed.
+    fn follow_verts(&mut self, verts: Vec<Vertex>, tidied: &str) {
+        self.sel.verts = verts;
+        if !tidied.is_empty() {
+            self.drop_gone_verts();
+            self.status += tidied;
+        }
+    }
+
+    /// Drop selected vertices that no line uses any more, and repeats.
+    pub(super) fn drop_gone_verts(&mut self) {
+        let mut there: HashSet<Vertex> = self.vertices().iter().copied().collect();
+        there.extend(self.sub_vertices().iter().map(|(v, _)| *v));
+        self.sel.verts.retain(|v| there.remove(v));
     }
 
     pub(super) fn commit_edits(&mut self, edits: &[TextEdit], label: &str) {
@@ -494,8 +570,9 @@ impl App {
             Vertex::new(snap_value(f[0], grid, places), snap_value(f[1], grid, places), snap_value(f[2], grid, places))
         };
         let edits = map_vertices(&self.doc, |v| set.contains(v).then(|| snap(v)));
-        self.commit_edits(&edits, "Snap to grid");
-        self.sel.verts = self.sel.verts.iter().map(snap).collect();
+        let before = self.sel.verts.clone();
+        let tidied = self.commit_moved(&edits, "Snap to grid");
+        self.follow_verts(before.iter().map(snap).collect(), &tidied);
     }
 
     pub(super) fn set_vertex(&mut self, to: [f64; 3]) {
@@ -509,11 +586,11 @@ impl App {
         let new = Vertex::new(d(to[0]), d(to[1]), d(to[2]));
         let edits = map_vertices(&self.doc, |v| (*v == from).then_some(new));
         let before = self.version;
-        self.commit_edits(&edits, "Set vertex");
+        let tidied = self.commit_moved(&edits, "Set vertex");
         // The old point is gone, and the selection with it; a refused edit
         // leaves both.
         if self.version != before {
-            self.sel.verts = vec![new];
+            self.follow_verts(vec![new], &tidied);
         }
     }
 
@@ -764,8 +841,12 @@ impl App {
                 let places = self.config.precision.coords;
                 self.sel.verts = self.sel.verts.iter().map(|v| transform_vertex(v, &g.xf, places)).collect();
             }
+            let tidied = self.tidy_moved(&g.base_doc);
             self.rebuild();
-            self.status = format!("{label} done");
+            if !tidied.is_empty() {
+                self.drop_gone_verts();
+            }
+            self.status = format!("{label} done{tidied}");
         } else {
             self.text = g.base_text;
             self.rebuild();

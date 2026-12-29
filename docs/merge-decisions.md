@@ -12,6 +12,6 @@ The Merge menu (M), as Blender's, with LDPE's merge variants. Asked
 | Nearest: targets | Vertex: any vertex not selected (helper vertices too). Edge: the nearest point on an edge line, a conditional line's end points, or a side of a triangle or quad. Face: the nearest point on a triangle or quad (inside it, or on its border). Edges and faces that use a selected vertex are not targets, since they move too. |
 | Subfile geometry | Counts as a target: an own vertex can merge onto a primitive's vertex, edge or face. The subfile itself never changes. |
 | Split | "To nearest edge and split it" splits every line of this file along that edge at the new point: an edge line or conditional line becomes two, a triangle two triangles, a quad x-y-z-w with the point p on x-y becomes the quad x-p-z-w and the triangle p-y-z (fewest lines; both stay flat and convex, winding kept). A subfile's edge is not split. No split when the point lands on an end of the edge. |
-| Collapsed faces | Left as they are, as the plain merge leaves them; the checker reports them. |
+| Collapsed faces | Cleaned up in the same undo step, for the plain merge and for moving and snapping too (issue 36): removed, or a quad made a triangle. Those already in the file stay for the checker. |
 | Rounding | The new point is rounded to the coordinate decimals, so a point on a face or edge can sit a rounding step off it. |
 | Not done | Merge to a face along a direction (LDPE). |

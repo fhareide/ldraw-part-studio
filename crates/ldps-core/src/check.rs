@@ -8,6 +8,7 @@ use crate::header::{Header, check_header};
 use crate::library::{Library, locate};
 use crate::model::{Colour, Document, Kind, Line, TextEdit, Vertex, format_kind, normalize_name};
 use crate::round::{Precision, round_line};
+use crate::tools::collapse;
 use serde::Serialize;
 use std::path::Path;
 
@@ -507,17 +508,14 @@ fn check_tri(i: usize, v: &[Vertex; 3], cfg: &CheckConfig, out: &mut Vec<Issue>)
 }
 
 fn check_quad(i: usize, l: &Line, v: &[Vertex; 4], cfg: &CheckConfig, out: &mut Vec<Issue>) {
-    let pairs = identical_pairs(v);
-    if !pairs.is_empty() {
-        let mut e = issue(i, Severity::Error, "identical-vertices", "quad has identical vertices");
-        // One repeated neighbour: the quad is really a triangle.
-        if let [(a, b)] = pairs.as_slice()
-            && (b - a == 1 || (*a == 0 && *b == 3))
-        {
-            let keep: Vec<Vertex> = (0..4).filter(|k| k != b).map(|k| v[k]).collect();
-            e = e.with_fix("Replace with a triangle", vec![TextEdit::replace(i, tri_text(l, keep.try_into().unwrap()))]);
-        }
-        out.push(e);
+    if !identical_pairs(v).is_empty() {
+        let e = issue(i, Severity::Error, "identical-vertices", "quad has identical vertices");
+        // One repeated neighbour: the quad is really a triangle. Otherwise
+        // it has no area.
+        out.push(match collapse(l.kind.clone()) {
+            Some(k) => e.with_fix("Replace with a triangle", vec![TextEdit::replace(i, format_kind(&l.colour_raw, &k))]),
+            None => e.with_fix("Delete the quad", vec![TextEdit::delete(i)]),
+        });
         return;
     }
     let f = vf(v);
@@ -828,6 +826,24 @@ mod tests {
         // Off that plane, or on the same side: it shows from some views.
         assert!(codes("5 24 0 0 0 1 0 0 0 1 0 0 -1 1").is_empty());
         assert!(codes("5 24 0 0 0 1 0 0 0 1 0 0 2 0").is_empty());
+    }
+
+    #[test]
+    fn every_face_with_identical_vertices_has_a_fix() {
+        for (line, fixed) in [
+            ("3 16 0 0 0 0 0 0 1 1 0", None),
+            ("4 4 0 0 0 0 0 0 1 0 0 1 1 0", Some("3 4 0 0 0 1 0 0 1 1 0")),
+            ("4 4 0 0 0 1 0 0 1 1 0 0 0 0", Some("3 4 0 0 0 1 0 0 1 1 0")),
+            // Opposite corners in one place, two pairs, three in one place.
+            ("4 16 0 0 0 1 0 0 0 0 0 0 1 0", None),
+            ("4 16 0 0 0 0 0 0 1 1 0 1 1 0", None),
+            ("4 16 0 0 0 0 0 0 0 0 0 1 1 0", None),
+        ] {
+            let issues = run(line);
+            assert_eq!(issues[0].code, "identical-vertices", "{line}");
+            let e = &issues[0].fix.as_ref().unwrap_or_else(|| panic!("no fix for {line}")).edits[0];
+            assert_eq!((e.remove, e.insert.first().map(String::as_str)), (1, fixed), "{line}");
+        }
     }
 
     #[test]

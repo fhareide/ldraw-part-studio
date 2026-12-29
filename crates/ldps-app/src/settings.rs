@@ -153,7 +153,7 @@ pub enum MouseScheme {
 }
 
 /// The current settings version, for `Settings::migrate`.
-const SETTINGS_VERSION: u32 = 5;
+const SETTINGS_VERSION: u32 = 6;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -176,6 +176,8 @@ pub struct Settings {
     #[serde(default)]
     pub version: u32,
     pub reopen_last_file: bool,
+    /// The file in front, for `reopen_last_file`; none after it is closed.
+    pub open_file: Option<PathBuf>,
     /// The mode last used, Build or Review: the window opens in it.
     pub workspace: crate::dock::Workspace,
     /// AI agents may reach the open window through `--mcp` (off by default).
@@ -297,6 +299,7 @@ impl Default for Settings {
             main_colour: 16,
             version: SETTINGS_VERSION,
             reopen_last_file: true,
+            open_file: None,
             workspace: Default::default(),
             allow_agents: false,
             autosave_minutes: 2,
@@ -426,6 +429,10 @@ impl Settings {
             // was changed by hand.
             let new = Settings::default();
             (self.cond_own_colour, self.cond_colour, self.cond_width) = (new.cond_own_colour, new.cond_colour, new.cond_width);
+        }
+        if self.version < 6 {
+            // Older versions reopened the newest recent file.
+            self.open_file = self.recent_files.first().cloned();
         }
         self.version = SETTINGS_VERSION;
     }

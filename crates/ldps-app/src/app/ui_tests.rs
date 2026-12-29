@@ -2334,7 +2334,8 @@ fn merge_at_last_selected_follows_the_picking_order() {
     h.click_with(h.at([40.0, 0.0, 0.0]), Modifiers::SHIFT);
     assert_eq!(h.app.sel.verts, vec![v(0.0, 0.0, 0.0), v(40.0, 0.0, 0.0)], "{}", h.app.status);
     add(&mut h, Action::MergeLast);
-    assert_eq!(h.body(), vec!["4 16 40 0 0 40 0 0 40 40 0 0 40 0"]);
+    assert_eq!(h.body(), vec!["3 16 40 0 0 40 40 0 0 40 0"], "the quad lost a corner");
+    assert!(h.app.status.contains("1 quad(s) made triangles"), "{}", h.app.status);
     assert_eq!(h.app.sel.verts, vec![v(40.0, 0.0, 0.0)]);
     h.app.undo();
     assert_eq!(h.body(), vec!["4 16 0 0 0 40 0 0 40 40 0 0 40 0"], "one undo step");
@@ -3781,4 +3782,85 @@ fn make_round_and_its_box() {
     assert!(radii(&h).iter().all(|r| (r - 13.5).abs() < 0.001), "{}", h.app.status);
     h.app.undo();
     assert_eq!(h.body().join("\n") + "\n", body);
+}
+
+/// A triangle with an edge line on its short side, and a triangle that was
+/// bad from the start.
+const TO_COLLAPSE: &str = "3 16 0 0 0 40 0 0 40 1 0\n2 24 40 0 0 40 1 0\n3 4 5 5 0 5 5 0 9 9 0\n4 16 40 1 0 60 1 0 60 40 0 40 40 0\n";
+
+#[test]
+fn merging_vertices_removes_what_collapsed_in_the_same_undo_step() {
+    let mut h = Harness::new(TO_COLLAPSE);
+    let before = h.body();
+    h.key(Key::Num1);
+    h.app.sel.verts = vec![v(40.0, 0.0, 0.0), v(40.0, 1.0, 0.0)];
+    add(&mut h, Action::Merge);
+    // The bad triangle in the file was not made here, so it stays.
+    assert_eq!(h.body(), vec!["3 4 5 5 0 5 5 0 9 9 0", "4 16 40 0 0 60 1 0 60 40 0 40 40 0"]);
+    assert!(h.app.status.contains("2 collapsed line(s) removed"), "{}", h.app.status);
+    assert_eq!(h.app.sel.verts, vec![v(40.0, 0.0, 0.0)]);
+    h.app.undo();
+    assert_eq!(h.body(), before, "one undo step");
+}
+
+#[test]
+fn moving_a_vertex_onto_another_removes_what_collapsed() {
+    let mut h = Harness::new(TO_COLLAPSE);
+    let before = h.body();
+    let after = vec!["3 4 5 5 0 5 5 0 9 9 0", "4 16 40 0 0 60 1 0 60 40 0 40 40 0"];
+    // Typed.
+    h.app.sel.verts = vec![v(40.0, 1.0, 0.0)];
+    h.app.set_vertex([40.0, 0.0, 0.0]);
+    assert_eq!(h.body(), after);
+    h.app.undo();
+    assert_eq!(h.body(), before);
+    // To the nearest vertex.
+    h.app.sel.verts = vec![v(40.0, 1.0, 0.0)];
+    add(&mut h, Action::MergeNearestVertex);
+    assert_eq!(h.body(), after);
+    h.app.undo();
+    // With G, the other vertex along Y by a typed length.
+    h.key(Key::Num1);
+    h.hover(h.at([40.0, 20.0, 0.0]));
+    h.app.sel.verts = vec![v(40.0, 0.0, 0.0)];
+    h.key(Key::G);
+    h.key(Key::Y);
+    h.key(Key::Num1);
+    h.key(Key::Enter);
+    assert_eq!(h.body(), vec!["3 4 5 5 0 5 5 0 9 9 0", "4 16 40 1 0 60 1 0 60 40 0 40 40 0"], "{}", h.app.status);
+    assert!(h.app.status.contains("collapsed"), "{}", h.app.status);
+    h.app.undo();
+    assert_eq!(h.body(), before, "one undo step");
+}
+
+#[test]
+fn the_selected_face_stays_selected_when_lines_before_it_collapse() {
+    let mut h = Harness::new("3 16 0 0 0 40 0 0 40 1 0\n4 16 40 1 0 60 1 0 60 40 0 40 40 0\n");
+    h.app.tools.move_adjacent = true;
+    let face = h.app.doc.lines.iter().position(|l| matches!(l.kind, ldps_core::model::Kind::Quad(_))).unwrap();
+    h.app.sel = Selection { lines: [face].into(), ..Default::default() };
+    h.app.apply_transform("Move", |_| ldps_core::mesh::Affine::translation([0.0, -1.0, 0.0]));
+    assert_eq!(h.body(), vec!["4 16 40 0 0 60 0 0 60 39 0 40 39 0"]);
+    assert_eq!(h.app.sel.lines, [face - 1].into());
+}
+
+#[test]
+fn only_a_file_still_open_at_quit_is_opened_again() {
+    let dir = std::env::temp_dir().join(format!("ldps-reopen-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (a, b) = (dir.join("a.dat"), dir.join("b.dat"));
+    for p in [&a, &b] {
+        std::fs::write(p, part(SQUARE)).unwrap();
+    }
+    let mut app = App::bare(Settings::default(), Keymap::default(), None, Dock::default(), None);
+    app.new_file();
+    app.open_in_tab(a.clone());
+    app.open_in_tab(b.clone());
+    assert_eq!(app.settings.open_file, Some(b));
+    app.close_tab();
+    assert_eq!(app.settings.open_file, Some(a), "b was closed");
+    app.close_tab();
+    assert_eq!(app.settings.open_file, None, "everything was closed");
+    assert_eq!(app.settings.recent_files.len(), 2, "still in the recent files");
+    std::fs::remove_dir_all(&dir).unwrap();
 }

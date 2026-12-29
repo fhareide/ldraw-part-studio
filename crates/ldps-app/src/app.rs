@@ -219,7 +219,7 @@ impl App {
         let dock = Dock::load(settings.workspace);
         let mut app = App::bare(settings, keymap, library, dock, cc.wgpu_render_state.clone());
         app.apply_settings(&cc.egui_ctx);
-        let reopen = app.settings.reopen_last_file.then(|| app.settings.recent_files.first().cloned()).flatten();
+        let reopen = app.settings.open_file.clone().filter(|_| app.settings.reopen_last_file);
         match files.first().cloned().or(reopen.filter(|p| ldps_core::files::is_file(p))) {
             Some(p) => app.open(p),
             None => app.new_file(),
@@ -485,7 +485,7 @@ impl App {
                 self.set_text(text, true);
                 self.viewport.reframe();
                 self.settings.add_recent(path.clone());
-                let _ = self.settings.save();
+                self.remember_open();
                 self.set_status(format!("Opened {}", path.display()));
             }
             Err(e) => self.set_status(format!("Could not open {}: {e}", path.display())),
@@ -553,7 +553,7 @@ impl App {
                 }
                 self.path = Some(path.clone());
                 self.settings.add_recent(path);
-                let _ = self.settings.save();
+                self.remember_open();
                 shell::clear_autosave(self.path.as_deref());
                 // Other tabs read this file from disk once it is closed.
                 self.cache.clear();
@@ -1616,7 +1616,7 @@ impl App {
         if self.allow_close || self.shell.close_now {
             self.update_on_close();
             self.dock.save_if_changed(true);
-            let _ = self.settings.save();
+            self.remember_open();
             if self.shell.close_now {
                 self.shell.close_now = false;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);

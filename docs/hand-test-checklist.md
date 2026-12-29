@@ -311,3 +311,8 @@ the line says (a screenshot helps), and I fix it.
 112. Select some faces, Tools > Move selection to new subfile: the new type 1 line is
     selected and nothing else. Save all: the subfile opens well in another editor.
 113. Save as under a new name: the Name: line has it, and Ctrl+Z takes it back.
+114. In vertex mode, select two neighbouring corners of a quad, M, At first: the quad
+    is a triangle, and the status bar says so. Ctrl+Z takes both back. The same
+    by dragging one corner onto the other with the gizmo.
+115. Open a file, close its tab, quit and start again: the program starts empty.
+    Quit with a file open: that file is there at the next start.

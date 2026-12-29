@@ -660,7 +660,7 @@ pub fn near_misses(doc: &Document, points: &[(V3, Option<u32>)], rounding: f64, 
 
 /// A line after its vertices moved: `None` if it has collapsed, a triangle if
 /// a quad lost one corner.
-fn collapse(kind: Kind) -> Option<Kind> {
+pub(crate) fn collapse(kind: Kind) -> Option<Kind> {
     match kind {
         Kind::Line([a, b]) | Kind::Cond([a, b, _, _]) if a == b => None,
         Kind::Tri([a, b, c]) if a == b || b == c || a == c => None,
@@ -680,6 +680,29 @@ fn collapse(kind: Kind) -> Option<Kind> {
         }
         k => Some(k),
     }
+}
+
+/// Clean up after vertices moved from `before` to `after`: lines that
+/// collapsed are deleted, and quads that lost one corner become triangles.
+/// Lines that were as bad in `before` stay, for the checks to report. The
+/// edits are for `after`.
+pub fn newly_collapsed(before: &Document, after: &Document) -> Vec<TextEdit> {
+    let bad = |doc: &Document| -> Vec<(usize, Option<Kind>)> {
+        let changed = |k: &Kind| Some(collapse(k.clone())).filter(|c| c.as_ref() != Some(k));
+        doc.lines.iter().enumerate().filter_map(|(i, l)| changed(&l.kind).map(|c| (i, c))).collect()
+    };
+    let now = bad(after);
+    if now.is_empty() {
+        return vec![];
+    }
+    let old: HashSet<&str> = bad(before).into_iter().map(|(i, _)| before.lines[i].raw.as_str()).collect();
+    now.into_iter()
+        .filter(|(i, _)| !old.contains(after.lines[*i].raw.as_str()))
+        .map(|(i, kind)| match kind {
+            Some(k) => TextEdit::replace(i, format_kind(&after.lines[i].colour_raw, &k)),
+            None => TextEdit::delete(i),
+        })
+        .collect()
 }
 
 // ---------------------------------------------------------------- rectifier

@@ -509,7 +509,12 @@ Every 3D edit is written back to the text as line edits and is one undo step
   edges and faces count as targets but never change. "To nearest edge and
   split it" also splits the faces and lines along that edge at the new
   point (a quad becomes a quad and a triangle), so no T-junction is left.
-  Faces that collapse are left for the checker. Each is one undo step.
+  Each is one undo step.
+- **Faces that collapse** because vertices were merged, moved or snapped onto
+  each other are cleaned up in the same undo step: triangles and lines with
+  no size are removed, and a quad that lost a corner becomes a triangle. The
+  status bar says how many. Such faces that were in the file already stay,
+  and the Problems panel lists them with a fix.
 - **Selection panel** (T shows and hides it, with the other tabs beside it):
   - what is selected, and how many lines use the selected vertices;
   - X, Y and Z of a vertex, or of the middle of several vertices, faces or
@@ -892,7 +897,7 @@ does not run (subfiles, references, old forms) follow LDPE's severities. See
 | --- | --- | --- |
 | `syntax` | error | |
 | `unknown-colour`, `edge-colour-on-face` | error | colour 16 for faces and subfiles |
-| `identical-vertices` | error | delete, or quad to triangle |
+| `identical-vertices` | error | delete, or quad to triangle (always has a fix) |
 | `collinear` | error | delete, or quad to triangle |
 | `bowtie` | error | reorder vertices |
 | `concave` | error | split into two triangles |

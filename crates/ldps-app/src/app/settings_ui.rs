@@ -794,7 +794,7 @@ impl SettingsUi {
         match page {
             Page::General => {
                 r.section("Start-up", |r| {
-                    r.switch("Reopen the last file", "Opens the file you had open last.", "startup start restore", &mut d.reopen_last_file);
+                    r.switch("Reopen the last file", "Opens the file that was open when you quit. If you closed it first, the program starts empty.", "startup start restore", &mut d.reopen_last_file);
                     let desc = "At start, at most once a day, asks GitHub if there is a newer version. Nothing else is sent.";
                     r.switch("Check for updates", desc, "new version release upgrade startup", &mut d.check_updates);
                 });
@@ -1078,8 +1078,10 @@ impl App {
         self.settings_ui.open = false;
         if done == Done::Save {
             let recent = std::mem::take(&mut self.settings.recent_files);
+            let open = self.settings.open_file.take();
             self.settings = self.settings_ui.draft.clone();
             self.settings.recent_files = recent;
+            self.settings.open_file = open;
             self.settings.other_libraries.retain(|p| !p.trim().is_empty());
             self.keymap = self.settings_ui.keymap.clone();
             self.apply_settings(ctx);

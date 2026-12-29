@@ -285,7 +285,7 @@ impl App {
                 let id = self.new_tab_id();
                 self.push_tab(Tab::new(id), Some(path.clone()), text, eol);
                 self.settings.add_recent(path.clone());
-                let _ = self.settings.save();
+                self.remember_open();
                 self.set_status(format!("Opened {}", path.display()));
             }
             Err(e) => self.set_status(format!("Could not open {}: {e}", path.display())),
@@ -418,6 +418,7 @@ impl App {
             let t = self.tabs.current_mut();
             *t = Tab::new(t.id);
             self.new_file();
+            self.remember_open();
             return;
         }
         // On to the nearest tab in the strip; a hidden one only if no other is left.
@@ -445,6 +446,16 @@ impl App {
             self.tabs.current_mut().instance_xf = None;
         }
         self.rebuild();
+        self.remember_open();
+    }
+
+    /// Note which file to open at the next start: the one in front, or
+    /// another open one if that has no file yet. None if all are closed.
+    pub(super) fn remember_open(&mut self) {
+        let front = std::iter::once(self.tabs.active);
+        let others = (0..self.tabs.list.len()).filter(|&i| !self.tabs.list[i].in_background);
+        self.settings.open_file = front.chain(others).find_map(|i| self.tab_path(i)).map(Path::to_path_buf);
+        let _ = self.settings.save();
     }
 
     pub(super) fn cycle_tab(&mut self, step: isize) {
