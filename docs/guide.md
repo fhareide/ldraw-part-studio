@@ -363,6 +363,26 @@ cargo run --release -p ldps-app -- path/to/part.dat
 - **Ctrl+R** puts a subfile reference after the caret's line, ready for the
   file name, as in LDPE. "Go to 3D view" is Ctrl+Shift+R.
 
+### Suggested files for type 1 lines
+
+Start a type 1 line and type a name or a description: `1 stud`, `1 16 4-4` or
+`1 16 brick 2 x 4`. A list opens under the caret with the parts, subparts and
+primitives that fit, from all your libraries, the files next to the part and the
+subfiles open in tabs. The primitives most used in official parts come first.
+
+- **Tab**, Shift+Tab and the arrow keys go through the list. The marked file is drawn in
+  the 3D view, lit up and seen through the part. The text does not change yet.
+- **Enter** or a click puts it in, as one undo step; **Esc** closes the list.
+- What is missing is filled in: colour 16, the position and a plain matrix. A colour or
+  position you typed is kept (`1 4 10 0 0 stud`), and in a whole line only the file name changes.
+- **Settings > Text editor > Place new parts at** is where a line without a position goes:
+  the 3D cursor (Shift+right-click in the 3D view puts it somewhere; it starts at 0,0,0)
+  or always 0,0,0. In a subfile unfolded in the part's text it is always 0,0,0.
+- `1 16 3001` may be a part or a position, so the list opens with nothing marked: press Tab
+  to take a file from it. Enter starts a new line as usual.
+- **Ctrl+Space** (Option+Space on a Mac) opens the list at any time, also for a file name
+  already there. **Suggest files while typing** in Settings turns off the rest.
+
 ### Hiding, commenting and the text bar
 
 - **Hide while working:** H hides the selection, Shift+H everything else,

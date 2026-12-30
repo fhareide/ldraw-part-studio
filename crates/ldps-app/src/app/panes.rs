@@ -1,6 +1,7 @@
 //! What each dockable panel shows.
 
 use super::App;
+use super::liblist::{self, LibKind};
 use crate::dock::Pane;
 use crate::editor::{Marks, Palette, layout_lines, line_char_range, line_of_char};
 use eframe::egui;
@@ -8,35 +9,7 @@ use egui::text::{CCursor, CCursorRange};
 use egui::{Color32, FontId, RichText};
 use ldps_core::Severity;
 use ldps_core::model::Colour;
-use std::path::Path;
-use std::sync::{Arc, Mutex};
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum LibKind {
-    Part,
-    Subpart,
-    Primitive,
-    Other,
-}
-
-impl LibKind {
-    fn label(self) -> &'static str {
-        match self {
-            LibKind::Part => "Parts",
-            LibKind::Subpart => "Subparts",
-            LibKind::Primitive => "Primitives",
-            LibKind::Other => "Other",
-        }
-    }
-}
-
-pub struct LibEntry {
-    pub name: String,
-    pub title: String,
-    pub kind: LibKind,
-    /// Lowercase name and title, for searching.
-    key: String,
-}
+use std::sync::Arc;
 
 #[derive(Default)]
 pub struct PaneState {
@@ -45,10 +18,15 @@ pub struct PaneState {
     pub reset_layout: bool,
     lib_search: String,
     lib_kind: Option<LibKind>,
-    /// Filled in the background the first time the panel is shown.
-    lib_entries: Option<Arc<Mutex<Option<Vec<LibEntry>>>>>,
-    /// The library the list is of.
-    lib_of: Option<Arc<ldps_core::Library>>,
+    /// The library's files with their titles, also for the names offered in the text.
+    pub(super) lib_list: liblist::LibList,
+    /// The names offered while a reference is typed.
+    pub(super) complete: Option<super::complete::Complete>,
+    /// The list was asked for with its shortcut.
+    pub(super) complete_ask: bool,
+    pub(super) own_files: super::complete::OwnFiles,
+    /// A new number for each mesh the list shows.
+    pub(super) ghosts: u64,
     lib_selected: Option<String>,
     lib_filtered: Vec<usize>,
     lib_filter_key: Option<(String, Option<LibKind>, usize)>,
@@ -141,28 +119,6 @@ pub(super) fn row_at_y(g: &egui::Galley, y: f32) -> usize {
     g.rows.partition_point(|r| r.rect().bottom() <= y)
 }
 
-fn kind_of(root: &Path, path: &Path) -> LibKind {
-    let rel = path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/").to_ascii_lowercase();
-    if rel.starts_with("p/") {
-        LibKind::Primitive
-    } else if rel.starts_with("parts/s/") {
-        LibKind::Subpart
-    } else if rel.starts_with("parts/") {
-        LibKind::Part
-    } else {
-        LibKind::Other
-    }
-}
-
-/// The first line of a file, without the `0 `.
-fn title_of(path: &Path) -> String {
-    let Ok(start) = ldps_core::files::read_start(path, 300) else { return String::new() };
-    let line = start.split(|b| *b == b'\n').next().unwrap_or_default();
-    let line = line.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(line);
-    let s = String::from_utf8_lossy(line);
-    s.trim().strip_prefix("0 ").unwrap_or(s.trim()).trim().to_string()
-}
-
 #[cfg(test)]
 thread_local! {
     /// Milliseconds spent in each pane, for the perf test.
@@ -233,6 +189,9 @@ impl App {
         // Comparing primitive finds: their lines lit, or the part as it would
         // be after replacing them (only looked at: no editing in it).
         let compare = self.compare_view();
+        let ghost = self.panes.complete.as_ref().and_then(|c| c.ghost.clone());
+        let offered = ghost.is_some();
+        self.viewport.ghost = ghost.filter(|_| compare.is_none());
         if let Some((after, version, lines)) = &compare {
             self.viewport.copies_only = false;
             copies.clear();
@@ -245,7 +204,13 @@ impl App {
                 return;
             }
         }
-        let view = self.viewport.ui(ui, &rs, &self.mesh, self.version, &selected, &copies);
+        // The line being typed, drawn as the name marked in the list instead.
+        let without = self.panes.complete.as_ref().filter(|_| offered).and_then(|c| c.without.as_ref());
+        let (mesh, version) = without.map_or((&self.mesh, self.version), |(v, m)| (m, *v));
+        if offered {
+            selected.clear();
+        }
+        let view = self.viewport.ui(ui, &rs, mesh, version, &selected, &copies);
         self.agent.view = Some((view.view_proj, view.rect));
         self.view_interaction(ui, &view);
         self.tool_column(ui, view.rect);
@@ -352,6 +317,7 @@ impl App {
             // The cursor moved: the next frame picks the lines up from it.
             self.last_cursor = None;
         }
+        let complete_key = self.complete_keys(ui.ctx(), id);
         let find_hit = self.find_hit_chars();
 
         let version = self.version;
@@ -439,6 +405,7 @@ impl App {
                 })
             });
         }
+        let pasted = ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))));
         let mut fold_line = None;
         let mut context_line = None;
         let mut open_line: Option<(Option<u64>, usize)> = None;
@@ -852,6 +819,9 @@ impl App {
             });
         });
 
+        // Where the caret is on screen, for the names offered there.
+        let caret_at = self.agent.text.as_ref().zip(cursor).map(|((g, pos, _), c)| g.pos_from_cursor(c.primary).translate(pos.to_vec2()));
+
         if let Some((row, line, at)) = colour_click {
             self.panes.colour_pop = Some(ColourPop { row, line, at, search: String::new(), opened: false });
         }
@@ -905,6 +875,10 @@ impl App {
                     self.last_text = self.text.clone();
                 }
             }
+        }
+        self.complete_follow(ui.ctx(), id, view.as_ref(), buf.as_deref(), cursor, caret_at, changed && !pasted);
+        if self.complete_ui(ui.ctx(), id, complete_key, view.as_ref(), buf.as_deref(), caret_at) {
+            return;
         }
         // The text cursor selects lines, but only when it moves, so a
         // selection made in 3D is not overwritten.
@@ -1182,30 +1156,7 @@ impl App {
             }
             return;
         };
-        if !self.panes.lib_of.as_ref().is_some_and(|l| Arc::ptr_eq(l, &lib)) {
-            self.panes.lib_of = Some(lib.clone());
-            self.panes.lib_filter_key = None;
-            let slot = Arc::new(Mutex::new(None));
-            self.panes.lib_entries = Some(slot.clone());
-            let ctx = ui.ctx().clone();
-            std::thread::spawn(move || {
-                let mut v: Vec<LibEntry> = lib
-                    .entries()
-                    .map(|(name, path)| {
-                        let title = title_of(path);
-                        let kind = kind_of(lib.source_of(path).map_or(&lib.root, |s| &s.root), path);
-                        let key = format!("{} {}", name.to_lowercase(), title.to_lowercase());
-                        LibEntry { name: name.to_string(), title, kind, key }
-                    })
-                    .collect();
-                v.sort_by(|a, b| a.name.cmp(&b.name));
-                *slot.lock().unwrap() = Some(v);
-                ctx.request_repaint();
-            });
-        }
-        let slot = self.panes.lib_entries.clone().unwrap();
-        let guard = slot.lock().unwrap();
-        let Some(entries) = guard.as_ref() else {
+        let Some(entries) = self.panes.lib_list.get(&lib, ui.ctx()) else {
             ui.horizontal(|ui| {
                 ui.spinner();
                 ui.label("Reading the library...");
@@ -1222,7 +1173,7 @@ impl App {
                 ui.selectable_value(&mut self.panes.lib_kind, Some(k), k.label());
             }
         });
-        let key = (self.panes.lib_search.to_lowercase(), self.panes.lib_kind, entries.len());
+        let key = (self.panes.lib_search.to_lowercase(), self.panes.lib_kind, Arc::as_ptr(&entries) as usize);
         if self.panes.lib_filter_key.as_ref() != Some(&key) {
             let words: Vec<&str> = key.0.split_whitespace().collect();
             self.panes.lib_filtered = (0..entries.len())
@@ -1255,9 +1206,8 @@ impl App {
                 }
             }
         });
-        drop(guard);
         if let Some(name) = insert {
-            self.insert_line(format!("1 16 0 0 0 1 0 0 0 1 0 0 0 1 {name}"), "Insert part");
+            self.insert_line(format!("1 16 0 0 0 1 0 0 0 1 0 0 0 1 {}", liblist::in_reference(&name)), "Insert part");
             self.set_status(format!("Inserted {name}"));
         }
     }
@@ -1477,35 +1427,46 @@ impl App {
         pick.map(|c| (row, c))
     }
 
-    /// Give a row of the text another colour number.
-    pub(super) fn set_row_colour(&mut self, view: Option<&super::inline::View>, shown: Option<&str>, row: usize, code: u32) {
-        if self.refuse_in_review() {
-            return;
-        }
-        let shown = shown.unwrap_or(&self.text).to_string();
-        let mut lines: Vec<String> = shown.split('\n').map(String::from).collect();
-        let Some(line) = lines.get_mut(row) else { return };
-        let Some(t) = colour_token(line) else { return };
-        let start: usize = line.chars().take(t.start).map(char::len_utf8).sum();
-        let end: usize = line.chars().take(t.end).map(char::len_utf8).sum();
-        line.replace_range(start..end, &code.to_string());
+    /// Give a row of the shown text another line, as one undo step. Returns
+    /// the shown text after it, or None when it was refused (the status says why).
+    pub(super) fn set_row(&mut self, view: Option<&super::inline::View>, shown: Option<&str>, row: usize, line: &str, label: &str, seg: Option<usize>) -> Option<String> {
+        let shown = shown.unwrap_or(&self.text);
+        let mut lines: Vec<&str> = shown.split('\n').collect();
+        *lines.get_mut(row)? = line;
         let new = lines.join("\n");
-        let name = self.colours.name(code).map(|n| n.replace('_', " ")).unwrap_or_else(|| ["Main colour", "Edge colour"][(code == 24) as usize].into());
         match view {
             Some(v) => {
-                if let super::inline::Applied::Refused(why) = self.apply_inline_edit(v, &new, None) {
+                if let super::inline::Applied::Refused(why) = self.apply_inline_edit(v, &new, seg) {
                     self.set_status(format!("Not changed: {why}"));
-                    return;
+                    return None;
                 }
             }
             None => {
-                self.text = new;
-                self.history.record(&self.last_text, "Colour");
+                self.text = new.clone();
+                self.history.record(&self.last_text, label);
                 self.rebuild();
                 self.last_text = self.text.clone();
             }
         }
         self.highlight_cache = None;
+        Some(new)
+    }
+
+    /// Give a row of the text another colour number.
+    pub(super) fn set_row_colour(&mut self, view: Option<&super::inline::View>, shown: Option<&str>, row: usize, code: u32) {
+        if self.refuse_in_review() {
+            return;
+        }
+        let Some(line) = shown.unwrap_or(&self.text).split('\n').nth(row) else { return };
+        let Some(t) = colour_token(line) else { return };
+        let mut line = line.to_string();
+        let start: usize = line.chars().take(t.start).map(char::len_utf8).sum();
+        let end: usize = line.chars().take(t.end).map(char::len_utf8).sum();
+        line.replace_range(start..end, &code.to_string());
+        let name = self.colours.name(code).map(|n| n.replace('_', " ")).unwrap_or_else(|| ["Main colour", "Edge colour"][(code == 24) as usize].into());
+        if self.set_row(view, shown, row, &line, "Colour", None).is_none() {
+            return;
+        }
         self.set_status(format!("Line {}: colour {code} {name}", row + 1));
     }
 }

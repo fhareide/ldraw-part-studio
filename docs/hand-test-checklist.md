@@ -334,3 +334,7 @@ the line says (a screenshot helps), and I fix it.
 121. The axis balls in the corner of the 3D view: a click turns smoothly to that side with
      the part in the middle, a second click to the opposite side, the house back to the
      slanted view. Dragging them turns the part, also upside down; middle-drag goes on from there.
+122. Type `1 16 stud` on an empty line: a list opens under it and the 3D view shows the marked
+     file. Tab and Shift+Tab change it in 3D only, Esc closes the list, Enter puts the file in
+     at the 3D cursor (or 0,0,0, by the setting) as one undo step. `1 16 3001` marks nothing
+     until Tab. Near the bottom of the window the list opens over the line.

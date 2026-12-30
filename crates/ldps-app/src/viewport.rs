@@ -325,6 +325,8 @@ struct Gpu {
     cond: Buf,
     sel_tris: Buf,
     sel_lines: Buf,
+    /// A mesh shown on top of the part (`Viewport::ghost`): its solid faces.
+    ghost: Buf,
     /// Face outlines drawn over shaded faces.
     face_wire: Buf,
     /// The floor grid, and what it was made for (mesh version, dark theme).
@@ -479,6 +481,11 @@ pub struct Viewport {
     /// The selection is of lines in the files of `copies` only (a subfile
     /// unfolded in the part's text), not of the file the mesh is built from.
     pub copies_only: bool,
+    /// Something drawn lit in the view that the part does not have (a file
+    /// offered while its name is typed), with a number for each new one.
+    pub ghost: Option<(u64, std::sync::Arc<Mesh>)>,
+    ghost_key: Option<u64>,
+    ghost_radius: f64,
     radius: f64,
     framed: bool,
     /// While orbiting: where the drag has taken the camera, before any Alt
@@ -698,6 +705,7 @@ impl Gpu {
             cond: Buf::empty(),
             sel_tris: Buf::empty(),
             sel_lines: Buf::empty(),
+            ghost: Buf::empty(),
             face_wire: Buf::empty(),
             floor: Buf::empty(),
             floor_key: (u64::MAX, false),
@@ -873,6 +881,9 @@ impl Default for Viewport {
             selection_key: (u64::MAX, vec![], vec![], false),
             lit: Default::default(),
             copies_only: false,
+            ghost: None,
+            ghost_key: None,
+            ghost_radius: 0.0,
             radius: 100.0,
             framed: false,
             orbit_raw: None,
@@ -1179,6 +1190,25 @@ impl Viewport {
             self.selection_key.0 = u64::MAX;
         }
 
+        let ghost_key = self.ghost.as_ref().map(|g| g.0);
+        if self.ghost_key != ghost_key {
+            self.ghost_key = ghost_key;
+            self.selection_key.0 = u64::MAX;
+            let ghost = self.ghost.as_ref().map(|g| &g.1);
+            let tris = ghost.map_or(vec![], |m| tri_vertices(m, &corner_normals(m, self.options.smooth), false, |i| m.tris[i].colour[3] == 255));
+            gpu.ghost.set(device, &tris, "offered faces");
+            self.ghost_radius = 0.0;
+            if let Some((lo, hi)) = ghost.and_then(|m| m.bounds()) {
+                let (lo, hi) = (DVec3::from(lo), DVec3::from(hi));
+                self.ghost_radius = (hi - lo).length() * 0.5 + ((lo + hi) * 0.5).length();
+                // An empty part: look at what it would get.
+                if !self.framed && mesh.bounds().is_none() {
+                    let (lo, hi) = to_scene(&self.model, lo, hi);
+                    self.camera.frame(lo, hi);
+                }
+            }
+        }
+
         // Highlight of the selected text lines.
         let key = (mesh_version, selection.to_vec(), copies.to_vec(), self.copies_only);
         if self.selection_key != key {
@@ -1191,9 +1221,9 @@ impl Viewport {
                 (!only && source != CONTEXT && selected.contains(&source)) || (copies.contains(&o.owner) && selected.contains(&o.line))
             };
             let flat = corner_normals(mesh, false);
-            let tris = tri_vertices(mesh, &flat, false, |i| self.lit[0].contains(&i) || hit(mesh.tris[i].source, mesh.tris[i].owner));
+            let mut tris = tri_vertices(mesh, &flat, false, |i| self.lit[0].contains(&i) || hit(mesh.tris[i].source, mesh.tris[i].owner));
             let hl = [255, 140, 20, 255];
-            let lines: Vec<LineInst> = mesh
+            let mut lines: Vec<LineInst> = mesh
                 .lines
                 .iter()
                 .enumerate()
@@ -1202,6 +1232,10 @@ impl Viewport {
                 .chain(mesh.conds.iter().enumerate().filter(|(i, c)| self.lit[2].contains(i) || hit(c.source, c.owner)).map(|(_, c)| [c.p[0], c.p[1]]))
                 .map(|p| LineInst::new(p, hl, HIGHLIGHT))
                 .collect();
+            if let Some((_, g)) = &self.ghost {
+                tris.extend(tri_vertices(g, &corner_normals(g, false), false, |_| true));
+                lines.extend(g.lines.iter().map(|l| LineInst::new(l.p, hl, HIGHLIGHT)));
+            }
             gpu.sel_tris.set(device, &tris, "highlight faces");
             gpu.sel_lines.set(device, &lines, "highlight lines");
         }
@@ -1254,7 +1288,7 @@ impl Viewport {
     fn zoom_at(&mut self, new: f64, rect: egui::Rect, pos: egui::Pos2, mesh: &Mesh) {
         let old = self.camera.distance;
         let aspect = rect.width() as f64 / rect.height().max(1.0) as f64;
-        let vp = self.camera.view_proj(aspect, scene_radius(&self.model, self.radius));
+        let vp = self.camera.view_proj(aspect, scene_radius(&self.model, self.radius.max(self.ghost_radius)));
         let (o, dir) = ray(&vp, rect, pos);
         let surface = || {
             let to_mesh = self.model.inverse();
@@ -1358,7 +1392,7 @@ impl Viewport {
         gpu.ensure_targets(device, size);
         let aspect = size[0] as f64 / size[1].max(1) as f64;
         // Everything below works in mesh coordinates: picking, the shader.
-        let vp = self.camera.view_proj(aspect, scene_radius(&self.model, self.radius)) * self.model;
+        let vp = self.camera.view_proj(aspect, scene_radius(&self.model, self.radius.max(self.ghost_radius))) * self.model;
         let to_mesh = self.model.inverse();
         let eye = to_mesh.transform_point3(self.camera.eye());
         let forward = to_mesh.transform_vector3(self.camera.target - self.camera.eye()).normalize();
@@ -1430,6 +1464,7 @@ impl Viewport {
                 }
                 if self.options.faces {
                     gpu.opaque.draw(&mut pass, &gpu.tri_opaque);
+                    gpu.ghost.draw(&mut pass, &gpu.tri_opaque);
                 }
             }
             // ... then the lines, tested against that depth at their middle

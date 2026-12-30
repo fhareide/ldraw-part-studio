@@ -28,7 +28,8 @@ macro_rules! actions {
                     Action::Measure | Action::FindTJunctions => false,
                     Action::New | Action::ImportObj | Action::ImportLego | Action::PrintInTex2ldraw => true,
                     Action::Undo | Action::Redo | Action::Cut | Action::Paste | Action::Delete | Action::Duplicate => true,
-                    Action::ToggleComment | Action::ReplaceText | Action::MoveLinesUp | Action::MoveLinesDown | Action::InsertReference => true,
+                    Action::ToggleComment | Action::ReplaceText | Action::MoveLinesUp | Action::MoveLinesDown => true,
+                    Action::InsertReference | Action::SuggestFiles => true,
                     Action::ToggleMoveAdjacent | Action::ToggleSnap => true,
                     _ => matches!(self.group(), "Geometry" | "Add" | "Merge" | "Snap" | "Tools"),
                 }
@@ -88,6 +89,8 @@ actions! {
     FindText: "Find in the text", "Edit", k(CMD, Key::F);
     ReplaceText: "Replace in the text", "Edit", k(CMD, Key::H);
     InsertReference: "Insert subfile reference", "Edit", k(CMD, Key::R);
+    // On a Mac, Cmd+Space is Spotlight.
+    SuggestFiles: "Suggest files for a type 1 line", "Edit", k(if cfg!(target_os = "macos") { ALT } else { CMD }, Key::Space);
     MoveLinesUp: "Move lines up", "Edit", k(ALT, Key::ArrowUp);
     MoveLinesDown: "Move lines down", "Edit", k(ALT, Key::ArrowDown);
     TakeColour: "Take colour from selection", "Edit", k(NONE, Key::C);

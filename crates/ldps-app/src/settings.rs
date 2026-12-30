@@ -196,6 +196,10 @@ pub struct Settings {
     pub editor_highlight_line: bool,
     /// Colour each x y z group, two soft colours in turn.
     pub editor_group_colours: bool,
+    /// List parts and primitives while a type 1 line is typed.
+    pub complete_refs: bool,
+    /// A reference typed without a position goes to the 3D cursor, else to 0,0,0.
+    pub complete_at_cursor: bool,
 
     // 3D view
     pub mouse: MouseScheme,
@@ -314,6 +318,8 @@ impl Default for Settings {
             editor_line_numbers: true,
             editor_highlight_line: true,
             editor_group_colours: true,
+            complete_refs: true,
+            complete_at_cursor: true,
             mouse: MouseScheme::MiddleOrbit,
             emulate_numpad: false,
             pivot_cursor: false,

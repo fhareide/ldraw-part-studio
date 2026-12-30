@@ -12,6 +12,7 @@
 mod bi_import;
 mod obj_import;
 mod clipboard;
+mod complete;
 mod bi_index;
 mod bi_pics;
 mod bi_window;
@@ -39,6 +40,7 @@ mod review;
 mod problems;
 mod inline;
 mod inner;
+mod liblist;
 pub mod render;
 mod select;
 mod selection_ui;
@@ -1046,6 +1048,7 @@ impl App {
             Action::HideOthers => self.hide_selection(true),
             Action::ShowAll => self.show_all(),
             Action::ToggleComment => self.toggle_comment(),
+            Action::SuggestFiles => self.ask_complete(ctx),
             Action::InsertReference => {
                 self.dock.show(Pane::Text);
                 self.insert_new_line(textbar::Insert::Reference);

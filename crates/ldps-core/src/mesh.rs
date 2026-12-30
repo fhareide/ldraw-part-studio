@@ -224,6 +224,20 @@ impl Mesh {
         b
     }
 
+    /// Moved as a whole.
+    pub fn transformed(mut self, xf: &Affine) -> Mesh {
+        move_mesh(&mut self, xf);
+        self
+    }
+
+    /// Add what another mesh draws (not its owners and copies).
+    pub fn append(&mut self, o: Mesh) {
+        self.tris.extend(o.tris);
+        self.lines.extend(o.lines);
+        self.conds.extend(o.conds);
+        self.outlines.extend(o.outlines);
+    }
+
     /// The nearest triangle hit by a ray: its source line and distance.
     pub fn pick(&self, origin: P3, dir: P3) -> Option<(u32, f64)> {
         let mut best: Option<(u32, f64)> = None;

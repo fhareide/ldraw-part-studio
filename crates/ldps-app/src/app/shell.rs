@@ -236,6 +236,7 @@ impl App {
                     self.menu_item(ui, a);
                 }
                 self.menu_item(ui, InsertReference);
+                self.menu_item(ui, SuggestFiles);
                 self.menu_item(ui, ToggleMoveAdjacent);
                 self.menu_item(ui, ToggleInline);
                 ui.separator();
