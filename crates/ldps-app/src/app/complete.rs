@@ -348,8 +348,22 @@ impl App {
         let i = self.tab_of(tab);
         // Never the file itself.
         let itself = self.tab_ref_name(i);
+        let q = liblist::query(&spot.query);
+        // `s\` is for the part's own subparts: only the folder `s` next to it.
+        let subparts = q.starts_with("s/");
+        // `p\` is for the primitives; the reference itself goes without it.
+        let (q, prims) = q.strip_prefix("p/").map_or((q.as_str(), false), |rest| (rest, true));
+        // A `\` is only ever in a name, never in a description ("Top/Side").
+        let by_name = !prims && (subparts || spot.query.contains('\\'));
+        let fits = |e: &LibEntry| liblist::rank(e, q).filter(|r| !by_name || r.0 <= BY_NAME);
+        let mut dir = self.dir_of(i);
+        if subparts && self.tabs.list[i].ref_name.is_none() && itself.as_deref().is_some_and(|n| n.starts_with("s/")) {
+            // A subpart opened by itself is in that folder.
+            dir = dir.and_then(|d| d.parent().map(Path::to_path_buf));
+        }
+        let beside = |p: &Path| dir.as_ref().is_some_and(|d| p.starts_with(d));
         let open: Vec<LibEntry> = (0..self.tabs.list.len())
-            .filter(|&k| k != i)
+            .filter(|&k| k != i && (!subparts || self.tab_path(k).is_none_or(beside)))
             .filter_map(|k| {
                 let first = match &self.tabs.list[k].stash {
                     Some(s) => s.text.lines().next().unwrap_or_default().to_string(),
@@ -358,22 +372,25 @@ impl App {
                 Some(LibEntry::new(&self.tab_ref_name(k)?, liblist::title_in(&first), LibKind::Own))
             })
             .collect();
-        let dir = self.dir_of(i);
+        let in_p = dir.as_ref().and_then(|d| d.file_name()).is_some_and(|n| n.eq_ignore_ascii_case("p"));
         let own = self.panes.own_files.get(dir.as_deref());
-        let q = liblist::query(&spot.query);
         let mut seen: HashSet<&str> = itself.as_deref().into_iter().collect();
         let mut found: Vec<(Rank, &LibEntry)> = vec![];
         // The user's own first: a reference finds those before the library's.
         for e in own.iter().chain(&open) {
-            if seen.insert(&e.name)
-                && let Some(r) = liblist::rank(e, &q)
+            if (!prims || in_p)
+                && seen.insert(&e.name)
+                && let Some(r) = fits(e)
             {
                 found.push((r, e));
             }
         }
         for e in files.iter().flat_map(|f| f.iter()) {
             if !seen.contains(e.name.as_str())
-                && let Some(r) = liblist::rank(e, &q)
+                && (!prims || e.kind == LibKind::Primitive)
+                && let Some(r) = fits(e)
+                // The part may itself be in the library's folder.
+                && (!subparts || self.library.as_ref().and_then(|l| l.resolve(&e.name)).is_some_and(beside))
             {
                 found.push((r, e));
             }
@@ -382,7 +399,7 @@ impl App {
         // and a whole name that is there already needs no help.
         if !spot.sure {
             found.retain(|(r, _)| r.0 <= BY_NAME);
-        } else if !asked && matches!(spot.before, Before::Full(_)) && found.iter().any(|(_, e)| e.name == q) {
+        } else if !asked && !prims && matches!(spot.before, Before::Full(_)) && found.iter().any(|(_, e)| e.name == q) {
             return (vec![], 0, false);
         }
         let total = found.len();
@@ -479,7 +496,12 @@ impl App {
                 egui::Frame::popup(ui.style()).inner_margin(egui::Margin::same(4)).show(ui, |ui| {
                     ui.set_width(width);
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    egui::ScrollArea::vertical().max_height(9.0 * ROW).auto_shrink([false, true]).show(ui, |ui| {
+                    let mut scroll = egui::ScrollArea::vertical().max_height(9.0 * ROW).auto_shrink([false, true]);
+                    if c.follow && c.marked.is_none_or(|m| m == 0) {
+                        // A new list starts at its top, wherever the last one was.
+                        scroll = scroll.vertical_scroll_offset(0.0);
+                    }
+                    scroll.show(ui, |ui| {
                         for (i, e) in c.hits.iter().enumerate() {
                             let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW), egui::Sense::click());
                             if c.follow && c.marked == Some(i) {
@@ -652,6 +674,16 @@ mod tests {
             self.app.text.lines().last().unwrap()
         }
 
+        /// What is offered for a line typed in the file `path`.
+        fn offered(&mut self, path: PathBuf, line: &str) -> Vec<String> {
+            self.app.set_text("0 Test\n".into(), true);
+            self.app.path = Some(path);
+            self.app.text_select = Some((7, 7));
+            self.frame(vec![]);
+            self.typed(line);
+            self.names().into_iter().map(str::to_string).collect()
+        }
+
         /// Where the marked file is drawn in 3D.
         fn drawn(&self) -> Option<([f64; 3], [f64; 3])> {
             self.app.panes.complete.as_ref()?.ghost.as_ref()?.1.bounds()
@@ -782,6 +814,45 @@ mod tests {
         t.app.ask_complete(&t.ctx.clone());
         t.frame(vec![]);
         assert!(t.app.panes.complete.is_none());
+    }
+
+    #[test]
+    fn subparts_by_folder_are_only_those_next_to_the_part() {
+        let mut t = Typist::new("subparts", "0 Test\n");
+        // Not saved: there is no folder, and the library's are not offered.
+        t.typed("1 16 s\\");
+        assert!(t.names().is_empty());
+        let mine = t.dir.join("mine");
+        std::fs::create_dir_all(mine.join("s")).unwrap();
+        for f in ["s/3001s02.dat", "s/other.dat", "stand.dat"] {
+            std::fs::write(mine.join(f), "0 Mine\n3 16 0 0 0 1 0 0 0 1 0\n").unwrap();
+        }
+        assert_eq!(t.offered(mine.join("test.dat"), "1 16 s\\"), ["s/other.dat", "s/3001s02.dat"]);
+        assert_eq!(t.offered(mine.join("test.dat"), "1 16 S\\30"), ["s/3001s02.dat"]);
+        // Without the folder, the library's are still found.
+        assert!(t.offered(mine.join("test.dat"), "1 16 3001s").contains(&"s/3001s01.dat".to_string()));
+        // From a subpart opened by itself: the others in its folder.
+        assert_eq!(t.offered(mine.join("s/other.dat"), "1 16 s\\"), ["s/3001s02.dat"]);
+        // A part in the library's own folder.
+        let parts = t.dir.join("parts");
+        assert_eq!(t.offered(parts.join("3001.dat"), "1 16 s\\"), ["s/3001s01.dat"]);
+    }
+
+    #[test]
+    fn a_folder_is_not_looked_for_in_descriptions() {
+        let mut t = Typist::new("folder", "0 Test\n");
+        let (mine, p) = (t.dir.join("mine/test.dat"), t.dir.join("p"));
+        std::fs::create_dir_all(t.dir.join("mine")).unwrap();
+        std::fs::write(t.dir.join("mine/holes.dat"), "0 Brick with Top/Side Holes\n").unwrap();
+        assert_eq!(t.offered(mine.clone(), "1 16 p\\"), ["stud.dat", "stud4.dat", "stud3.dat"]);
+        assert_eq!(t.offered(mine.clone(), "1 16 p\\tube"), ["stud4.dat"]);
+        t.key(Key::Enter, Modifiers::NONE);
+        assert_eq!(t.last(), "1 16 0 0 0 1 0 0 0 1 0 0 0 1 stud4.dat");
+        // Also when the whole name is there: the `p\\` has to go.
+        assert_eq!(t.offered(mine.clone(), "1 16 0 0 0 1 0 0 0 1 0 0 0 1 p\\stud.dat"), ["stud.dat"]);
+        assert!(t.offered(mine.clone(), "1 16 op\\").is_empty());
+        assert_eq!(t.offered(mine, "1 16 top/side"), ["holes.dat"]);
+        assert_eq!(t.offered(p.join("stud.dat"), "1 16 p\\stud4"), ["stud4.dat"]);
     }
 
     fn at_end(line: &str) -> Option<Spot> {

@@ -375,6 +375,10 @@ subfiles open in tabs. The primitives most used in official parts come first.
 - **Enter** or a click puts it in, as one undo step; **Esc** closes the list.
 - What is missing is filled in: colour 16, the position and a plain matrix. A colour or
   position you typed is kept (`1 4 10 0 0 stud`), and in a whole line only the file name changes.
+- `p\` lists only primitives, the most used first; `p\cylinder` searches in them. The file is
+  put in without the `p\`, as LDraw wants it. `48\` and `8\` list those folders.
+- `s\` lists only the subparts in the folder `s` next to the file you work on. Subparts of the
+  libraries are found by number or description, without `s\`.
 - **Settings > Text editor > Place new parts at** is where a line without a position goes:
   the 3D cursor (Shift+right-click in the 3D view puts it somewhere; it starts at 0,0,0)
   or always 0,0,0. In a subfile unfolded in the part's text it is always 0,0,0.
