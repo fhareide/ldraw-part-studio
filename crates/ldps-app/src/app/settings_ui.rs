@@ -582,7 +582,7 @@ fn view_page(r: &mut Rows, d: &mut Settings) {
         let desc = "How wide the perspective view sees. A small angle is flatter, like a photo from far away.";
         r.num("Field of view", desc, "camera angle fov lens perspective", &mut d.fov_deg, 10.0..=120.0, 0.2, "°");
         r.switch("Floor", "A grid of studs (20 LDU) under the part, with its X and Z axes.", "grid", &mut d.show_floor);
-        r.switch("Axis gizmo", "", "axes indicator xyz orientation", &mut d.show_axes);
+        r.switch("Axis balls", "", "axes indicator xyz orientation", &mut d.show_axes);
         let now = PartAround::ALL.iter().position(|a| *a == d.part_around).unwrap_or(1);
         let desc = "Also in the bar over the view while a subfile is edited.";
         if let Some(i) = r.choice("Part around a subfile", desc, "context fade hide solid see-through", &PartAround::ALL.map(|a| a.label()), now, 190.0) {

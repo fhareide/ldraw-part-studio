@@ -331,3 +331,6 @@ the line says (a screenshot helps), and I fix it.
 120. Over the text, open the rounding button and set Decimals to 2: Round the selection and
     Round all numbers in the file there round to 2, and matrices still to 5. Back to 4
     sets it back; Settings and Round the part never change.
+121. The axis balls in the corner of the 3D view: a click turns smoothly to that side with
+     the part in the middle, a second click to the opposite side, the house back to the
+     slanted view. Dragging them turns the part, also upside down; middle-drag goes on from there.

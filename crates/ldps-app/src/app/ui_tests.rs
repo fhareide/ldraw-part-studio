@@ -4006,3 +4006,42 @@ fn rounding_joins_selected_points() {
     assert_eq!(h.body(), ["2 24 0 0 0 10 0 0", "2 24 0 0 0 0 10 0"]);
     assert_eq!(h.app.sel.verts.len(), 1);
 }
+
+#[test]
+fn the_axis_balls_take_clicks_and_drags() {
+    let mut h = Harness::new(SQUARE);
+    let c = h.rect.right_top() + egui::vec2(-58.0, 58.0);
+    let settle = |h: &mut Harness| while h.app.viewport.step_turn(h.time + 1.0) {};
+    let deg = |r: f64| r.to_degrees().round();
+    // Looking from the front: X is at the right, up is -Y.
+    h.click(c + egui::vec2(36.0, 0.0));
+    settle(&mut h);
+    let v = h.app.viewport.camera;
+    assert_eq!((deg(v.yaw), deg(v.pitch)), (90.0, 0.0), "from the right");
+    assert!(v.target.distance(DVec3::new(20.0, 20.0, 0.0)) < 1e-9, "the part is in the middle: {:?}", v.target);
+    // (The picture in this test stays as seen from the front.)
+    h.click(c + egui::vec2(0.0, -36.0));
+    settle(&mut h);
+    assert_eq!(deg(h.app.viewport.camera.pitch), 90.0, "from the top");
+    // The house.
+    h.click(c + egui::vec2(43.0, -43.0));
+    settle(&mut h);
+    let v = h.app.viewport.camera;
+    assert_eq!((deg(v.yaw), deg(v.pitch), v.ortho), (-35.0, 30.0, false));
+    // A drag that starts on a ball turns the part, and is no click; nothing
+    // behind it is selected.
+    h.drag(c + egui::vec2(36.0, 0.0), c + egui::vec2(-4.0, 0.0));
+    let w = h.app.viewport.camera;
+    assert!(!h.app.viewport.step_turn(h.time + 1.0) && w.yaw > v.yaw + 0.5, "{} {}", v.yaw, w.yaw);
+    assert!((w.pitch - v.pitch).abs() < 1e-9);
+    assert!(h.app.sel.lines.is_empty() && h.app.sel.verts.is_empty());
+    // A small shake is still a click.
+    let ball = c + egui::vec2(-36.0, 0.0);
+    h.hover(ball);
+    h.button(PointerButton::Primary, true);
+    h.hover(ball + egui::vec2(1.0, 1.0));
+    assert!((h.app.viewport.camera.yaw - w.yaw).abs() < 1e-9);
+    h.button(PointerButton::Primary, false);
+    settle(&mut h);
+    assert_eq!(deg(h.app.viewport.camera.yaw).rem_euclid(360.0), 270.0, "from the left");
+}

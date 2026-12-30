@@ -173,6 +173,41 @@ impl Camera {
         }
     }
 
+    /// Upside down: past straight up or straight down.
+    pub fn flipped(&self) -> bool {
+        self.up.is_some_and(|u| u.y > 1e-6)
+    }
+
+    /// The angles counted on past straight up and straight down, where
+    /// `pitch` alone cannot say that the view is upside down.
+    fn angles_over(&self) -> (f64, f64) {
+        use std::f64::consts::PI;
+        if self.flipped() { (self.yaw + PI, PI - self.pitch) } else { (self.yaw, self.pitch) }
+    }
+
+    /// Look from these angles, where a pitch past a right angle is upside down.
+    fn look_from(&mut self, yaw: f64, pitch: f64) {
+        use std::f64::consts::PI;
+        let (sin, cos) = pitch.sin_cos();
+        if cos > -1e-9 {
+            (self.yaw, self.pitch, self.up) = (yaw, sin.asin(), None);
+        } else {
+            (self.yaw, self.pitch) = (yaw + PI, sin.asin());
+            self.up = Some(DVec3::new(-sin * yaw.sin(), -cos, sin * yaw.cos()));
+        }
+    }
+
+    /// Turn round the upright axis and up or down. Without a `stop` it goes on
+    /// past straight up and down; a view that is upside down already always does.
+    fn tilt(&mut self, yaw: f64, pitch: f64, stop: Option<f64>) {
+        let (y, p) = self.angles_over();
+        let p = match stop {
+            Some(s) if !self.flipped() => (p + pitch).clamp(-s, s),
+            _ => p + pitch,
+        };
+        self.look_from(y + yaw, p);
+    }
+
     /// Which way is up on screen (before it is made square to the view).
     /// Looking straight down (or up) it is the way the camera faced before it
     /// tilted: away from the viewer, level with the ground; otherwise -Y.
@@ -448,7 +483,35 @@ pub struct Viewport {
     framed: bool,
     /// While orbiting: where the drag has taken the camera, before any Alt
     /// snap to an axis view (only its angles and up count).
-    orbit_raw: Option<Camera>,
+    /// With 1, or -1 when the drag began upside down: sideways goes the other
+    /// way then, so the part follows the mouse.
+    orbit_raw: Option<(Camera, f64)>,
+    /// The same for a drag on the axis balls.
+    ball_side: f64,
+    /// The view is turning to another side.
+    turning: Option<Turning>,
+}
+
+/// A smooth turn of the view, the short way round.
+struct Turning {
+    /// When it began, on egui's clock.
+    start: f64,
+    /// Yaw, pitch (see `Camera::angles_over`) and roll at the start, and how
+    /// far the first two go.
+    from: (f64, f64, f64),
+    by: (f64, f64),
+    target: (DVec3, DVec3),
+    /// Ends as a view along an axis, orthographic if the settings say so.
+    axis: bool,
+    /// The camera as last placed: anything else that moves it ends the turn.
+    last: Camera,
+}
+
+/// How long the view takes to turn, in seconds: quick enough to follow.
+const TURN_TIME: f64 = 0.2;
+
+fn same_place(a: &Camera, b: &Camera) -> bool {
+    (a.yaw, a.pitch, a.up, a.target) == (b.yaw, b.pitch, b.up, b.target)
 }
 
 /// The view this frame, for the app to handle clicks, drags and overlays.
@@ -813,6 +876,8 @@ impl Default for Viewport {
             radius: 100.0,
             framed: false,
             orbit_raw: None,
+            ball_side: 1.0,
+            turning: None,
         }
     }
 }
@@ -843,11 +908,106 @@ impl Viewport {
             self.camera.turn(yaw, pitch);
         } else {
             let half = std::f64::consts::FRAC_PI_2;
-            self.camera.yaw += yaw;
-            self.camera.pitch = (self.camera.pitch + pitch).clamp(-half, half);
-            self.camera.up = None;
+            self.camera.tilt(if self.camera.flipped() { -yaw } else { yaw }, pitch, Some(half));
         }
         self.camera.leave_view_ortho();
+    }
+
+    /// A drag on the axis balls by this many points: turns the part, past the
+    /// top and the bottom too.
+    pub fn drag_balls(&mut self, d: egui::Vec2, starts: bool) {
+        if starts {
+            self.ball_side = if self.camera.flipped() { -1.0 } else { 1.0 };
+        }
+        if d == egui::Vec2::ZERO {
+            return;
+        }
+        let (dx, dy) = (d.x as f64 * 0.02, d.y as f64 * 0.02);
+        if self.options.free_orbit {
+            self.camera.turn(-dx, dy);
+        } else {
+            self.camera.tilt(-dx * self.ball_side, dy, None);
+        }
+        self.camera.leave_view_ortho();
+    }
+
+    /// The middle of what is being edited, in the scene.
+    pub fn middle(&self, mesh: &Mesh) -> Option<DVec3> {
+        let own = mesh.active_instance.and_then(|_| mesh.bounds_of(|s| s != CONTEXT));
+        let (lo, hi) = own.or_else(|| mesh.bounds())?;
+        let (lo, hi) = to_scene(&self.model, DVec3::from(lo), DVec3::from(hi));
+        Some((lo + hi) * 0.5)
+    }
+
+    /// Turn smoothly to look from the end of an axis (in mesh coordinates), or
+    /// from the other end when it is seen from there already.
+    pub fn turn_to_axis(&mut self, axis: DVec3, middle: Option<DVec3>, now: f64) {
+        let mut d = self.model.transform_vector3(axis).normalize();
+        if d.dot(self.camera.dir()) > 0.999 {
+            d = -d;
+        }
+        let yaw = if d.x.hypot(d.z) > 1e-6 { d.x.atan2(-d.z) } else { 0.0 };
+        self.turn_to(yaw, (-d.y).clamp(-1.0, 1.0).asin(), middle, true, now);
+    }
+
+    /// Turn smoothly back to the slanted view the program starts with.
+    pub fn turn_home(&mut self, middle: Option<DVec3>, now: f64) {
+        let c = Camera::default();
+        self.camera.leave_view_ortho();
+        self.turn_to(c.yaw, c.pitch, middle, false, now);
+    }
+
+    fn turn_to(&mut self, yaw: f64, pitch: f64, middle: Option<DVec3>, axis: bool, now: f64) {
+        let c = self.camera;
+        let near = |a: f64| a.sin().atan2(a.cos());
+        let (y, p) = c.angles_over();
+        // Free rotation can leave the view tilted: that goes too on the way.
+        let mut level = c;
+        level.look_from(y, p);
+        let dir = c.dir();
+        let square = |u: DVec3| (u - dir * u.dot(dir)).normalize();
+        let (a, b) = (square(level.up_hint()), square(c.up_hint()));
+        let roll = a.cross(b).dot(dir).atan2(a.dot(b));
+        let roll = if roll.abs() < 1e-6 { 0.0 } else { roll };
+        self.turning = Some(Turning {
+            start: now,
+            from: (y, p, roll),
+            by: (near(yaw - y), near(pitch - p)),
+            target: (c.target, middle.unwrap_or(c.target)),
+            axis,
+            last: c,
+        });
+    }
+
+    /// Bring a turn of the view to where it is now. True while it goes on.
+    pub fn step_turn(&mut self, now: f64) -> bool {
+        let Some(t) = &mut self.turning else { return false };
+        if !same_place(&t.last, &self.camera) {
+            self.turning = None;
+            return false;
+        }
+        let part = ((now - t.start) / TURN_TIME).clamp(0.0, 1.0);
+        let k = part * part * (3.0 - 2.0 * part);
+        let c = &mut self.camera;
+        c.look_from(t.from.0 + t.by.0 * k, t.from.1 + t.by.1 * k);
+        c.target = t.target.0.lerp(t.target.1, k);
+        if t.from.2 != 0.0 && part < 1.0 {
+            let dir = c.dir();
+            let u = c.up_hint();
+            let u = (u - dir * u.dot(dir)).normalize();
+            let (sin, cos) = (t.from.2 * (1.0 - k)).sin_cos();
+            c.up = Some(u * cos + dir.cross(u) * sin);
+        }
+        t.last = *c;
+        if part < 1.0 {
+            return true;
+        }
+        if t.axis && self.options.ortho_views && !c.ortho {
+            c.ortho = true;
+            c.ortho_from_view = true;
+        }
+        self.turning = None;
+        false
     }
 
     /// Look from the opposite side (Blender's Numpad 9).
@@ -1115,6 +1275,10 @@ impl Viewport {
 
     /// Orbit, pan and zoom from the mouse.
     fn camera_input(&mut self, ui: &egui::Ui, response: &egui::Response, rect: egui::Rect, mesh: &Mesh) {
+        let now = ui.input(|i| i.time);
+        if self.step_turn(now) {
+            ui.ctx().request_repaint();
+        }
         // Camera controls.
         // Left button is for selecting. Orbit: right-drag or Alt+left-drag.
         // Pan: middle-drag, Shift+right-drag or Alt+Shift+left-drag.
@@ -1132,14 +1296,12 @@ impl Viewport {
         let zoom = !pan && response.dragged_by(orbit_button) && ctrl;
         let orbit = !pan && !zoom && (response.dragged_by(orbit_button) || alt_left);
         if orbit {
-            let raw = self.orbit_raw.get_or_insert(self.camera);
+            let (raw, side) = self.orbit_raw.get_or_insert((self.camera, if self.camera.flipped() { -1.0 } else { 1.0 }));
             let (dx, dy) = (d.x as f64 * 0.01, d.y as f64 * 0.01);
             if self.options.free_orbit {
                 raw.turn(-dx, dy);
             } else {
-                raw.yaw -= dx;
-                raw.pitch = (raw.pitch + dy).clamp(-1.55, 1.55);
-                raw.up = None;
+                raw.tilt(-dx * *side, dy, Some(1.55));
             }
             let raw = *raw;
             if alt && !alt_left {
@@ -1442,5 +1604,109 @@ mod camera_tests {
             assert!((c.eye() - start.eye()).length() < 1e-6, "{x} {y}");
             assert!(upside_down || x != 0.0);
         }
+    }
+
+    /// Run a turn to its end, in steps; gives the camera after each.
+    fn run_turn(v: &mut Viewport, from: f64) -> Vec<Camera> {
+        let mut all = vec![v.camera];
+        for k in 1..100 {
+            let more = v.step_turn(from + k as f64 * 0.01);
+            all.push(v.camera);
+            if !more {
+                return all;
+            }
+        }
+        panic!("it never ends");
+    }
+
+    fn sideways(c: &Camera) -> DVec3 {
+        c.dir().cross(c.up_hint()).normalize()
+    }
+
+    #[test]
+    fn a_click_on_an_axis_ball_turns_there_smoothly_and_again_to_the_other_side() {
+        let mut v = Viewport::default();
+        v.camera.target = DVec3::new(5.0, 0.0, 0.0);
+        let middle = DVec3::new(10.0, 20.0, 30.0);
+        for (axis, std) in [
+            (DVec3::X, StdView::Right),
+            (DVec3::NEG_X, StdView::Left),
+            (DVec3::Y, StdView::Bottom),
+            (DVec3::NEG_Y, StdView::Top),
+            (DVec3::Z, StdView::Back),
+            (DVec3::NEG_Z, StdView::Front),
+        ] {
+            v.turn_home(None, 0.0);
+            run_turn(&mut v, 0.0);
+            assert!(!v.camera.ortho, "home is in perspective");
+            v.turn_to_axis(axis, Some(middle), 1.0);
+            let steps = run_turn(&mut v, 1.0);
+            assert!(steps.len() > 15, "smoothly: {}", steps.len());
+            for w in steps.windows(2) {
+                assert!(w[0].dir().angle_between(w[1].dir()) < 0.3 && sideways(&w[0]).dot(sideways(&w[1])) > 0.8, "no jump to {std:?}");
+            }
+            // The same as the standard view of that side.
+            let mut s = Viewport::default();
+            s.set_view(std);
+            assert!(v.camera.dir().distance(s.camera.dir()) < 1e-9 && sideways(&v.camera).distance(sideways(&s.camera)) < 1e-6, "{std:?}");
+            assert!(v.camera.ortho && v.camera.target.distance(middle) < 1e-9);
+            v.turn_to_axis(axis, Some(middle), 2.0);
+            run_turn(&mut v, 2.0);
+            assert!(v.camera.dir().distance(-axis) < 1e-9, "again: the other side");
+        }
+        // Moving the view by hand ends the turn.
+        v.turn_home(None, 3.0);
+        assert!(v.step_turn(3.05));
+        v.orbit_by(0.1, 0.0);
+        let c = v.camera;
+        assert!(!v.step_turn(3.1) && same_place(&c, &v.camera));
+    }
+
+    #[test]
+    fn dragging_the_axis_balls_goes_over_the_top_and_the_other_drags_go_on_from_there() {
+        let mut v = Viewport::default();
+        v.set_view(StdView::Front);
+        let step = egui::vec2(0.0, 5.0);
+        let (mut flipped, start) = (0, v.camera);
+        for k in 0..((std::f64::consts::TAU / 0.1) as usize) {
+            let before = v.camera;
+            v.drag_balls(step, k == 0);
+            assert!(before.dir().angle_between(v.camera.dir()) < 0.11, "even steps");
+            assert!(sideways(&before).dot(sideways(&v.camera)) > 0.99, "it never flips over by itself");
+            flipped += v.camera.flipped() as usize;
+        }
+        assert!((29..=33).contains(&flipped), "half the way round is upside down: {flipped}");
+        assert!(v.camera.dir().angle_between(start.dir()) < 0.11 && !v.camera.ortho);
+        // Upside down, the part still follows the mouse sideways.
+        for k in 0..30 {
+            v.drag_balls(step, k == 0);
+        }
+        assert!(v.camera.flipped());
+        let c = v.camera;
+        v.drag_balls(egui::vec2(5.0, 0.0), true);
+        let right = -sideways(&c);
+        assert!(v.camera.dir().dot(right) < -1e-3 || v.camera.dir().dot(right) > 1e-3);
+        let moved = v.camera.dir().dot(right).signum();
+        let mut u = Viewport::default();
+        u.set_view(StdView::Front);
+        let r = -sideways(&u.camera);
+        u.drag_balls(egui::vec2(5.0, 0.0), true);
+        assert_eq!(moved, u.camera.dir().dot(r).signum(), "the same way as upright");
+        // The usual orbit goes on from there, without a jump.
+        let c = v.camera;
+        v.orbit_by(0.05, 0.0);
+        assert!(c.dir().angle_between(v.camera.dir()) < 0.06 && v.camera.flipped());
+        // A tilted view from free rotation levels out on the way home.
+        v.options.free_orbit = true;
+        v.drag_balls(egui::vec2(30.0, 20.0), true);
+        v.drag_balls(egui::vec2(-10.0, 40.0), false);
+        v.turn_home(None, 0.0);
+        v.step_turn(0.0);
+        let steps = run_turn(&mut v, 0.0);
+        for w in steps.windows(2) {
+            assert!(sideways(&w[0]).dot(sideways(&w[1])) > 0.7, "no jump");
+        }
+        assert_eq!(v.camera.up, None);
+        assert!((v.camera.pitch - Camera::default().pitch).abs() < 1e-9);
     }
 }

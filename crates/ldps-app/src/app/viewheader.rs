@@ -1,6 +1,6 @@
 //! The header of the 3D view, in the style of Blender's: what a click
 //! selects, grid, projection, X-ray, the
-//! Overlays popover and the shading buttons. Also the axis gizmo and the
+//! Overlays popover and the shading buttons. Also the axis balls and the
 //! statistics drawn over the view.
 
 use super::App;
@@ -8,7 +8,7 @@ use super::settings_ui::{Look, inter, strong};
 use super::tools::{ALL_TYPES, EditMode, T_CONDS, T_FACES, T_LINES, T_REFS};
 use crate::actions::Action;
 use crate::settings::PartAround;
-use crate::viewport::{StdView, ViewResult, project};
+use crate::viewport::{ViewResult, project};
 use eframe::egui;
 use egui::{Color32, Painter, Pos2, Rect, Response, RichText, Sense, Stroke, vec2};
 use glam::DVec3;
@@ -911,7 +911,7 @@ impl App {
         let Some(part) = self.context_title() else { return };
         let name = self.tab_title(self.tabs.active);
         let left = view.left() + self.shell.tools_right + 8.0;
-        let room = view.right() - 100.0 - left; // the axis gizmo is at the right
+        let room = view.right() - 118.0 - left; // the axis balls are at the right
         let (wide, copies) = (room >= 580.0, room >= 400.0);
         let width = if wide { 580.0 } else if copies { 400.0 } else { room.clamp(210.0, 280.0) };
         let x = left + ((room - width) / 2.0).max(0.0).round();
@@ -1037,7 +1037,7 @@ impl App {
             for &a in *list {
                 let mut on = self.checked(a).unwrap_or(false);
                 let label = match a {
-                    ToggleAxes => "Axis gizmo",
+                    ToggleAxes => "Axis balls",
                     ToggleAllConds => "All conditional lines",
                     _ => a.label(),
                 };
@@ -1130,79 +1130,113 @@ impl App {
         self.menu_item(ui, ToggleMoveAdjacent);
     }
 
-    /// Axis gizmo in the top-right corner: click an axis to look along it.
+    /// The axis balls in the top-right corner, which work as in Tex2LDraw:
+    /// click one to look from there (again: from the other side), drag them to
+    /// turn the part, or go back to the slanted view with the house.
     pub(super) fn gizmo(&mut self, ui: &egui::Ui, v: &ViewResult) {
-        let centre = v.rect.right_top() + vec2(-48.0, 48.0);
-        self.projection_button(ui, centre + vec2(0.0, if self.viewport.options.axes { 62.0 } else { -24.0 }));
+        const R: f32 = 52.0;
+        let centre = v.rect.right_top() + vec2(-R - 6.0, R + 6.0);
+        self.projection_button(ui, centre + vec2(0.0, if self.viewport.options.axes { R + 18.0 } else { -R + 18.0 }));
         if !self.viewport.options.axes {
             return;
         }
         let base = v.eye + v.forward * 50.0;
         let Some(b) = project(&v.view_proj, v.rect, base.to_array()) else { return };
         let painter = ui.painter_at(v.rect);
-        let area = Rect::from_center_size(centre, vec2(92.0, 92.0));
-        let hover = ui.rect_contains_pointer(area);
-        if hover {
-            painter.circle_filled(centre, 44.0, ui.visuals().widgets.hovered.weak_bg_fill.gamma_multiply(0.6));
+        let now = ui.input(|i| i.time);
+        let area = Rect::from_center_size(centre, vec2(2.0 * R, 2.0 * R));
+        let all = ui.interact(area, egui::Id::unique("ldps-gizmo"), Sense::drag());
+        if all.dragged() {
+            // Not yet with a small shake during a click.
+            let d = if ui.input(|i| i.pointer.is_decidedly_dragging()) { all.drag_delta() } else { egui::Vec2::ZERO };
+            self.viewport.drag_balls(d, all.drag_started());
+            ui.ctx().request_repaint();
         }
-        let red = Color32::from_rgb(230, 80, 80);
-        let green = Color32::from_rgb(110, 200, 70);
-        let blue = Color32::from_rgb(80, 140, 240);
+        if ui.rect_contains_pointer(area) || all.dragged() {
+            painter.circle_filled(centre, R, Color32::from_rgba_unmultiplied(128, 134, 140, 51));
+            ui.ctx().set_cursor_icon(if all.dragged() { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Grab });
+        }
+        let look = Look::of(ui.visuals());
+        // Nearer is bigger, brighter and in front; further is smaller and
+        // fades into the picture.
+        let dark = ui.visuals().dark_mode;
+        let bg = if dark { [42.0, 45.0, 48.0] } else { [233.0, 233.0, 230.0f32] };
+        let hues: [[f32; 3]; 3] = if dark {
+            [[226.0, 62.0, 78.0], [86.0, 146.0, 24.0], [48.0, 120.0, 230.0]]
+        } else {
+            [[206.0, 42.0, 60.0], [66.0, 122.0, 12.0], [32.0, 100.0, 208.0]]
+        };
+        let mix = |a: [f32; 3], b: [f32; 3], t: f32| -> Color32 {
+            let c = |i: usize| (a[i] + (b[i] - a[i]) * t).round().clamp(0.0, 255.0) as u8;
+            Color32::from_rgb(c(0), c(1), c(2))
+        };
         // LDraw: -Y is up. The labels name LDraw's own axes.
         let axes = [
-            (DVec3::X, red, "X", StdView::Right),
-            (DVec3::Y, green, "Y", StdView::Bottom),
-            (DVec3::Z, blue, "Z", StdView::Back),
-            (DVec3::NEG_X, red, "", StdView::Left),
-            (DVec3::NEG_Y, green, "", StdView::Top),
-            (DVec3::NEG_Z, blue, "", StdView::Front),
+            (DVec3::X, 0, "X", "Right"),
+            (DVec3::NEG_X, 0, "-X", "Left"),
+            (DVec3::Y, 1, "Y", "Bottom"),
+            (DVec3::NEG_Y, 1, "-Y", "Top"),
+            (DVec3::Z, 2, "Z", "Back"),
+            (DVec3::NEG_Z, 2, "-Z", "Front"),
         ];
-        // Draw the ones pointing away first.
-        let mut items: Vec<(f64, Pos2, Color32, &str, StdView, bool)> = axes
+        let mut balls: Vec<_> = axes
             .iter()
-            .filter_map(|&(d, col, name, view)| {
+            .filter_map(|&(d, hue, name, side)| {
                 let t = project(&v.view_proj, v.rect, (base + d * 5.0).to_array())?;
+                let near = -d.dot(v.forward) as f32;
                 // An axis pointing at or away from the viewer looks shorter.
-                let side = (1.0 - d.dot(v.forward).powi(2)).max(0.0).sqrt() as f32;
-                let len = (t - b).normalized() * 34.0 * side;
-                len.is_finite().then_some((d.dot(v.forward), centre + len, col, name, view, !name.is_empty()))
+                let len = (t - b).normalized() * 36.0 * (1.0 + 0.08 * near) * (1.0 - near * near).max(0.0).sqrt();
+                len.is_finite().then_some((near, len, d, hues[hue], name, side))
             })
             .collect();
-        items.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap());
-        let pointer = ui.ctx().pointer_hover_pos();
+        balls.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut clicked = None;
-        for (_, p, col, name, view, positive) in items {
-            let near = pointer.is_some_and(|q| q.distance(p) < 10.0);
+        for (near, len, d, hue, name, side) in balls {
+            let (p, r, far) = (centre + len, 11.0 * (1.0 + 0.24 * near), (1.0 - near) / 2.0 * 0.32);
+            let id = egui::Id::unique("ldps-gizmo").with(name);
+            let resp = ui.interact(Rect::from_center_size(p, vec2(2.0 * r, 2.0 * r)), id, Sense::click());
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{side} view, {name}")));
+            let positive = !name.starts_with('-');
+            let seen = mix(hue, bg, far);
             if positive {
-                painter.line_segment([centre, p], Stroke::new(2.0, col));
-                painter.circle_filled(p, 8.0, if near { col.gamma_multiply(1.3) } else { col });
-                painter.text(p, egui::Align2::CENTER_CENTER, name, egui::FontId::proportional(10.5), Color32::from_gray(20));
+                let edge = len.normalized() * (len.length() - 0.9 * r).max(0.0);
+                painter.line_segment([centre, centre + edge], Stroke::new(4.0 * (1.0 + 0.3 * near), mix(hue, bg, 0.15 + far / 2.0)));
+            }
+            let (fill, text) = if resp.hovered() {
+                painter.circle_filled(p, r + 2.0, look.accent);
+                (Color32::WHITE, Color32::from_rgb(23, 25, 27))
+            } else if positive {
+                (seen, Color32::from_rgb(16, 18, 20))
             } else {
-                painter.circle_filled(p, 7.0, col.gamma_multiply(if near { 0.7 } else { 0.35 }));
-                painter.circle_stroke(p, 7.0, Stroke::new(1.0, col.gamma_multiply(0.8)));
-            }
-            let id = egui::Id::unique("ldps-gizmo").with((name, positive as u8, view as u8));
-            let r = ui.interact(Rect::from_center_size(p, vec2(18.0, 18.0)), id, Sense::click());
-            if r.clicked() {
-                clicked = Some(view);
-            }
-            let from = match view {
-                StdView::Right => "right",
-                StdView::Left => "left",
-                StdView::Top => "top",
-                StdView::Bottom => "bottom",
-                StdView::Front => "front",
-                StdView::Back => "back",
-                StdView::Iso => "corner",
+                (mix(hue, bg, 0.74 + far * 0.3), if dark { mix(hue, [255.0; 3], 0.55) } else { mix(hue, [0.0; 3], 0.38) })
             };
-            r.on_hover_text(format!("Look from the {from}"));
+            painter.circle(p, r - 1.0, fill, Stroke::new(2.0, seen));
+            painter.text(p, egui::Align2::CENTER_CENTER, name, egui::FontId::proportional(11.0 * (1.0 + 0.24 * near)), text);
+            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(format!("{side} ({name})\nDrag to turn the part")).clicked() {
+                clicked = Some(d);
+            }
         }
-        if let Some(view) = clicked {
-            self.viewport.set_view(view);
+        let c = centre + vec2(R - 9.0, 9.0 - R);
+        let home = ui.interact(Rect::from_center_size(c, vec2(22.0, 22.0)), egui::Id::unique("ldps-gizmo-home"), Sense::click());
+        home.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Slanted view"));
+        if home.hovered() {
+            painter.circle_filled(c, 11.0, look.panel);
+        }
+        let line = Stroke::new(1.5, if home.hovered() { look.text } else { look.weak });
+        painter.add(egui::Shape::line([(-6.0, 0.5), (0.0, -4.5), (6.0, 0.5)].map(|(x, y)| c + vec2(x, y)).to_vec(), line));
+        painter.add(egui::Shape::line([(-4.0, -0.5), (-4.0, 5.5), (4.0, 5.5), (4.0, -0.5)].map(|(x, y)| c + vec2(x, y)).to_vec(), line));
+        let home = home.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Back to the slanted view").clicked();
+        if home || clicked.is_some() {
+            let middle = self.viewport.middle(&self.mesh);
+            match clicked {
+                Some(d) if !home => self.viewport.turn_to_axis(d, middle, now),
+                _ => self.viewport.turn_home(middle, now),
+            }
+            ui.ctx().request_repaint();
         }
     }
 
-    /// Perspective or orthographic: a round button under the axis gizmo.
+    /// Perspective or orthographic: a round button under the axis balls.
     fn projection_button(&mut self, ui: &egui::Ui, c: Pos2) {
         let ortho = self.viewport.camera.ortho;
         let name = if ortho { "Orthographic" } else { "Perspective" };

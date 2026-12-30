@@ -54,7 +54,8 @@ cargo run --release -p ldps-app -- path/to/part.dat
   works like Blender's:
   - middle-drag orbits, Shift+middle pans and Ctrl+middle zooms;
   - holding Alt while orbiting snaps to the nearest axis view;
-  - orbiting stops at straight up and straight down. **Free rotation** (view
+  - orbiting stops at straight up and straight down (a drag on the axis balls in the
+    corner does not). **Free rotation** (view
     menu, or Settings > Mouse and picking) turns the view any way, also upside down and
     tilted; a standard view puts it upright again;
   - the wheel zooms towards the surface under the mouse, close enough to see a
@@ -163,14 +164,14 @@ cargo run --release -p ldps-app -- path/to/part.dat
     the place of the orientation and the pivot.
   - **Right, how the part is drawn:** the **Overlays** menu (edge and
     conditional lines, wires on faces, BFC colours, dots on all vertices (V),
-    floor, axis gizmo, statistics), X-ray (Alt+Z: faces half see-through,
+    floor, axis balls, statistics), X-ray (Alt+Z: faces half see-through,
     picking goes through them, and in face mode every face shows a dot in its
     middle to click, as in Blender), and shading: wireframe, solid, solid
     smooth (Unlit is in View > Shading). The normal view is solid with thin
     wires on every face.
 - **The tools** are in a column at the left of the view: Select (no gizmo,
   nothing is drawn), Move, Rotate and Scale, Draw, and the five Add tools.
-- **Perspective or orthographic** (O): the round button under the axis gizmo.
+- **Perspective or orthographic** (O): the round button under the axis balls.
 - **Statistics** (what a click picks, how much is selected) are at the bottom
   left.
 - **Dots, as in Blender:** vertex mode shows a dot on every vertex; edge and
@@ -317,7 +318,10 @@ cargo run --release -p ldps-app -- path/to/part.dat
   conditional line modes draw those lines wider (conditional line mode shows
   every one, so hidden ones can be picked); face mode puts a dot in the middle
   of every triangle and quad.
-- **Axis gizmo** in the top-right corner: click an axis to look along it.
+- **Axis balls** in the top-right corner, as in Tex2LDraw. Click a ball to look from there: the
+  view turns to it with the part in the middle. Click it again for the opposite side. Drag the
+  balls to turn the part, also past the top and the bottom. The house goes back to the slanted
+  view. A nearer ball is bigger and brighter.
 - **Subfile vertices:** in vertex mode the corners drawn by subfiles, library
   files and primitives included, show as hollow rings. With editing in place
   (Tab) on they can be picked to measure, build faces from or fit primitives
