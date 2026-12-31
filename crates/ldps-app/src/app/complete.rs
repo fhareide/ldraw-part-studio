@@ -374,6 +374,20 @@ impl App {
             .collect();
         let in_p = dir.as_ref().and_then(|d| d.file_name()).is_some_and(|n| n.eq_ignore_ascii_case("p"));
         let own = self.panes.own_files.get(dir.as_deref());
+        // What the settings leave out is still shown for a folder typed by name.
+        let s = &self.settings;
+        let folder = prims || by_name;
+        let wanted = |e: &LibEntry| {
+            folder
+                || match e.kind {
+                    LibKind::Part | LibKind::Other => s.complete_parts,
+                    LibKind::Subpart => s.complete_subparts,
+                    LibKind::Primitive => s.complete_primitives,
+                    LibKind::Own => s.complete_own,
+                }
+        };
+        // The whole name of a file, also of one left out.
+        let mut whole = false;
         let mut seen: HashSet<&str> = itself.as_deref().into_iter().collect();
         let mut found: Vec<(Rank, &LibEntry)> = vec![];
         // The user's own first: a reference finds those before the library's.
@@ -382,7 +396,10 @@ impl App {
                 && seen.insert(&e.name)
                 && let Some(r) = fits(e)
             {
-                found.push((r, e));
+                whole |= e.name == q;
+                if wanted(e) {
+                    found.push((r, e));
+                }
             }
         }
         for e in files.iter().flat_map(|f| f.iter()) {
@@ -392,14 +409,17 @@ impl App {
                 // The part may itself be in the library's folder.
                 && (!subparts || self.library.as_ref().and_then(|l| l.resolve(&e.name)).is_some_and(beside))
             {
-                found.push((r, e));
+                whole |= e.name == q;
+                if wanted(e) {
+                    found.push((r, e));
+                }
             }
         }
         // What may be a number is only taken as the start of a file's name,
         // and a whole name that is there already needs no help.
         if !spot.sure {
             found.retain(|(r, _)| r.0 <= BY_NAME);
-        } else if !asked && !prims && matches!(spot.before, Before::Full(_)) && found.iter().any(|(_, e)| e.name == q) {
+        } else if !asked && !prims && matches!(spot.before, Before::Full(_)) && whole {
             return (vec![], 0, false);
         }
         let total = found.len();
@@ -836,6 +856,32 @@ mod tests {
         // A part in the library's own folder.
         let parts = t.dir.join("parts");
         assert_eq!(t.offered(parts.join("3001.dat"), "1 16 s\\"), ["s/3001s01.dat"]);
+    }
+
+    #[test]
+    fn the_settings_choose_what_is_listed() {
+        let mut t = Typist::new("kinds", "0 Test\n");
+        let mine = t.dir.join("mine");
+        std::fs::create_dir_all(mine.join("s")).unwrap();
+        std::fs::write(mine.join("3001mine.dat"), "0 Mine\n").unwrap();
+        std::fs::write(mine.join("s/sub.dat"), "0 Sub\n").unwrap();
+        let f = mine.join("test.dat");
+        assert_eq!(t.offered(f.clone(), "1 16 3001"), ["3001.dat", "3001mine.dat", "s/3001s01.dat"]);
+        t.app.settings.complete_subparts = false;
+        assert_eq!(t.offered(f.clone(), "1 16 3001"), ["3001.dat", "3001mine.dat"]);
+        t.app.settings.complete_own = false;
+        assert_eq!(t.offered(f.clone(), "1 16 3001"), ["3001.dat"]);
+        t.app.settings.complete_parts = false;
+        assert!(t.offered(f.clone(), "1 16 3001").is_empty());
+        assert_eq!(t.offered(f.clone(), "1 16 stud4"), ["stud4.dat"]);
+        t.app.settings.complete_primitives = false;
+        assert!(t.offered(f.clone(), "1 16 stud4").is_empty());
+        // A folder typed by name is shown all the same.
+        assert_eq!(t.offered(f.clone(), "1 16 p\\stud4"), ["stud4.dat"]);
+        assert_eq!(t.offered(f.clone(), "1 16 s\\"), ["s/sub.dat"]);
+        // A whole name needs no help, also of a kind that is left out.
+        t.app.settings.complete_parts = true;
+        assert!(t.offered(f, "1 16 0 0 0 1 0 0 0 1 0 0 0 1 stud.dat").is_empty());
     }
 
     #[test]

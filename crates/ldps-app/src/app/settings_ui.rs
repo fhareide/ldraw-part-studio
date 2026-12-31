@@ -713,7 +713,7 @@ fn copy_page(page: Page, s: &Settings, dst: &mut Settings) {
         Page::Precision => {
             copy!(build_decimals, coord_decimals, matrix_decimals, collinear_deg, coplanar_warn_deg, coplanar_error_deg, show_info_issues, warn_tjunctions)
         }
-        Page::Editor => copy!(editor_font_size, editor_line_numbers, editor_highlight_line, editor_group_colours, complete_refs, complete_at_cursor),
+        Page::Editor => copy!(editor_font_size, editor_line_numbers, editor_highlight_line, editor_group_colours, complete_refs, complete_parts, complete_subparts, complete_primitives, complete_own, complete_at_cursor),
         Page::View3D => copy!(
             fov_deg, show_edges, show_conds, line_width, cond_width, edge_own_colour, edge_colour, cond_own_colour, cond_colour, show_bfc, show_bfc_back,
             show_face_wires, main_colour, show_floor, show_axes, part_around, show_stats, show_vertex_dots, show_near_misses, vertex_marker_size, background_dark, background_light,
@@ -868,6 +868,11 @@ impl SettingsUi {
                 r.section("Type 1 lines", |r| {
                     let desc = "Lists parts, subparts and primitives as you type a name; Tab goes through them in 3D.";
                     r.switch("Suggest files while typing", desc, "autocomplete completion part primitive reference subfile", &mut d.complete_refs);
+                    let words = "autocomplete completion suggest list show";
+                    r.switch("Suggest parts", "From your libraries.", words, &mut d.complete_parts);
+                    r.switch("Suggest subparts", "From your libraries. s\\ always lists those next to your file.", words, &mut d.complete_subparts);
+                    r.switch("Suggest primitives", "From your libraries. p\\ always lists them.", words, &mut d.complete_primitives);
+                    r.switch("Suggest your own files", "Next to the file you work on, or open in a tab.", words, &mut d.complete_own);
                     let desc = "For a line typed without a position, like 1 16 stud.";
                     if let Some(i) = r.choice("Place new parts at", desc, "autocomplete origin position insert", &["3D cursor", "0,0,0"], !d.complete_at_cursor as usize, 190.0) {
                         d.complete_at_cursor = i == 0;

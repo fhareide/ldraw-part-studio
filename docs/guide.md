@@ -386,6 +386,8 @@ subfiles open in tabs. The primitives most used in official parts come first.
   to take a file from it. Enter starts a new line as usual.
 - **Ctrl+Space** (Option+Space on a Mac) opens the list at any time, also for a file name
   already there. **Suggest files while typing** in Settings turns off the rest.
+- What it lists is chosen in the same place: parts, subparts, primitives and your own files.
+  `p\` and `s\` list theirs whatever is chosen.
 
 ### Hiding, commenting and the text bar
 

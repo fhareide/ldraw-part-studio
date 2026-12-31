@@ -198,6 +198,13 @@ pub struct Settings {
     pub editor_group_colours: bool,
     /// List parts and primitives while a type 1 line is typed.
     pub complete_refs: bool,
+    /// What the list shows: parts (and models), subparts and primitives of the
+    /// libraries, and the files next to the part or open in tabs. A folder
+    /// typed by name (`p\`, `s\`) is shown anyway.
+    pub complete_parts: bool,
+    pub complete_subparts: bool,
+    pub complete_primitives: bool,
+    pub complete_own: bool,
     /// A reference typed without a position goes to the 3D cursor, else to 0,0,0.
     pub complete_at_cursor: bool,
 
@@ -319,6 +326,10 @@ impl Default for Settings {
             editor_highlight_line: true,
             editor_group_colours: true,
             complete_refs: true,
+            complete_parts: true,
+            complete_subparts: true,
+            complete_primitives: true,
+            complete_own: true,
             complete_at_cursor: true,
             mouse: MouseScheme::MiddleOrbit,
             emulate_numpad: false,
