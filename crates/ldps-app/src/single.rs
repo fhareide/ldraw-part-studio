@@ -58,6 +58,12 @@ pub fn set_context(ctx: &eframe::egui::Context) {
     let _ = WAKE.set(ctx.clone());
 }
 
+pub fn wake() {
+    if let Some(ctx) = WAKE.get() {
+        ctx.request_repaint();
+    }
+}
+
 impl Instance {
     pub fn start() -> std::io::Result<Instance> {
         let listener = TcpListener::bind(("127.0.0.1", 0))?;
@@ -84,9 +90,7 @@ impl Instance {
                     let paths =
                         v["open"].as_array().map(|a| a.iter().filter_map(|p| p.as_str().map(PathBuf::from)).collect()).unwrap_or_default();
                     let _ = tx.send(paths);
-                    if let Some(ctx) = WAKE.get() {
-                        ctx.request_repaint();
-                    }
+                    wake();
                     (&s).write_all(b"ok\n")
                 });
             }

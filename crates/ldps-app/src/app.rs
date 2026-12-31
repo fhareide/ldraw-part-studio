@@ -229,9 +229,7 @@ impl App {
         for p in files.into_iter().skip(1) {
             app.open_in_tab(p);
         }
-        if instance.is_some() {
-            crate::single::set_context(&cc.egui_ctx);
-        }
+        crate::single::set_context(&cc.egui_ctx);
         app.instance = instance;
         app.shell.recovery = shell::find_autosaves();
         app.agent.by_flag = allow_agents;
@@ -1622,10 +1620,10 @@ impl App {
         }
     }
 
-    /// Open the files another start or tex2ldraw handed to this window, and come to the front.
+    /// Open the files another start, tex2ldraw or Finder handed to this window, and come to the front.
     fn handed_over(&mut self, ctx: &egui::Context) {
-        let Some(inst) = &self.instance else { return };
-        let batches: Vec<Vec<PathBuf>> = inst.files.try_iter().collect();
+        let mut batches: Vec<Vec<PathBuf>> = self.instance.iter().flat_map(|i| i.files.try_iter()).collect();
+        batches.extend(Some(crate::mac_open::take()).filter(|f| !f.is_empty()));
         if batches.is_empty() {
             return;
         }

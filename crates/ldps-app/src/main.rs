@@ -7,6 +7,7 @@ mod editor;
 mod headless;
 mod history;
 mod live;
+mod mac_open;
 mod mcp;
 mod numpad;
 mod settings;
@@ -54,7 +55,13 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     numpad::watch(&mut options);
-    let r = eframe::run_native("LDraw Part Studio", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, files, allow_agents, instance)))));
+    mac_open::watch();
+    let start = move |cc: &eframe::CreationContext<'_>| {
+        // On a Mac, the files it was started with come as a message.
+        let files = files.into_iter().chain(mac_open::take()).collect();
+        Ok(Box::new(app::App::new(cc, files, allow_agents, instance)) as Box<dyn eframe::App>)
+    };
+    let r = eframe::run_native("LDraw Part Studio", options, Box::new(start));
     // An update that is in place starts now that this window is gone.
     app::update::relaunch();
     r
