@@ -32,14 +32,7 @@ impl App {
     }
 
     pub(super) fn merge_menu_items(&mut self, ui: &mut egui::Ui) {
-        use crate::actions::Action::*;
-        for a in [Merge, MergeLast, MergeAverage] {
-            self.menu_item(ui, a);
-        }
-        ui.separator();
-        for a in [MergeNearestVertex, MergeNearestEdge, MergeNearestEdgeSplit, MergeNearestFace] {
-            self.menu_item(ui, a);
-        }
+        self.show_items(ui, &super::menus::merge());
     }
 
     pub(super) fn merge_at(&mut self, at: MergeAt) {

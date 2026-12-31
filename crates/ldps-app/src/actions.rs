@@ -132,6 +132,7 @@ actions! {
 
     FrameAll: "Frame all", "View", k(NONE, Key::F);
     FrameSelection: "Frame selection", "View", k(SHIFT, Key::F);
+    FrameLines: "Frame in 3D", "View", k(ALT, Key::F);
     ViewFront: "Front", "View", k(NONE, Key::F1);
     ViewBack: "Back", "View", k(SHIFT, Key::F1);
     ViewLeft: "Left", "View", k(NONE, Key::F2);
@@ -153,6 +154,8 @@ actions! {
     ToggleNearMisses: "Vertices that almost meet", "View", None;
     ToggleStats: "Statistics", "View", None;
     ToggleSidebar: "Selection panel", "View", k(NONE, Key::T);
+    // A Mac has its own shortcut for it (Globe+F).
+    FullScreen: "Full screen", "View", if cfg!(target_os = "macos") { None } else { k(NONE, Key::F11) };
     ToggleXray: "X-ray: pick through faces", "Edit", k(ALT, Key::Z);
     ToggleInline: "Edit subfiles in place", "Edit", k(NONE, Key::Tab);
     ToggleSnap: "Snapping", "Edit", k(SHIFT, Key::Tab);

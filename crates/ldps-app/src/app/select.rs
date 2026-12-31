@@ -8,7 +8,6 @@
 
 use super::App;
 use super::tools::{EditMode, PickHit, Selection, T_FACES};
-use crate::actions::Action;
 use eframe::egui;
 use ldps_core::model::Vertex;
 use ldps_core::topo::{Similar, Topo};
@@ -479,36 +478,6 @@ impl App {
 
 /// The Select menu (3D view header) and the Shift+G "Select similar" menu.
 impl App {
-    pub(super) fn select_tools_menu(&mut self, ui: &mut egui::Ui) {
-        use Action::*;
-        for a in [SelectAll, SelectNone, SelectInverse] {
-            self.menu_item(ui, a);
-        }
-        ui.separator();
-        for a in [SelectRandom, SelectChecker] {
-            self.menu_item(ui, a);
-        }
-        ui.separator();
-        for a in [SelectMore, SelectLess] {
-            self.menu_item(ui, a);
-        }
-        ui.separator();
-        for a in [SelectConnected, SelectLinkedPick] {
-            self.menu_item(ui, a);
-        }
-        ui.menu_button("Select similar", |ui| self.similar_menu(ui));
-        ui.menu_button("Select all by trait", |ui| {
-            for a in [SelectNonManifold, SelectLoose, SelectSharp, SelectTriangles, SelectQuads] {
-                self.menu_item(ui, a);
-            }
-        });
-        ui.menu_button("Select loops", |ui| {
-            for a in [SelectLoops, SelectRings, SelectBoundary] {
-                self.menu_item(ui, a);
-            }
-        });
-    }
-
     /// Shift+G: the "Select similar" menu at the mouse, until a pick, Esc or
     /// a click elsewhere.
     pub(super) fn similar_popup(&mut self, ui: &egui::Ui, view: egui::Rect) {
@@ -535,18 +504,6 @@ impl App {
     }
 
     pub(super) fn similar_menu(&mut self, ui: &mut egui::Ui) {
-        use Action::*;
-        ui.label(egui::RichText::new("FACES").small().weak());
-        for a in [SimilarCoplanar, SimilarNormal, SimilarArea, SimilarPerimeter] {
-            self.menu_item(ui, a);
-        }
-        ui.label(egui::RichText::new("EDGES").small().weak());
-        for a in [SimilarLength, SimilarDirection] {
-            self.menu_item(ui, a);
-        }
-        ui.label(egui::RichText::new("LINES").small().weak());
-        for a in [SelectSameColour, SelectSameType] {
-            self.menu_item(ui, a);
-        }
+        self.show_items(ui, &super::menus::similar());
     }
 }

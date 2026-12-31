@@ -125,6 +125,7 @@ impl App {
             act = act.or(b(ui, "Hide the selected lines in the 3D view (not saved)", Action::Hide, icon::hide));
             act = act.or(b(ui, "Show the hidden lines again", Action::ShowAll, icon::show));
             only = icon_button(ui, false, "Draw only the selected lines: hide the rest", icon::only).clicked();
+            act = act.or(b(ui, "Frame in 3D: bring the selected lines into the middle of the 3D view", Action::FrameLines, icon::frame));
             divider(ui);
             act = act.or(b(ui, "Find and replace in the text", Action::FindText, icon::find));
             divider(ui);
@@ -561,6 +562,17 @@ mod icon {
                 egui::StrokeKind::Inside,
             );
         }
+    }
+
+    pub fn frame(p: &Painter, r: Rect, fg: Color32, faint: Color32) {
+        let r = r.shrink(0.5);
+        let s = Stroke::new(1.5, faint);
+        for c in [r.left_top(), r.right_top(), r.left_bottom(), r.right_bottom()] {
+            let to = r.center() - c;
+            p.line_segment([c, c + vec2(3.5 * to.x.signum(), 0.0)], s);
+            p.line_segment([c, c + vec2(0.0, 3.5 * to.y.signum())], s);
+        }
+        p.rect_filled(Rect::from_center_size(r.center(), vec2(5.0, 5.0)), 1.0, fg);
     }
 
     pub fn find(p: &Painter, r: Rect, fg: Color32, _: Color32) {

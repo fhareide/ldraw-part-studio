@@ -40,7 +40,7 @@ pub fn max_decimals(l: &Line) -> usize {
 }
 
 fn issue(line: usize, severity: Severity, code: &'static str, message: impl Into<String>) -> Issue {
-    Issue { line: Some(line), severity, code, message: message.into(), fix: None }
+    Issue { line: Some(line), severity, code, message: message.into(), fix: None, other: None, at: vec![] }
 }
 
 /// The body rules: what may appear after the header, edge line colours,
@@ -135,7 +135,7 @@ pub fn check_names(fields: &HeaderFields, lines: [Option<usize>; 4], out: &mut V
     let category = fields.effective_category();
     let retired = matches!(category.as_str(), "Moved" | "Obsolete");
     let mut push = |line: Option<usize>, code, message: String| {
-        out.push(Issue { line, severity: Severity::Error, code, message, fix: None });
+        out.push(Issue { line, severity: Severity::Error, code, message, fix: None, other: None, at: vec![] });
     };
 
     // Description.

@@ -7,6 +7,7 @@ mod editor;
 mod headless;
 mod history;
 mod live;
+mod mac_menu;
 mod mac_open;
 mod mcp;
 mod numpad;

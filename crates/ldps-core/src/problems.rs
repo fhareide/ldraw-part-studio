@@ -92,7 +92,7 @@ mod tests {
     use crate::check::Fix;
 
     fn issue(line: Option<usize>, severity: Severity, code: &'static str, fix: bool) -> Issue {
-        Issue { line, severity, code, message: format!("{code} here"), fix: fix.then(|| Fix { label: "Fix it".into(), edits: vec![] }) }
+        Issue { other: None, at: vec![], line, severity, code, message: format!("{code} here"), fix: fix.then(|| Fix { label: "Fix it".into(), edits: vec![] }) }
     }
 
     #[test]

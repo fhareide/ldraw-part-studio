@@ -135,13 +135,6 @@ impl App {
     }
 
     pub(super) fn snap_menu_items(&mut self, ui: &mut egui::Ui) {
-        use crate::actions::Action::*;
-        for a in [CursorToSelected, CursorToOrigin] {
-            self.menu_item(ui, a);
-        }
-        ui.separator();
-        self.menu_item(ui, SelectionToCursor);
-        ui.separator();
-        self.menu_item(ui, OriginToCursor);
+        self.show_items(ui, &super::menus::snap());
     }
 }

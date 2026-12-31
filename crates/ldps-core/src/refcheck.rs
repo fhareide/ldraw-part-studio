@@ -204,7 +204,7 @@ impl<'a> Subfiles<'a> {
         if normalize_name(&r.file) == "empty.dat" {
             return;
         }
-        let issue = |severity, code, message: String| Issue { line: Some(i), severity, code, message, fix: None };
+        let issue = |severity, code, message: String| Issue { line: Some(i), severity, code, message, fix: None, other: None, at: vec![] };
 
         if let Some((colour, to)) = &info.moved_to {
             let fixed = moved_ref(colour_raw, r, colour, to);

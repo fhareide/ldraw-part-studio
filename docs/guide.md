@@ -34,9 +34,14 @@ cargo run --release -p ldps-app -- path/to/part.dat
   Clicking geometry in 3D selects the line that drew it (for subfiles, the
   type 1 line).
 - Problems are listed in their own panel; click one to jump to its line, or use
-  its fix button. With something selected the panel lists only the problems
-  of the selected lines and of the lines using a selected vertex ("Selected",
-  on by default; untick it to see all until the selection is emptied).
+  its fix button. A problem with a face or a line is also pointed out in the 3D
+  view: its line in orange, the other line it is about in blue and what is wrong
+  in red (the part drawn twice, a bad corner, where to split), with a card that
+  says what to do. It stays until the problem is solved or you close it (Esc).
+  Tick **Frame in 3D** and the click also brings the place into the middle of the
+  view, and turns the view if it is hidden or seen edge-on; right-click >
+  **Frame in 3D** does it once. Tick **Selected** to list only the problems of the
+  selected lines and of the lines using a selected vertex.
   Problems are grouped by type (worst first), with a count; click a group's
   name to fold it. A group's **Fix N** button fixes every problem of that
   type as one undo step (Fix similar), and **Select** selects their lines in
@@ -76,6 +81,13 @@ cargo run --release -p ldps-app -- path/to/part.dat
 
 ### The window
 
+- **Menus on a Mac:** they are in the menu bar at the top of the screen, not in the
+  window.
+- **Full screen:** View > **Full screen** (F11; on a Mac Globe+F or the green
+  button) fills the screen, and the same again leaves it. On a Mac the menu bar
+  stays visible in full screen, and the red and green buttons are at the left of the
+  window's top row: the green one leaves full screen. The top row then also has the
+  file's name (hover for where it is), with a dot when it has unsaved changes.
 - **Panels:** Text, 3D view, Problems, History, Selection, Geometry tools,
   Colours and Parts library are tabs that can be dragged, split, stacked and
   closed. The Window menu reopens them and resets the layout, which is saved
@@ -399,6 +411,10 @@ subfiles open in tabs. The primitives most used in official parts come first.
   whole file name with its `.dat`; elsewhere a word.
 - **Comment out:** Ctrl+/ puts `0 // ` in front of the selected lines, or
   takes it off.
+- **Frame in 3D (Alt+F):** brings the selected lines, or the line at the cursor,
+  into the middle of the 3D view. A single face or line that is hidden or seen
+  edge-on also turns the view. It is in the bar over the text and in the text's
+  right-click menu, and works while you type.
 - **The bar over the text:** Undo and Redo (the tip names the step), History
   (every change to the file with when it was made; a click goes back or
   forward to it, as in the History panel); comment, hide, show all, draw only the

@@ -334,6 +334,8 @@ pub fn issues(doc: &Document, around: Around, places: u32) -> Vec<Issue> {
                 code: "t-junction",
                 message: format!("T-junction: {what} just off an edge of this face (up to {off:.4} LDU)"),
                 fix: None,
+                other: None,
+                at: found.iter().filter(|t| t.line == line).map(|t| t.point.f()).collect(),
             }
             .with_fix("Split the face at the vertices", vec![TextEdit::replace_many(line, split_face(doc, line, pts, opts.tolerance))])
         })

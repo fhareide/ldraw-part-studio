@@ -163,7 +163,7 @@ impl App {
         self.menu_item_labelled(ui, a, a.label());
     }
 
-    fn menu_item_labelled(&mut self, ui: &mut egui::Ui, a: Action, label: &str) {
+    pub(super) fn menu_item_labelled(&mut self, ui: &mut egui::Ui, a: Action, label: &str) {
         let key = self.keymap.text(a);
         let enabled = self.enabled(a);
         let r = match self.checked(a) {
@@ -181,121 +181,34 @@ impl App {
         }
     }
 
+    /// Room for macOS's own red, yellow and green buttons in full screen: the
+    /// title bar they are in otherwise is out of sight there (see mac_menu.rs).
+    fn window_buttons(&mut self, ui: &mut egui::Ui) {
+        if !self.full_screen {
+            return crate::mac_menu::buttons(None);
+        }
+        let zoom = ui.ctx().zoom_factor();
+        let size = egui::vec2(crate::mac_menu::BUTTONS.0, crate::mac_menu::BUTTONS.1) / zoom;
+        let (room, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+        crate::mac_menu::buttons(Some((room.left() * zoom, room.top() * zoom)));
+    }
+
     pub(super) fn menu_bar(&mut self, ui: &mut egui::Ui) {
         use Action::*;
         egui::MenuBar::new().ui(ui, |ui| {
-            ui.menu_button("File", |ui| {
-                for a in [New, Open, ImportObj, ImportLego, PrintInTex2ldraw] {
-                    self.menu_item(ui, a);
-                }
-                ui.menu_button("Open recent", |ui| {
-                    let recent = self.settings.recent_files.clone();
-                    if recent.is_empty() {
-                        ui.label(RichText::new("No recent files").weak());
-                    }
-                    for p in recent {
-                        let name = p.file_name().map_or(p.display().to_string(), |n| n.to_string_lossy().to_string());
-                        if ui.button(name).on_hover_text(p.display().to_string()).clicked() {
-                            if ldps_core::files::is_file(&p) {
-                                self.open_in_tab(p);
-                            } else {
-                                self.settings.recent_files.retain(|r| r != &p);
-                                let _ = self.settings.save();
-                                self.set_status(format!("{} no longer exists", p.display()));
-                            }
-                            ui.close();
-                        }
-                    }
-                    ui.separator();
-                    if ui.button("Clear list").clicked() {
-                        self.settings.recent_files.clear();
-                        let _ = self.settings.save();
-                    }
-                });
-                self.recovery_menu(ui);
-                ui.separator();
-                for a in [Save, SaveAs, SaveAll, Reload, RevealFile] {
-                    self.menu_item(ui, a);
-                }
-                ui.separator();
-                for a in [OpenSubfile, CloseTab, NextTab, PrevTab] {
-                    self.menu_item(ui, a);
-                }
-                ui.separator();
-                self.menu_item(ui, Settings);
-                ui.separator();
-                self.menu_item(ui, Quit);
-            });
-            ui.menu_button("Edit", |ui| {
-                let undo = self.history.undo_label().map_or("Undo".into(), |l| format!("Undo {l}"));
-                let redo = self.history.redo_label().map_or("Redo".into(), |l| format!("Redo {l}"));
-                self.menu_item_labelled(ui, Undo, &undo);
-                self.menu_item_labelled(ui, Redo, &redo);
-                ui.separator();
-                for a in [Cut, Copy, Paste, Duplicate, Delete] {
-                    self.menu_item(ui, a);
-                }
-                self.menu_item(ui, InsertReference);
-                self.menu_item(ui, SuggestFiles);
-                self.menu_item(ui, ToggleMoveAdjacent);
-                self.menu_item(ui, ToggleInline);
-                ui.separator();
-                self.menu_item(ui, CommandPalette);
-                self.menu_item(ui, Settings);
-            });
-            ui.menu_button("Select", |ui| self.select_menu(ui));
-            ui.menu_button("View", |ui| self.view_menu(ui));
-            ui.menu_button("Geometry", |ui| self.geometry_menu(ui));
-            ui.menu_button("Tools", |ui| {
-                for a in [Edger, HeadLines, Unificator, Rectifier, Slice, Intersector, Isecalc] {
-                    self.menu_item(ui, a);
-                }
-                ui.separator();
-                for a in [FindTJunctions, FixTJunctions, FixAllTJunctions] {
-                    self.menu_item(ui, a);
-                }
-                ui.separator();
-                for a in [Ytruder, PathTruder, Lines2Pattern, MeshReducer, SplitQuads] {
-                    self.menu_item(ui, a);
-                }
-                ui.separator();
-                for a in [InlineSubfile, MakeSubfile, SymmetrySplit, Primgen, FindPrimitives] {
-                    self.menu_item(ui, a);
-                }
-                ui.separator();
-                self.menu_item(ui, Measure);
-                ui.separator();
-                for a in [FixAll, QuickFix, RoundAll, RoundSelection] {
-                    self.menu_item(ui, a);
-                }
-            });
-            ui.menu_button("Window", |ui| {
-                for p in Pane::all(self.dock.ws) {
-                    let mut open = self.dock.is_shown(p);
-                    let closable = p != Pane::View3D;
-                    if ui.add_enabled(closable, egui::Checkbox::new(&mut open, p.title())).clicked() {
-                        self.dock.toggle(p);
-                    }
-                }
-                ui.separator();
-                for a in [FocusText, FocusView] {
-                    self.menu_item(ui, a);
-                }
-                ui.separator();
-                self.menu_item(ui, ResetLayout);
-            });
-            let help = ui.menu_button("Help", |ui| {
-                for a in [Shortcuts, LdrawSpec] {
-                    self.menu_item(ui, a);
-                }
-                ui.separator();
-                self.menu_item(ui, CheckUpdates);
-                self.menu_item(ui, About);
-            });
+            if crate::mac_menu::shown() {
+                self.window_buttons(ui);
+            }
+            let mut end = ui.cursor().left();
+            // On a Mac they are at the top of the screen instead.
+            let menus = if crate::mac_menu::shown() { vec![] } else { self.menus() };
+            for (name, items) in menus {
+                end = ui.menu_button(name, |ui| self.show_items(ui, &items)).response.rect.right();
+            }
             // The switch goes in the middle when it fits there; else just
             // after the menus. The search field shrinks to its icon when
             // the bar is short of room.
-            let menus = help.response.rect.right() + 8.0;
+            let menus = end + 8.0;
             let bar = ui.max_rect();
             let sw = if self.shell.switch_w > 0.0 { self.shell.switch_w } else { 180.0 };
             let ver = self.shell.version_w;
@@ -303,6 +216,21 @@ impl App {
             let search = if compact { 36.0 } else { 230.0 };
             let mid = bar.center().x;
             self.shell.switch_x = if mid - sw / 2.0 >= menus && mid + sw / 2.0 + 8.0 <= bar.right() - ver - search { mid } else { menus + sw / 2.0 };
+            if self.full_screen {
+                // The title bar, which has the file's name, is out of sight.
+                let room = self.shell.switch_x - sw / 2.0 - menus - 8.0;
+                if room > 60.0 {
+                    let name = self.last_title.trim_end_matches(" - LDraw Part Studio").to_owned();
+                    let size = egui::vec2(room, ui.available_height());
+                    ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add_space(8.0);
+                        let r = ui.add(egui::Label::new(RichText::new(name).strong()).truncate());
+                        if let Some(p) = &self.path {
+                            r.on_hover_text(p.display().to_string());
+                        }
+                    });
+                }
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let right = ui.cursor().right();
                 ui.label(RichText::new(concat!("v", env!("CARGO_PKG_VERSION"))).weak()).on_hover_text("The version of LDraw Part Studio");
@@ -702,6 +630,29 @@ impl App {
             let a = self.shell.recovery.remove(i);
             discard(&a);
         }
+    }
+
+    /// The autosaves left: each one's file, and its name and age.
+    pub(super) fn autosaves(&self) -> Vec<(PathBuf, String)> {
+        let name = |a: &Autosave| a.original.as_ref().map_or("untitled".into(), |p| p.display().to_string());
+        self.shell.recovery.iter().map(|a| (a.file.clone(), format!("{}  ({})", name(a), ago(a.when)))).collect()
+    }
+
+    pub(super) fn recover_file(&mut self, file: &Path) {
+        if let Some(i) = self.shell.recovery.iter().position(|a| a.file == file) {
+            let a = self.shell.recovery.remove(i);
+            self.recover(&a);
+        }
+    }
+
+    pub(super) fn discard_recovery(&mut self, wanted: impl Fn(&Path) -> bool) {
+        self.shell.recovery.retain(|a| {
+            let drop = wanted(&a.file);
+            if drop {
+                discard(a);
+            }
+            !drop
+        });
     }
 
     /// Put an autosave's text back: into its tab if it is open (the current

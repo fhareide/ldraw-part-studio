@@ -33,6 +33,7 @@ pub mod mesh;
 pub mod meshops;
 pub mod model;
 pub mod overlap;
+pub mod pinpoint;
 pub mod primfind;
 pub mod primitives;
 pub mod problems;

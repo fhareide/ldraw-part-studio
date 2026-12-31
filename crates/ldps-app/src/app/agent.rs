@@ -460,10 +460,9 @@ impl App {
     }
 
     fn agent_problems(&mut self, selected_only: bool) -> Value {
-        let keep = self.panes.problems_all;
-        self.panes.problems_all = !selected_only;
+        let keep = std::mem::replace(&mut self.panes.problems_selected, selected_only);
         let (shown, ..) = self.problem_rows();
-        self.panes.problems_all = keep;
+        self.panes.problems_selected = keep;
         let list: Vec<Value> = shown
             .iter()
             .take(300)

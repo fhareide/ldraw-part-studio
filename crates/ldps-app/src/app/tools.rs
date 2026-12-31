@@ -1552,6 +1552,7 @@ impl App {
                 }
             }
             if resp.hovered() && !typing && key(egui::Key::Escape) {
+                self.panes.problem = None;
                 self.sel = Selection::default();
             }
         }
@@ -1639,6 +1640,7 @@ impl App {
                 painter.circle_filled(p, r * 0.7, fill.gamma_multiply(0.5));
             }
         }
+        self.draw_problem(&painter, v);
         // Vertices that almost meet: a ring round both, over everything, as
         // they are what one looks for.
         if !near.is_empty() {

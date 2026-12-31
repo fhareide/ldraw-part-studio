@@ -51,9 +51,13 @@ pub struct PaneState {
     pub(super) colour_pop: Option<ColourPop>,
     pub prims: super::prims::PrimState,
     pub header: super::header::HeaderState,
-    /// Problems: every problem shown although something is selected (the
-    /// selection's own is the default); forgotten when nothing is selected.
-    pub(super) problems_all: bool,
+    /// The text selected when the right mouse button went down on it: the
+    /// click must not lose it.
+    right_range: Option<(usize, usize)>,
+    /// Problems: "Selected" is ticked: only the selection's own show.
+    pub(super) problems_selected: bool,
+    /// Problems: the one clicked, shown in the 3D view.
+    pub(super) problem: Option<super::problem_view::ShownProblem>,
     /// Problems: the groups (problem types) folded shut.
     pub(super) problems_folded: std::collections::HashSet<&'static str>,
 }
@@ -216,6 +220,7 @@ impl App {
         self.tool_column(ui, view.rect);
         self.subfile_bar(ui, view.rect);
         self.last_tool_box(ui, view.rect);
+        self.problem_card(ui, view.rect);
         self.last_select_box(ui, view.rect);
         self.last_bevel_box(ui, view.rect);
         self.last_add_box(ui, view.rect);
@@ -325,6 +330,7 @@ impl App {
         let changed_subs = self.changed_subfiles();
         let self_dirty = self.dirty();
         let inline_marks = view.as_ref().map(|v| self.inline_marks(v));
+        let mut text_resp = None;
         let marks = inline_marks.as_ref().unwrap_or(&self.panes.marks);
         let lines = &mut self.panes.line_galleys;
         let cache = &mut self.highlight_cache;
@@ -491,6 +497,17 @@ impl App {
                 // Where the text is, for an agent's clicks on a line.
                 self.agent.text = Some((out.galley.clone(), out.galley_pos, ui.clip_rect()));
                 let shown: &str = buf.as_deref().unwrap_or(&self.text);
+                // A right-click in the selected text keeps it, for its menu.
+                let (right, right_up) = ui.input(|i| (i.pointer.secondary_pressed(), i.pointer.secondary_released()));
+                if right && out.response.hovered() && let Some(pos) = pointer {
+                    let c = out.galley.cursor_from_pos(pos - out.galley_pos).index.0;
+                    self.panes.right_range = self.last_cursor.filter(|(a, b)| a != b && (*a.min(b)..=*a.max(b)).contains(&c));
+                }
+                if right_up && let Some((a, b)) = self.panes.right_range.take() {
+                    self.text_select = Some((b, a));
+                    ui.ctx().request_repaint();
+                }
+                text_resp = Some(out.response.response.clone());
                 // A double-click takes a whole number or file name (issue 19).
                 if out.response.double_clicked() && let Some(pos) = out.response.interact_pointer_pos() {
                     let c = out.galley.cursor_from_pos(pos - out.galley_pos).index.0;
@@ -876,6 +893,16 @@ impl App {
                 }
             }
         }
+        if let Some(r) = text_resp {
+            r.context_menu(|ui| {
+                use crate::actions::Action::*;
+                self.menu_item(ui, FrameLines);
+                ui.separator();
+                for a in [ToggleComment, Hide, ShowAll] {
+                    self.menu_item(ui, a);
+                }
+            });
+        }
         self.complete_follow(ui.ctx(), id, view.as_ref(), buf.as_deref(), cursor, caret_at, changed && !pasted);
         if self.complete_ui(ui.ctx(), id, complete_key, view.as_ref(), buf.as_deref(), caret_at) {
             return;
@@ -1033,13 +1060,9 @@ impl App {
     /// selected, whether only its problems show, and how many it has.
     pub(super) fn problem_rows(&mut self) -> (Vec<usize>, bool, bool, usize) {
         let show_info = self.settings.show_info_issues;
-        // With something selected, its own problems by default: the lines
-        // selected and the lines using a selected vertex.
         let has_sel = !self.sel.lines.is_empty() || !self.sel.verts.is_empty();
-        if !has_sel {
-            self.panes.problems_all = false;
-        }
-        let only_sel = has_sel && !self.panes.problems_all;
+        // Only when asked for: the lines selected and those using a selected vertex.
+        let only_sel = has_sel && self.panes.problems_selected;
         let in_sel = |line: Option<usize>| {
             line.is_some_and(|l| {
                 self.sel.lines.contains(&l)

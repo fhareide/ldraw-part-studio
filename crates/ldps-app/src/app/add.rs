@@ -393,12 +393,7 @@ impl App {
     }
 
     pub(super) fn add_menu_items(&mut self, ui: &mut egui::Ui) {
-        use crate::actions::Action::*;
-        for a in [AddVertex, AddLine, AddCond, AddTriangle, AddQuad] {
-            self.menu_item(ui, a);
-        }
-        ui.separator();
-        self.menu_item(ui, RemoveHelpers);
+        self.show_items(ui, &super::menus::add());
     }
 
     /// What a click does while adding, for the status bar.

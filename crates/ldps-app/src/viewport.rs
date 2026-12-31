@@ -156,7 +156,7 @@ impl Camera {
     }
 
     /// From the target towards the eye.
-    fn dir(&self) -> DVec3 {
+    pub fn dir(&self) -> DVec3 {
         DVec3::new(self.pitch.cos() * self.yaw.sin(), -self.pitch.sin(), -self.pitch.cos() * self.yaw.cos())
     }
 
@@ -1018,6 +1018,14 @@ impl Viewport {
         }
         let yaw = if d.x.hypot(d.z) > 1e-6 { d.x.atan2(-d.z) } else { 0.0 };
         self.turn_to(yaw, (-d.y).clamp(-1.0, 1.0).asin(), middle, true, now);
+    }
+
+    /// Turn smoothly to look at the same place from `d` (in the scene).
+    pub fn look_along(&mut self, d: DVec3, now: f64) {
+        let d = d.normalize();
+        let yaw = if d.x.hypot(d.z) > 1e-6 { d.x.atan2(-d.z) } else { self.camera.yaw };
+        self.camera.leave_view_ortho();
+        self.turn_to(yaw, (-d.y).clamp(-1.0, 1.0).asin(), None, false, now);
     }
 
     /// Turn smoothly back to the slanted view the program starts with.

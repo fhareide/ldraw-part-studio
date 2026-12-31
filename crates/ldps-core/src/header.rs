@@ -116,7 +116,7 @@ pub fn check_header(doc: &Document, file_name: Option<&str>, out: &mut Vec<Issue
     let first_line = doc.lines.iter().position(|l| l.kind != Kind::Empty);
     let mut with_fix: Vec<Issue> = vec![];
     let mut push = |line: Option<usize>, severity, code, message: String| {
-        out.push(Issue { line, severity, code, message, fix: None });
+        out.push(Issue { line, severity, code, message, fix: None, other: None, at: vec![] });
     };
 
     if h.title.is_none() {
@@ -135,6 +135,8 @@ pub fn check_header(doc: &Document, file_name: Option<&str>, out: &mut Vec<Issue
                     let file_base = file.rsplit(['/', '\\']).next().unwrap_or(file);
                     let prefix = name.trim().rsplit_once('\\').map(|(p, _)| format!("{p}\\")).unwrap_or_default();
                     with_fix.push(Issue {
+                        other: None,
+                        at: vec![],
                         line: Some(*i),
                         severity: Severity::Error,
                         code: "header-name-mismatch",
@@ -188,6 +190,8 @@ pub fn check_header(doc: &Document, file_name: Option<&str>, out: &mut Vec<Issue
     let optional_out = fields.all().windows(2).any(|w| w[0].0 > w[1].0);
     if present.windows(2).any(|w| w[0] > w[1]) {
         with_fix.push(Issue {
+            other: None,
+            at: vec![],
             line: present.first().copied(),
             severity: Severity::Warning,
             code: "header-order",
@@ -196,6 +200,8 @@ pub fn check_header(doc: &Document, file_name: Option<&str>, out: &mut Vec<Issue
         });
     } else if optional_out {
         with_fix.push(Issue {
+            other: None,
+            at: vec![],
             line: fields.all().windows(2).find(|w| w[0].0 > w[1].0).map(|w| w[1].1),
             severity: Severity::Info,
             code: "header-order",
@@ -276,6 +282,8 @@ pub fn check_duplicates(doc: &Document, out: &mut Vec<Issue>) {
             continue;
         };
         let mut is = Issue {
+            other: None,
+            at: vec![],
             line: Some(i),
             severity: Severity::Info,
             code: "header-duplicate",
@@ -346,7 +354,7 @@ fn check_fields(doc: &Document, file_name: Option<&str>, out: &mut Vec<Issue>) {
     let kind = org.as_ref().map(|o| o.kind.as_str());
     let alias = org.as_ref().is_some_and(|o| o.qualifiers.iter().any(|q| q == "Alias"));
     let mut issue = |line: Option<usize>, severity, code, message: String, fix: Option<(&str, Vec<TextEdit>)>| {
-        out.push(Issue { line, severity, code, message, fix: fix.map(|(l, e)| Fix { label: l.into(), edits: e }) });
+        out.push(Issue { other: None, at: vec![], line, severity, code, message, fix: fix.map(|(l, e)| Fix { label: l.into(), edits: e }) });
     };
 
     // Description.

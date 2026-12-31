@@ -33,6 +33,12 @@ pub struct Issue {
     pub code: &'static str,
     pub message: String,
     pub fix: Option<Fix>,
+    /// The other line it is about (0-based): the one it overlaps or repeats.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub other: Option<usize>,
+    /// The points that are wrong, where the message is about some.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub at: Vec<[f64; 3]>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -88,13 +94,18 @@ fn vf<const N: usize>(v: &[Vertex; N]) -> [V3; N] {
 }
 
 fn issue(line: usize, severity: Severity, code: &'static str, message: impl Into<String>) -> Issue {
-    Issue { line: Some(line), severity, code, message: message.into(), fix: None }
+    Issue { line: Some(line), severity, code, message: message.into(), fix: None, other: None, at: vec![] }
 }
 
 impl Issue {
     /// Whether this is the one note of [`sum_up_precision`].
     pub fn is_precision_sum(&self) -> bool {
         self.code == "precision" && self.line.is_none()
+    }
+
+    fn with_other(mut self, line: usize) -> Issue {
+        self.other = Some(line);
+        self
     }
 
     pub(crate) fn with_fix(mut self, label: impl Into<String>, edits: Vec<TextEdit>) -> Issue {
@@ -176,6 +187,8 @@ pub fn check(doc: &Document, ctx: &Context, cfg: &CheckConfig) -> Vec<Issue> {
 
     if doc.not_utf8 {
         out.push(Issue {
+            other: None,
+            at: vec![],
             line: None,
             severity: Severity::Warning,
             code: "encoding",
@@ -185,6 +198,8 @@ pub fn check(doc: &Document, ctx: &Context, cfg: &CheckConfig) -> Vec<Issue> {
     }
     if doc.mixed_eol {
         out.push(Issue {
+            other: None,
+            at: vec![],
             line: None,
             severity: Severity::Info,
             code: "mixed-line-endings",
@@ -314,6 +329,7 @@ pub fn check(doc: &Document, ctx: &Context, cfg: &CheckConfig) -> Vec<Issue> {
             if let Some(&first) = seen.get(&key) {
                 out.push(
                     issue(i, Severity::Error, "duplicate", format!("same as line {}", first + 1))
+                        .with_other(first)
                         .with_fix("Delete the duplicate", delete_lines(&with_inverts(doc, &[i].into()))),
                 );
             } else {
@@ -353,12 +369,14 @@ pub fn check(doc: &Document, ctx: &Context, cfg: &CheckConfig) -> Vec<Issue> {
         .filter_map(|is| is.line)
         .collect();
     for (i, other) in crate::overlap::find_with(doc, cfg, Some(&|i| !broken.contains(&i))) {
-        out.push(issue(i, Severity::Error, "overlap", format!("overlaps line {} in the same plane", other + 1)));
+        out.push(issue(i, Severity::Error, "overlap", format!("overlaps line {} in the same plane", other + 1)).with_other(other));
     }
 
     // The Parts Tracker takes no part without '0 BFC CERTIFY CCW'.
     if has_geometry && certify.is_none() && !is_mpd && header.is_library_file() {
         out.push(Issue {
+            other: None,
+            at: vec![],
             line: None,
             severity: Severity::Error,
             code: "bfc-uncertified",
@@ -616,7 +634,7 @@ pub fn sum_up_precision(doc: &Document, issues: &mut Vec<Issue>) {
     };
     let mut edits: Vec<TextEdit> = long.into_iter().filter_map(|i| i.fix).flat_map(|f| f.edits).collect();
     edits.sort_by_key(|e| e.line);
-    issues.push(Issue { line: None, severity, code: "precision", message, fix: None }.with_fix("Round the part", edits));
+    issues.push(Issue { line: None, severity, code: "precision", message, fix: None, other: None, at: vec![] }.with_fix("Round the part", edits));
 }
 
 /// Edits that delete every helper vertex (`0 !LPE VERTEX`) in the file.

@@ -33,10 +33,12 @@ mod add;
 mod agent;
 mod cursor;
 mod measure;
+mod menus;
 mod merge;
 mod modeling;
 mod prims;
 mod review;
+mod problem_view;
 mod problems;
 mod inline;
 mod inner;
@@ -169,6 +171,8 @@ pub struct App {
     keymap: Keymap,
     /// Commands chosen this frame, run once drawing is done.
     queued: Vec<Action>,
+    /// The window fills the screen.
+    full_screen: bool,
     status: String,
     /// AI agents in the window, through the live link (`agent.rs`).
     agent: agent::AgentState,
@@ -220,6 +224,8 @@ impl App {
         settings_ui::install_fonts(&cc.egui_ctx);
         let dock = Dock::load(settings.workspace);
         let mut app = App::bare(settings, keymap, library, dock, cc.wgpu_render_state.clone());
+        let names: Vec<&str> = app.menus().into_iter().map(|m| m.0).collect();
+        crate::mac_menu::install(&names);
         app.apply_settings(&cc.egui_ctx);
         let reopen = app.settings.open_file.clone().filter(|_| app.settings.reopen_last_file);
         match files.first().cloned().or(reopen.filter(|p| ldps_core::files::is_file(p))) {
@@ -303,6 +309,7 @@ impl App {
             settings,
             keymap,
             queued: vec![],
+            full_screen: false,
             status: String::new(),
             agent: Default::default(),
             status_time: Instant::now(),
@@ -959,6 +966,7 @@ impl App {
             Action::ToggleNearMisses => self.settings.show_near_misses,
             Action::ToggleStats => self.settings.show_stats,
             Action::ToggleSidebar => self.dock.is_front(Pane::Selection),
+            Action::FullScreen => self.full_screen,
             Action::ToggleXray => self.settings.xray,
             Action::ToggleInline => self.settings.inline_edit,
             Action::ToggleSnap => self.settings.snap,
@@ -1132,6 +1140,7 @@ impl App {
                 self.settings.show_vertex_dots ^= true;
                 self.save_settings();
             }
+            Action::FullScreen => ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!self.full_screen)),
             Action::ToggleSidebar => {
                 if self.dock.is_front(Pane::Selection) {
                     self.dock.hide_column(Pane::Selection);
@@ -1191,8 +1200,12 @@ impl App {
                 self.version += 1;
             }
             Action::FrameSelection => {
-                if let Some((lo, hi)) = self.selection_box() {
-                    self.viewport.frame_box(lo, hi);
+                self.frame_chosen();
+            }
+            Action::FrameLines => {
+                if self.frame_chosen() {
+                    self.panes.show.push(crate::dock::Pane::View3D);
+                    self.face_chosen(ctx.input(|i| i.time));
                 }
             }
             Action::ViewFront => self.viewport.set_view(StdView::Front),
@@ -1573,6 +1586,13 @@ thread_local! {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.handed_over(ui.ctx());
+        let full = ui.input(|i| i.viewport().fullscreen == Some(true));
+        // Each frame of it: the title bar comes some time after the start.
+        if full || self.full_screen {
+            crate::mac_menu::hide_title(full);
+        }
+        self.full_screen = full;
+        self.system_menu_bar(ui.ctx());
         self.put_down_tools();
         self.frame_ui(ui);
         self.drop_live(ui.ctx());
@@ -1668,6 +1688,11 @@ impl App {
 
         self.handle_shortcuts(&ctx);
 
+        // Where the Mac's menu bar stays over the top of a full screen.
+        let over = if self.full_screen { crate::mac_menu::overlap() / ctx.zoom_factor() } else { 0.0 };
+        if over > 0.5 {
+            egui::Panel::top("under the menu bar").exact_size(over).frame(egui::Frame::NONE.fill(egui::Color32::BLACK)).show(ui, |_| {});
+        }
         egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {

@@ -636,6 +636,7 @@ fn precision_page(r: &mut Rows, d: &mut Settings) {
         r.num("Coplanar warning angle", "A quad bent more than this is a warning.", "warped bend", &mut d.coplanar_warn_deg, 0.0..=10.0, 0.01, "°");
         r.num("Coplanar error angle", "A quad bent more than this is an error.", "warped bend", &mut d.coplanar_error_deg, 0.0..=20.0, 0.01, "°");
         r.switch("Show info problems", "Hints that are not errors or warnings.", "issues", &mut d.show_info_issues);
+        r.switch("Frame problems in 3D", "A click on a problem also brings its line into the middle of the 3D view.", "zoom issues camera", &mut d.frame_problems);
         let desc = "A vertex just off another face's edge, on a soft edge, can leave a crack. Tools > Fix T-junctions splits the faces.";
         r.switch("Warn about T-junctions", desc, "crack check", &mut d.warn_tjunctions);
     });
@@ -711,7 +712,7 @@ fn copy_page(page: Page, s: &Settings, dst: &mut Settings) {
         Page::Library => copy!(library_path, other_libraries, tex2ldraw_command, import_folder),
         Page::NewParts => copy!(author_name, author_user, default_license),
         Page::Precision => {
-            copy!(build_decimals, coord_decimals, matrix_decimals, collinear_deg, coplanar_warn_deg, coplanar_error_deg, show_info_issues, warn_tjunctions)
+            copy!(build_decimals, coord_decimals, matrix_decimals, collinear_deg, coplanar_warn_deg, coplanar_error_deg, show_info_issues, frame_problems, warn_tjunctions)
         }
         Page::Editor => copy!(editor_font_size, editor_line_numbers, editor_highlight_line, editor_group_colours, complete_refs, complete_parts, complete_subparts, complete_primitives, complete_own, complete_at_cursor),
         Page::View3D => copy!(

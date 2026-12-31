@@ -1019,28 +1019,17 @@ impl App {
     }
 
     /// The overlay switches, as a popover that stays open.
-    fn overlays(&mut self, ui: &mut egui::Ui) {
-        use Action::*;
+    pub(super) fn overlays(&mut self, ui: &mut egui::Ui) {
         // The shortcuts stand at the right of the menu, not of the window.
         ui.set_width(250.0);
-        let groups: [(&str, &[Action]); 4] = [
-            ("Lines", &[ToggleEdges, ToggleConds, ToggleAllConds]),
-            ("Faces", &[ToggleFaceWires, ToggleBfc, ToggleBfcBack]),
-            ("Vertices", &[ToggleVertexDots, ToggleNearMisses]),
-            ("Guides", &[ToggleFloor, ToggleAxes, ToggleStats]),
-        ];
-        for (i, (name, list)) in groups.iter().enumerate() {
+        for (i, (name, list)) in super::menus::OVERLAYS.iter().enumerate() {
             if i > 0 {
                 ui.add_space(4.0);
             }
-            ui.label(RichText::new(name.to_uppercase()).small().weak());
+            ui.label(RichText::new(*name).small().weak());
             for &a in *list {
                 let mut on = self.checked(a).unwrap_or(false);
-                let label = match a {
-                    ToggleAxes => "Axis balls",
-                    ToggleAllConds => "All conditional lines",
-                    _ => a.label(),
-                };
+                let label = super::menus::overlay_label(a);
                 ui.horizontal(|ui| {
                     let r = ui.checkbox(&mut on, label);
                     let k = self.keymap.text(a);
@@ -1055,79 +1044,6 @@ impl App {
                 });
             }
         }
-    }
-
-    /// The View menu of the menu bar.
-    pub(super) fn view_menu(&mut self, ui: &mut egui::Ui) {
-        use Action::*;
-        for a in [FrameAll, FrameSelection] {
-            self.menu_item(ui, a);
-        }
-        ui.menu_button("View from", |ui| {
-            for a in [ViewFront, ViewBack, ViewLeft, ViewRight, ViewTop, ViewBottom, ViewIso] {
-                self.menu_item(ui, a);
-            }
-        });
-        self.menu_item(ui, ToggleOrtho);
-        self.menu_item(ui, ToggleFreeOrbit);
-        self.menu_item(ui, ToggleSidebar);
-        ui.separator();
-        ui.label(RichText::new("SHADING").small().weak());
-        for a in [ShadeWireframe, ShadeSolid, ShadeSmooth, ShadeUnlit] {
-            self.menu_item(ui, a);
-        }
-        ui.menu_button("Overlays", |ui| self.overlays(ui));
-        if self.mesh.instances.len() > 1 {
-            self.menu_item(ui, NextCopy);
-        }
-        ui.separator();
-        for a in [ZoomIn, ZoomOut, ZoomReset] {
-            self.menu_item(ui, a);
-        }
-    }
-
-    pub(super) fn select_menu(&mut self, ui: &mut egui::Ui) {
-        use Action::*;
-        self.select_tools_menu(ui);
-        ui.separator();
-        ui.label(RichText::new("A CLICK PICKS").small().weak());
-        for a in [ModeVertices, ModeEdges, SelectFaces, SelectSubfiles, SelectLines, SelectConds, ModePrimitives] {
-            self.menu_item(ui, a);
-        }
-        ui.separator();
-        self.menu_item(ui, ToggleXray);
-    }
-
-    pub(super) fn geometry_menu(&mut self, ui: &mut egui::Ui) {
-        use Action::*;
-        self.menu_item(ui, Move);
-        ui.menu_button("Add", |ui| self.add_menu_items(ui));
-        ui.menu_button("Snap (3D cursor)", |ui| self.snap_menu_items(ui));
-        ui.separator();
-        for a in [Extrude, ExtrudeIndividual, Bevel, BevelVertices] {
-            self.menu_item(ui, a);
-        }
-        ui.separator();
-        for a in [SplitEdges, Subdivide, SmoothVertices, Flatten, MakeRound] {
-            self.menu_item(ui, a);
-        }
-        ui.separator();
-        ui.menu_button("Merge", |ui| self.merge_menu_items(ui));
-        self.menu_item(ui, SnapToGrid);
-        ui.separator();
-        for a in [Flip, MirrorX, MirrorY, MirrorZ] {
-            self.menu_item(ui, a);
-        }
-        ui.separator();
-        for a in [EdgesToConds, CondsToEdges] {
-            self.menu_item(ui, a);
-        }
-        ui.separator();
-        for a in [Cut, Copy, Paste, Duplicate, Delete] {
-            self.menu_item(ui, a);
-        }
-        self.menu_item(ui, TakeColour);
-        self.menu_item(ui, ToggleMoveAdjacent);
     }
 
     /// The axis balls in the top-right corner, which work as in Tex2LDraw:

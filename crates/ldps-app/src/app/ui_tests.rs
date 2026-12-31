@@ -1631,23 +1631,25 @@ fn line_numbers_find_their_rows_far_down_at_any_display_scaling() {
 }
 
 #[test]
-fn problems_show_the_selection_s_own_by_default() {
+fn problems_show_the_selection_s_own_when_asked() {
     // Two bent quads; the second is selected.
     let mut h = Harness::new("4 16 0 0 0 10 0 0 10 10 0 0 10 5\n4 16 20 0 0 30 0 0 30 10 0 20 10 5\n");
     let base = h.app.doc.lines.len() - 2;
     let all = h.app.problem_rows().0;
     assert!(all.len() >= 2, "{:?}", h.app.issues);
     h.app.sel.lines = [base + 1].into_iter().collect();
+    // Selecting alone does not shorten the list; ticking "Selected" does.
+    let (shown, has, only, n) = h.app.problem_rows();
+    assert!(shown == all && has && !only && n >= 1);
+    h.app.panes.problems_selected = true;
     let (shown, has, only, n) = h.app.problem_rows();
     assert!(has && only);
     assert!(n >= 1 && shown.len() < all.len());
     assert!(shown.iter().all(|&i| h.app.issues[i].line == Some(base + 1)));
-    // Turned off: all again, until the selection is emptied.
-    h.app.panes.problems_all = true;
-    assert_eq!(h.app.problem_rows().0, all);
+    // Still ticked, but nothing is selected: all.
     h.app.sel = Default::default();
-    h.app.problem_rows();
-    assert!(!h.app.panes.problems_all, "on again for the next selection");
+    assert_eq!(h.app.problem_rows().0, all);
+    assert!(h.app.panes.problems_selected);
     // A selected vertex picks the lines using it.
     h.app.sel.verts = h.app.doc.lines[base].kind.vertices().iter().take(1).copied().collect();
     assert!(h.app.problem_rows().0.iter().all(|&i| h.app.issues[i].line == Some(base)));
@@ -2028,6 +2030,114 @@ fn problems_group_by_type_with_counts_and_fold() {
         h.ctx.run_ui(raw, |ui| h.app.problems_pane(ui)).drop_without_applying_deltas();
         h.app.panes.problems_folded.clear();
     }
+}
+
+#[test]
+fn a_clicked_problem_is_shown_until_it_is_solved() {
+    // Two faces that share a strip, and a box lid in front of them.
+    let mut h = Harness::new("4 16 0 0 0 10 0 0 10 0 10 0 0 10\n4 16 6 0 2 16 0 2 16 0 8 6 0 8\n4 16 -50 -5 -50 50 -5 -50 50 -5 50 -50 -5 50\n");
+    let k = h.app.issues.iter().position(|i| i.code == "overlap").unwrap();
+    let (line, other) = (h.app.issues[k].line.unwrap(), h.app.issues[k].other.unwrap());
+    h.app.show_problem(k);
+    h.app.frame_problem(line);
+    let c = h.app.viewport.camera;
+    // On the strip, not on the whole face.
+    assert!(c.target.distance(DVec3::new(8.0, 0.0, 5.0)) < 1e-9, "{c:?}");
+    assert!(c.dir().y < 0.0, "from above, where the lid is");
+    h.app.face_problem(0.0);
+    while h.app.viewport.step_turn(1.0) {}
+    let c = h.app.viewport.camera;
+    assert!(c.dir().y > 0.35 && c.target.distance(DVec3::new(8.0, 0.0, 5.0)) < 1e-9, "from below: {:?}", c.dir());
+    // It can be seen now, so the view stays.
+    h.app.face_problem(2.0);
+    assert!(!h.app.viewport.step_turn(2.0));
+    // A line put in above: still the same problem.
+    h.app.apply_doc_change(|d| { d.apply(&[ldps_core::model::TextEdit::insert(other, "0 // here")]); 1 }, "Note");
+    h.app.follow_problem();
+    assert!(h.app.panes.problem.as_ref().is_some_and(|s| s.pin.area.len() == 4));
+    let l = line + 1;
+    h.app.apply_doc_change(|d| { d.apply(&[ldps_core::model::TextEdit::delete(l)]); 1 }, "Delete");
+    h.app.follow_problem();
+    assert!(h.app.panes.problem.is_none(), "solved");
+    // Nothing to point at for a problem of the header.
+    if let Some(k) = h.app.issues.iter().position(|i| i.code.starts_with("header")) {
+        h.app.show_problem(k);
+        assert!(h.app.panes.problem.is_none());
+    }
+}
+
+#[test]
+fn the_system_s_menus_have_what_the_window_s_have() {
+    use crate::mac_menu::{Entry, Pick};
+    fn walk(list: &[Entry], out: &mut Vec<(Pick, String, bool, bool)>) {
+        for e in list {
+            match e {
+                Entry::Item { pick, label, enabled, checked, .. } => out.push((pick.clone(), label.clone(), *enabled, *checked)),
+                Entry::Sub(_, l) => walk(l, out),
+                Entry::Line | Entry::Head(_) => {}
+            }
+        }
+    }
+    let ctx = egui::Context::default();
+    let mut h = Harness::new("4 16 0 0 0 10 0 0 10 0 10 0 0 10\n");
+    h.app.settings.recent_files = vec!["/nowhere/a.dat".into()];
+    let menus = h.app.system_menus(&ctx);
+    assert_eq!(menus.iter().map(|m| m.0).collect::<Vec<_>>(), ["File", "Edit", "Select", "View", "Geometry", "Tools", "Window", "Help"]);
+    let mut all = vec![];
+    menus.iter().for_each(|m| walk(&m.1, &mut all));
+    let find = |p: Pick| all.iter().find(|e| e.0 == p).unwrap_or_else(|| panic!("{p:?}"));
+    assert!(find(Pick::Do(Action::Save)).1 == "Save" && !find(Pick::Do(Action::Undo)).2);
+    assert!(find(Pick::Do(Action::ToggleEdges)).3, "a tick on what is on");
+    assert_eq!(find(Pick::Recent("/nowhere/a.dat".into())).1, "a.dat");
+    // Choosing does the same as in the window.
+    h.app.pick(Pick::Do(Action::SelectAll));
+    assert!(h.app.queued.contains(&Action::SelectAll));
+    let on = h.app.dock.is_shown(Pane::Problems);
+    h.app.pick(Pick::Pane(Pane::Problems));
+    assert_ne!(h.app.dock.is_shown(Pane::Problems), on);
+    h.app.pick(Pick::ClearRecent);
+    assert!(h.app.settings.recent_files.is_empty());
+}
+
+#[test]
+fn the_text_frames_its_lines_in_3d() {
+    // A face under a lid, and a face elsewhere.
+    let mut h = Harness::new("4 16 0 0 0 10 0 0 10 0 10 0 0 10\n4 16 -50 -5 -50 50 -5 -50 50 -5 50 -50 -5 50\n4 16 100 0 0 110 0 0 110 0 10 100 0 10\n");
+    let base = h.app.doc.lines.len() - 3;
+    let ctx = egui::Context::default();
+    // Nothing selected: the line at the cursor. It is hidden from above.
+    h.app.sel = Default::default();
+    h.app.cursor_line = base;
+    h.app.run(&ctx, Action::FrameLines);
+    while h.app.viewport.step_turn(1.0) {}
+    let c = h.app.viewport.camera;
+    assert!(c.target.distance(DVec3::new(5.0, 0.0, 5.0)) < 1e-9 && c.dir().y > 0.35, "{c:?}");
+    // Several lines: all of them, from where the view is.
+    h.app.sel.lines = [base, base + 2].into();
+    h.app.run(&ctx, Action::FrameLines);
+    assert!(!h.app.viewport.step_turn(2.0));
+    let c = h.app.viewport.camera;
+    assert!(c.target.distance(DVec3::new(55.0, 0.0, 5.0)) < 1e-9, "{c:?}");
+    // A comment draws nothing: the view stays.
+    h.app.sel.lines = [0].into();
+    h.app.run(&ctx, Action::FrameLines);
+    assert_eq!(h.app.viewport.camera.target, c.target);
+}
+
+#[test]
+fn a_problem_can_be_framed_in_3d() {
+    let mut h = listed(PROBLEMS);
+    let l = h.app.issues.iter().find(|i| i.code == "precision").and_then(|i| i.line).unwrap();
+    let pts: Vec<DVec3> = h.app.doc.lines[l].kind.vertices().iter().map(|v| DVec3::from(v.f())).collect();
+    let (lo, hi) = pts.iter().fold((pts[0], pts[0]), |(a, b), p| (a.min(*p), b.max(*p)));
+    let angle = h.app.viewport.camera.yaw;
+    h.app.frame_problem(l);
+    let c = h.app.viewport.camera;
+    assert!(c.target.distance((lo + hi) * 0.5) < 1e-9 && c.yaw == angle, "{c:?}");
+    assert!(c.distance > (hi - lo).length());
+    // A line that draws nothing leaves the view alone.
+    h.app.frame_problem(0);
+    assert_eq!(h.app.viewport.camera.target, c.target);
 }
 
 #[test]
@@ -4064,4 +4174,20 @@ fn a_line_that_goes_past_the_camera_can_be_picked() {
     let l = crate::viewport::ScreenLine::new(&h.vp, h.rect, [0.0; 3], [0.0, 0.0, -1000.0]).unwrap();
     let (d, k) = l.nearest(p);
     assert!(d < 0.01 && (k - 0.2).abs() < 1e-3, "{d} {k}");
+}
+
+#[test]
+fn the_top_row_names_the_file_in_full_screen() {
+    let mut h = Harness::new("4 16 0 0 0 10 0 0 10 0 10 0 0 10\n");
+    h.app.last_title = "44031.dat • - LDraw Part Studio".into();
+    let mut names = |full: bool| -> usize {
+        h.app.full_screen = full;
+        let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1500.0, 800.0))), ..Default::default() };
+        let out = h.ctx.run_ui(raw, |ui| h.app.menu_bar(ui));
+        let n = out.shapes.iter().filter(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "44031.dat •")).count();
+        out.drop_without_applying_deltas();
+        n
+    };
+    assert_eq!(names(false), 0, "the title bar has it");
+    assert_eq!(names(true), 1);
 }

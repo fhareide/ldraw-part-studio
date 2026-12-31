@@ -9,6 +9,7 @@ use eframe::egui;
 use egui::{Color32, RichText};
 use ldps_core::Severity;
 use ldps_core::check::apply_fixes;
+use ldps_core::model::Kind;
 use ldps_core::round::Precision;
 use ldps_core::problems::{self, Group};
 
@@ -21,7 +22,8 @@ pub(super) enum Row {
 
 /// What a click in the panel asks for, done after drawing.
 enum Ask {
-    Jump(usize),
+    /// To this problem's line in the text and, if asked, in 3D.
+    Jump(usize, bool),
     Fix(usize),
     FixSimilar(&'static str),
     SelectSimilar(&'static str),
@@ -103,6 +105,72 @@ impl App {
         self.set_status(format!("Selected {} line(s) with {code}", lines.len()));
     }
 
+    /// The points of what a line draws, for a subfile of all in it.
+    fn drawn_points(&self, line: usize) -> Vec<[f64; 3]> {
+        let source = line as u32;
+        match self.doc.lines.get(line).map(|l| &l.kind) {
+            Some(Kind::Ref(r)) => {
+                let pts: Vec<_> = self.mesh.tris.iter().filter(|t| t.source == source).flat_map(|t| t.p).collect();
+                // Its place when the file is not found or draws no faces.
+                if pts.is_empty() { vec![r.pos.f()] } else { pts }
+            }
+            Some(k) => k.vertices().iter().map(|v| v.f()).collect(),
+            None => vec![],
+        }
+    }
+
+    /// Frame these points, with `room` (a part of their size) round them, and
+    /// never so close that the place is lost.
+    fn frame_points(&mut self, pts: &[[f64; 3]], room: f64) {
+        let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
+        for p in pts {
+            for k in 0..3 {
+                lo[k] = lo[k].min(p[k]);
+                hi[k] = hi[k].max(p[k]);
+            }
+        }
+        for k in 0..3 {
+            let more = ((hi[k] - lo[k]) * room).max(2.0);
+            lo[k] -= more;
+            hi[k] += more;
+        }
+        self.viewport.frame_box(lo, hi);
+    }
+
+    /// Frame what is selected, or the line at the text cursor. False if that
+    /// draws nothing.
+    pub(super) fn frame_chosen(&mut self) -> bool {
+        let pts: Vec<[f64; 3]> = if self.sel.verts.is_empty() && self.sel.inner.is_empty() {
+            let lines: Vec<usize> = if self.sel.lines.is_empty() { vec![self.cursor_line] } else { self.sel.lines.iter().copied().collect() };
+            lines.iter().flat_map(|&l| self.drawn_points(l)).collect()
+        } else {
+            self.selection_box().map_or(vec![], |(lo, hi)| vec![lo, hi])
+        };
+        if pts.is_empty() {
+            self.set_status("The selected text draws nothing to frame in 3D");
+            return false;
+        }
+        self.frame_points(&pts, 0.05);
+        true
+    }
+
+    /// Frame a line in the 3D view, with some of the part around it.
+    pub(super) fn frame_problem(&mut self, line: usize) {
+        let mut pts = self.drawn_points(line);
+        // Closer in on a part of a face that is wrong.
+        let area = self.panes.problem.as_ref().map(|s| &s.pin.area).filter(|a| a.len() > 2);
+        let close = area.is_some();
+        if let Some(a) = area {
+            pts = a.clone();
+        }
+        if pts.is_empty() {
+            self.set_status(format!("Line {} draws nothing to frame in 3D", line + 1));
+            return;
+        }
+        self.frame_points(&pts, if close { 0.5 } else { 0.05 });
+        self.panes.show.push(Pane::View3D);
+    }
+
     /// These problems as text, for the clipboard.
     pub(super) fn problem_info(&self, which: &[usize]) -> String {
         problems::describe_all(&self.doc, &self.issues, which)
@@ -129,7 +197,7 @@ impl App {
         let p = Palette::new(ui.visuals().dark_mode);
         // Review mode shows the problems but offers no fixes.
         let review = self.reviewing();
-        let (_, has_sel, only_sel, of_sel) = self.problem_rows();
+        let (_, _, only_sel, of_sel) = self.problem_rows();
         let (groups, rows) = self.problem_groups();
         let errors = self.issues.iter().filter(|i| i.severity == Severity::Error).count();
         let warnings = self.issues.iter().filter(|i| i.severity == Severity::Warning).count();
@@ -147,14 +215,11 @@ impl App {
                 let _ = self.settings.save();
             }
             ui.separator();
-            let mut only = only_sel;
-            let tip = if has_sel {
-                "Only the problems on the selected lines and vertices"
-            } else {
-                "Select lines or vertices to see only their problems"
-            };
-            if ui.add_enabled(has_sel, egui::Checkbox::new(&mut only, format!("Selected ({of_sel})"))).on_hover_text(tip).changed() {
-                self.panes.problems_all = !only;
+            let tip = "Only the problems on the selected lines and vertices, when some are selected";
+            ui.checkbox(&mut self.panes.problems_selected, format!("Selected ({of_sel})")).on_hover_text(tip);
+            let tip = "A click on a problem also brings its line into the middle of the 3D view";
+            if ui.checkbox(&mut self.settings.frame_problems, "Frame in 3D").on_hover_text(tip).changed() {
+                let _ = self.settings.save();
             }
             if !self.mesh.missing.is_empty() {
                 ui.label(RichText::new(format!("Missing: {}", self.mesh.missing.join(", "))).color(p.error));
@@ -242,9 +307,9 @@ impl App {
                                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                                 .on_hover_text(format!("{text}\n[{}] Right-click for more", is.code));
                             if link.clicked()
-                                && let Some(l) = is.line
+                                && is.line.is_some()
                             {
-                                set(Ask::Jump(l));
+                                set(Ask::Jump(idx, self.settings.frame_problems));
                             }
                             link.context_menu(|ui| {
                                 if !review
@@ -252,6 +317,12 @@ impl App {
                                     && ui.button(&f.label).clicked()
                                 {
                                     set(Ask::Fix(idx));
+                                    ui.close();
+                                }
+                                if is.line.is_some()
+                                    && ui.button("Frame in 3D").on_hover_text("Bring its line into the middle of the 3D view").clicked()
+                                {
+                                    set(Ask::Jump(idx, true));
                                     ui.close();
                                 }
                                 if ui.button("Copy problem info").clicked() {
@@ -281,9 +352,15 @@ impl App {
         });
         match ask {
             None => {}
-            Some(Ask::Jump(l)) => {
+            Some(Ask::Jump(idx, frame)) => {
+                let Some(l) = self.issues[idx].line else { return };
+                self.show_problem(idx);
                 self.jump = Some((l, l, true));
                 self.panes.show.push(Pane::Text);
+                if frame {
+                    self.frame_problem(l);
+                    self.face_problem(ui.input(|i| i.time));
+                }
             }
             Some(Ask::Fix(idx)) => {
                 let issue = self.issues[idx].clone();
