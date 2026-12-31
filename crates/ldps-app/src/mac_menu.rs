@@ -22,6 +22,7 @@ pub enum Pick {
     Pane(Pane),
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // only read there
 #[derive(Clone, Debug)]
 pub enum Entry {
     Item { pick: Pick, label: String, key: Option<KeyboardShortcut>, enabled: bool, checked: bool },
