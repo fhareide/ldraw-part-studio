@@ -4045,3 +4045,23 @@ fn the_axis_balls_take_clicks_and_drags() {
     settle(&mut h);
     assert_eq!(deg(h.app.viewport.camera.yaw).rem_euclid(360.0), 270.0, "from the left");
 }
+
+#[test]
+fn a_line_that_goes_past_the_camera_can_be_picked() {
+    // Close over a long edge, with its far end behind the eye; a face under
+    // it that also goes past the camera hides the edge below.
+    let body = "2 24 0 0 0 0 0 -1000\n4 16 -50 0 0 50 0 0 50 0 -1000 -50 0 -1000\n2 24 0 5 0 5 5 0\n";
+    let mut h = Harness::looking(body, DVec3::new(0.0, -20.0, -300.0), DVec3::new(0.0, 0.0, -200.0));
+    let first = h.app.doc.lines.iter().position(|l| matches!(l.kind, ldps_core::model::Kind::Line(_))).unwrap();
+    h.app.tools.mode = EditMode::Primitives;
+    let p = h.at([0.0, 0.0, -200.0]);
+    h.click(p);
+    assert_eq!(h.app.sel.lines.iter().copied().collect::<Vec<_>>(), [first]);
+    h.app.tools.mode = EditMode::Edges;
+    h.click(p);
+    assert_eq!(h.app.sel.verts.len(), 2);
+    // The point found is the one under the mouse, not its share of the screen.
+    let l = crate::viewport::ScreenLine::new(&h.vp, h.rect, [0.0; 3], [0.0, 0.0, -1000.0]).unwrap();
+    let (d, k) = l.nearest(p);
+    assert!(d < 0.01 && (k - 0.2).abs() < 1e-3, "{d} {k}");
+}

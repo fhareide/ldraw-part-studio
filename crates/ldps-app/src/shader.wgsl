@@ -1,5 +1,7 @@
 struct Uniforms {
     view_proj: mat4x4<f32>,
+    // w = 1: where the eye is. w = 0 (orthographic): the way towards it, the
+    // same from everywhere.
     eye: vec4<f32>,
     light: vec4<f32>,
     // x: BFC view (1 = all its colours, 2 = back faces red, front faces as they are), y: unused, z: lighting (1 = on)
@@ -29,6 +31,10 @@ struct TriOut {
     @location(3) @interpolate(flat) flags: u32,
 };
 
+fn towards_eye(world: vec3<f32>) -> vec3<f32> {
+    return normalize(u.eye.xyz - world * u.eye.w);
+}
+
 @vertex
 fn vs_tri(v: TriIn) -> TriOut {
     var o: TriOut;
@@ -42,7 +48,7 @@ fn vs_tri(v: TriIn) -> TriOut {
 
 @fragment
 fn fs_tri(i: TriOut) -> @location(0) vec4<f32> {
-    let to_eye = normalize(u.eye.xyz - i.world);
+    let to_eye = towards_eye(i.world);
     var n = normalize(i.normal);
     // The stored normal points to the front (CCW) side of certified
     // triangles. Smoothed, it bends near an outline and can point away from
@@ -82,7 +88,7 @@ fn fs_tri(i: TriOut) -> @location(0) vec4<f32> {
 // face turns to the eye so the shape still reads through it.
 @fragment
 fn fs_overlay(i: TriOut) -> @location(0) vec4<f32> {
-    let to_eye = normalize(u.eye.xyz - i.world);
+    let to_eye = towards_eye(i.world);
     let g = cross(dpdx(i.world), dpdy(i.world));
     let gl = length(g);
     var facing = 1.0;
@@ -139,24 +145,68 @@ fn hidden_line() -> LineOut {
 fn lifted_z(world: vec3<f32>, clip: vec4<f32>) -> f32 {
     let p11 = length(vec3<f32>(u.view_proj[0].y, u.view_proj[1].y, u.view_proj[2].y));
     let per_px = 2.0 * clip.w / (max(u.view.y, 1.0) * max(p11, 1e-6));
-    let to_eye = u.eye.xyz - world;
-    let d = length(to_eye);
-    if (d < 1e-6) {
-        return clip.z;
+    var d = 1e30;
+    if (u.eye.w > 0.5) {
+        d = length(u.eye.xyz - world);
+        if (d < 1e-6) {
+            return clip.z;
+        }
     }
     // Enough for faces the line lies on, seen steeply, at the line's middle pixel.
     let lift = min(per_px * 3.0, d * 0.5);
-    let c = u.view_proj * vec4<f32>(world + to_eye / d * lift, 1.0);
+    let c = u.view_proj * vec4<f32>(world + towards_eye(world) * lift, 1.0);
     if (c.w <= 1e-6) {
         return clip.z;
     }
-    return c.z / c.w * clip.w;
+    // Not past the near plane, where it would be cut off.
+    return max(c.z / c.w * clip.w, 0.0);
+}
+
+// The part of a line in front of the camera and not far outside the view, as
+// fractions of its length (none: the first is the larger). An end behind the
+// camera has no place on screen, and one far outside is too coarse.
+fn line_in_view(a: vec4<f32>, b: vec4<f32>) -> vec2<f32> {
+    let k = 2.0;
+    let da = array<f32, 5>(a.z, k * a.w + a.x, k * a.w - a.x, k * a.w + a.y, k * a.w - a.y);
+    let db = array<f32, 5>(b.z, k * b.w + b.x, k * b.w - b.x, k * b.w + b.y, k * b.w - b.y);
+    var t = vec2<f32>(0.0, 1.0);
+    for (var i = 0; i < 5; i++) {
+        let fa = da[i];
+        let fb = db[i];
+        if (fa < 0.0 && fb < 0.0) {
+            return vec2<f32>(1.0, 0.0);
+        }
+        if (fa < 0.0) {
+            t.x = max(t.x, fa / (fa - fb));
+        } else if (fb < 0.0) {
+            t.y = min(t.y, fa / (fa - fb));
+        }
+    }
+    return t;
+}
+
+// Which side of the line on screen a control point is on (`n` is across the
+// line, `p` on it). Behind the camera the picture of a point is mirrored.
+fn side_of(n: vec2<f32>, p: vec2<f32>, c: vec4<f32>) -> f32 {
+    if (abs(c.w) < 1e-6) {
+        return dot(n, c.xy);
+    }
+    return dot(n, c.xy / c.w - p) * sign(c.w);
 }
 
 @vertex
 fn vs_line(v: LineIn, @builtin(vertex_index) vi: u32) -> LineOut {
-    let ca = u.view_proj * vec4<f32>(v.a, 1.0);
-    let cb = u.view_proj * vec4<f32>(v.b, 1.0);
+    var ca = u.view_proj * vec4<f32>(v.a, 1.0);
+    var cb = u.view_proj * vec4<f32>(v.b, 1.0);
+    let part = line_in_view(ca, cb);
+    if (part.x >= part.y) {
+        return hidden_line();
+    }
+    let wa = mix(v.a, v.b, part.x);
+    let wb = mix(v.a, v.b, part.y);
+    let whole = ca;
+    ca = mix(whole, cb, part.x);
+    cb = mix(whole, cb, part.y);
     // 4 and 5 are 0 and 1 with a colour of their own in the file.
     let coloured = v.kind >= 4u;
     let kind = select(v.kind, v.kind - 4u, coloured);
@@ -168,12 +218,9 @@ fn vs_line(v: LineIn, @builtin(vertex_index) vi: u32) -> LineOut {
     if (kind == 1u && u.view.w < 0.5) {
         let cc = u.view_proj * vec4<f32>(v.c, 1.0);
         let cd = u.view_proj * vec4<f32>(v.d, 1.0);
-        if (cc.w <= 1e-6 || cd.w <= 1e-6) {
-            return hidden_line();
-        }
         let n = vec2<f32>(pa.y - pb.y, pb.x - pa.x);
         // Zero counts as shown, like LDPartEditor.
-        if (dot(n, cc.xy / cc.w - pa) * dot(n, cd.xy / cd.w - pa) < 0.0) {
+        if (side_of(n, pa, cc) * side_of(n, pa, cd) < 0.0) {
             return hidden_line();
         }
     }
@@ -193,7 +240,7 @@ fn vs_line(v: LineIn, @builtin(vertex_index) vi: u32) -> LineOut {
     let kind_scale = select(select(1.0, u.params.w, kind == 1u), u.params.y, kind == 0u);
     let width = select(u.view.z * select(kind_scale, 1.8, kind == 2u), max(u.view.z * 0.5, 1.0), kind == 3u);
     var p = select(ca, cb, end > 0.5);
-    p.z = select(lifted_z(v.a, ca), lifted_z(v.b, cb), end > 0.5);
+    p.z = select(lifted_z(wa, ca), lifted_z(wb, cb), end > 0.5);
     // Widen sideways and extend the ends by half the width, so joints close.
     let off = (nrm * side + dir * (end * 2.0 - 1.0)) * width * 0.5;
     p = vec4<f32>(p.xy + off / half_vp * p.w, p.z, p.w);

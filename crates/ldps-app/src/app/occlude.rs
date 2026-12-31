@@ -36,13 +36,17 @@ impl<'a> Occluder<'a> {
                 continue;
             }
             let pts: Vec<Pos2> = t.p.iter().filter_map(|&p| project(&v.view_proj, rect, p)).collect();
-            if pts.len() < 3 {
-                continue; // behind the camera, or too close to it
+            if pts.is_empty() {
+                continue; // behind the camera
             }
             let (mut lo, mut hi) = (pts[0], pts[0]);
             for p in &pts[1..] {
                 lo = lo.min(*p);
                 hi = hi.max(*p);
+            }
+            if pts.len() < 3 {
+                // It goes past the camera: it may be anywhere in the view.
+                (lo, hi) = (rect.min, rect.max);
             }
             let cell = |x: f32, y: f32| {
                 (

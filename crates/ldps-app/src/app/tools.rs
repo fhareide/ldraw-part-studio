@@ -7,7 +7,7 @@
 use super::App;
 use super::occlude::{self, Occluder, lerp};
 use super::xform::{self, Handle, Lock, Orient, Xform, affine_about, scale_matrix};
-use crate::viewport::{ViewResult, project, ray};
+use crate::viewport::{ScreenLine, ViewResult, project, ray};
 use eframe::egui;
 use egui::{Color32, Pos2, Stroke};
 use glam::{DMat3, DVec3};
@@ -295,12 +295,6 @@ impl Default for ToolState {
             new_colour: 16,
         }
     }
-}
-
-fn dist_to_segment(p: Pos2, a: Pos2, b: Pos2) -> f32 {
-    let ab = b - a;
-    let t = ((p - a).dot(ab) / ab.length_sq().max(1e-6)).clamp(0.0, 1.0);
-    (a + ab * t).distance(p)
 }
 
 impl App {
@@ -960,11 +954,8 @@ impl App {
                     .iter()
                     .filter_map(|&(a, b)| {
                         let (a3, b3) = (a.f(), b.f());
-                        let (sa, sb) = (project(&vp, rect, a3)?, project(&vp, rect, b3)?);
-                        let d = dist_to_segment(pos, sa, sb);
-                        let ab = sb - sa;
-                        let k = if ab.length_sq() > 0.0 { ((pos - sa).dot(ab) / ab.length_sq()).clamp(0.0, 1.0) } else { 0.0 };
-                        (d < radius).then_some((d, (a, b), lerp(a3, b3, k as f64)))
+                        let (d, k) = ScreenLine::new(&vp, rect, a3, b3)?.nearest(pos);
+                        (d < radius).then_some((d, (a, b), lerp(a3, b3, k)))
                     })
                     .collect();
                 near.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
@@ -986,12 +977,9 @@ impl App {
                     .chain(self.mesh.conds.iter().map(|c| (c.p[0], c.p[1], c.source, T_CONDS)))
                     .filter(|l| l.2 != ldps_core::mesh::CONTEXT && (ok(l.2) || self.picks_inside(l.2, l.3)))
                     .filter_map(|(a3, b3, src, mask)| {
-                        let (a, b) = (project(&v.view_proj, v.rect, a3)?, project(&v.view_proj, v.rect, b3)?);
-                        let d = dist_to_segment(pos, a, b);
-                        // The point of the line under the mouse, to test whether it is hidden.
-                        let ab = b - a;
-                        let k = if ab.length_sq() > 0.0 { ((pos - a).dot(ab) / ab.length_sq()).clamp(0.0, 1.0) } else { 0.0 };
-                        (d < line_radius).then_some((d, (src, vec![a3, b3], mask), lerp(a3, b3, k as f64)))
+                        // And the point of the line under the mouse, to test whether it is hidden.
+                        let (d, k) = ScreenLine::new(&v.view_proj, v.rect, a3, b3)?.nearest(pos);
+                        (d < line_radius).then_some((d, (src, vec![a3, b3], mask), lerp(a3, b3, k)))
                     })
                     .collect();
                 near.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
@@ -1072,11 +1060,8 @@ impl App {
                 let near = tri_edges()
                     .chain(self.mesh.lines.iter().filter(|l| counts(l.source)).map(|l| (l.p[0], l.p[1], l.owner)))
                     .filter_map(|(a3, b3, o)| {
-                        let (a, b) = (project(&v.view_proj, v.rect, a3)?, project(&v.view_proj, v.rect, b3)?);
-                        let ab = b - a;
-                        let k = if ab.length_sq() > 0.0 { ((pos - a).dot(ab) / ab.length_sq()).clamp(0.0, 1.0) } else { 0.0 };
-                        let d = dist_to_segment(pos, a, b);
-                        (d < radius).then_some((d, o, lerp(a3, b3, k as f64)))
+                        let (d, k) = ScreenLine::new(&v.view_proj, v.rect, a3, b3)?.nearest(pos);
+                        (d < radius).then_some((d, o, lerp(a3, b3, k)))
                     })
                     .collect();
                 if let Some(o) = closest(near) {
@@ -1094,11 +1079,8 @@ impl App {
             .map(|l| (l.p[0], l.p[1], l.owner))
             .chain(self.mesh.conds.iter().filter(|c| counts(c.source)).map(|c| (c.p[0], c.p[1], c.owner)))
             .filter_map(|(a3, b3, owner)| {
-                let (a, b) = (project(&v.view_proj, v.rect, a3)?, project(&v.view_proj, v.rect, b3)?);
-                let d = dist_to_segment(pos, a, b);
-                let ab = b - a;
-                let k = if ab.length_sq() > 0.0 { ((pos - a).dot(ab) / ab.length_sq()).clamp(0.0, 1.0) } else { 0.0 };
-                (d < radius).then_some((d, owner, lerp(a3, b3, k as f64)))
+                let (d, k) = ScreenLine::new(&v.view_proj, v.rect, a3, b3)?.nearest(pos);
+                (d < radius).then_some((d, owner, lerp(a3, b3, k)))
             })
             .collect();
         near.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
@@ -1716,8 +1698,8 @@ impl App {
         if self.tools.mode == EditMode::Edges {
             let now = self.tools.grab.as_ref().map_or(Affine::IDENTITY, |g| Affine(g.xf.0));
             for (a, b) in self.selected_edges() {
-                if let (Some(pa), Some(pb)) = (project(&vp, rect, now.apply(a.f())), project(&vp, rect, now.apply(b.f()))) {
-                    painter.line_segment([pa, pb], Stroke::new(3.0, hl));
+                if let Some(l) = ScreenLine::new(&vp, rect, now.apply(a.f()), now.apply(b.f())) {
+                    painter.line_segment([l.a, l.b], Stroke::new(3.0, hl));
                 }
             }
         }

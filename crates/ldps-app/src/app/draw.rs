@@ -16,7 +16,7 @@
 //!   lines on the new faces (the Edger adds those).
 
 use super::App;
-use crate::viewport::{ViewResult, project, ray};
+use crate::viewport::{ScreenLine, ViewResult, project, ray};
 use eframe::egui::{self, Color32, Pos2, Stroke};
 use glam::DVec3;
 use ldps_core::Dec;
@@ -264,9 +264,9 @@ impl App {
         edges
             .into_iter()
             .filter_map(|e| {
-                let (a, b) = (project(&v.view_proj, v.rect, e.0.f())?, project(&v.view_proj, v.rect, e.1.f())?);
-                let d = seg_dist(pos, a, b);
-                let reach = if grow { reach.max(a.distance(b) * 1.2) } else { reach };
+                let l = ScreenLine::new(&v.view_proj, v.rect, e.0.f(), e.1.f())?;
+                let d = l.nearest(pos).0;
+                let reach = if grow { reach.max(l.a.distance(l.b) * 1.2) } else { reach };
                 (d < reach).then_some((d, e))
             })
             .min_by(|a, b| a.0.total_cmp(&b.0))
@@ -345,19 +345,15 @@ impl App {
             let near = edges
                 .iter()
                 .filter_map(|(a, b)| {
-                    let (sa, sb) = (project(&vp, rect, a.f())?, project(&vp, rect, b.f())?);
-                    let d = seg_dist(pos, sa, sb);
-                    (d < radius * 0.7).then_some((d, *a, *b, sa, sb))
+                    let (d, k) = ScreenLine::new(&vp, rect, a.f(), b.f())?.nearest(pos);
+                    (d < radius * 0.7).then_some((d, *a, *b, k))
                 })
                 .min_by(|a, b| a.0.total_cmp(&b.0));
-            if let Some((_, a, b, sa, sb)) = near {
-                let mid = sa.lerp(sb, 0.5);
-                if mid.distance(pos) < 8.0 {
-                    let p = (dv(&a) + dv(&b)) * 0.5;
+            if let Some((_, a, b, k)) = near {
+                let p = (dv(&a) + dv(&b)) * 0.5;
+                if project(&vp, rect, p.to_array()).is_some_and(|m| m.distance(pos) < 8.0) {
                     return Some(Cursor { p: dv(&self.draw_round(p)), vertex: None, snap: Snap::Middle, plane, edge: Some((a, b)) });
                 }
-                let ab = sb - sa;
-                let k = ((pos - sa).dot(ab) / ab.length_sq().max(1e-6)).clamp(0.0, 1.0) as f64;
                 // Along the edge only as fine as the finished part.
                 let len = dv(&a).distance(dv(&b)).max(1e-9);
                 let p = dv(&a).lerp(dv(&b), (self.by_hand(k * len) / len).min(1.0));
@@ -597,7 +593,7 @@ impl App {
             return;
         }
         self.tools.draw.free = self.sel.verts.clone();
-        let eye = self.viewport.camera.eye();
+        let eye = self.viewport.camera.seen_from();
         self.draw_free_progress(eye);
     }
 
@@ -740,8 +736,7 @@ impl App {
             .chain(self.mesh.conds.iter().map(|c| ([c.p[0], c.p[1]], c.source)))
             .filter(|(_, s)| *s != CONTEXT)
             .filter_map(|(p, s)| {
-                let (a, b) = (project(&v.view_proj, v.rect, p[0])?, project(&v.view_proj, v.rect, p[1])?);
-                let d = seg_dist(pos, a, b);
+                let d = ScreenLine::new(&v.view_proj, v.rect, p[0], p[1])?.nearest(pos).0;
                 (d < r).then_some((d, s))
             })
             .min_by(|a, b| a.0.total_cmp(&b.0))
@@ -880,11 +875,7 @@ impl App {
             if let Some(p0) = press
                 && let Some(e) = self.open_edge_at(v, p0, 8.0, false)
             {
-                let (sa, sb) = (project(&v.view_proj, v.rect, e.0.f()), project(&v.view_proj, v.rect, e.1.f()));
-                let k = match (sa, sb) {
-                    (Some(a), Some(b)) => ((p0 - a).dot(b - a) / (b - a).length_sq().max(1e-6)).clamp(0.0, 1.0) as f64,
-                    _ => 0.5,
-                };
+                let k = ScreenLine::new(&v.view_proj, v.rect, e.0.f(), e.1.f()).map_or(0.5, |l| l.nearest(p0).1);
                 self.tools.draw.drag = Some((e, dv(&e.0).lerp(dv(&e.1), k)));
                 self.tools.draw.last_tri = None;
             }
@@ -1084,12 +1075,6 @@ impl App {
             "Click: a triangle's first corner · F: fill a hole · B: bridge two edges · Shift+click: delete".into()
         }
     }
-}
-
-fn seg_dist(p: Pos2, a: Pos2, b: Pos2) -> f32 {
-    let ab = b - a;
-    let t = ((p - a).dot(ab) / ab.length_sq().max(1e-6)).clamp(0.0, 1.0);
-    (a + ab * t).distance(p)
 }
 
 #[cfg(test)]

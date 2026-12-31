@@ -173,7 +173,7 @@ impl App {
     fn add_progress(&mut self) {
         let Some(kind) = self.tools.draw.add else { return };
         let pts = self.tools.draw.add_points.clone();
-        let eye = self.viewport.camera.eye();
+        let eye = self.viewport.camera.seen_from();
         let face_colour = self.tools.new_colour.to_string();
         let mut next: Vec<Vertex> = vec![];
         let built: Option<(Vec<Kind>, String)> = match kind {

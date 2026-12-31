@@ -149,6 +149,12 @@ impl Camera {
         self.target + self.dir() * self.distance
     }
 
+    /// The eye to judge from which side of a face is seen and what is nearer.
+    /// Orthographic views look the same way everywhere: from very far off.
+    pub fn seen_from(&self) -> DVec3 {
+        self.target + self.dir() * self.distance * if self.ortho { 1e5 } else { 1.0 }
+    }
+
     /// From the target towards the eye.
     fn dir(&self) -> DVec3 {
         DVec3::new(self.pitch.cos() * self.yaw.sin(), -self.pitch.sin(), -self.pitch.cos() * self.yaw.cos())
@@ -538,6 +544,59 @@ pub fn project(vp: &DMat4, rect: egui::Rect, p: [f64; 3]) -> Option<egui::Pos2> 
     }
     let (x, y) = (c.x / c.w, c.y / c.w);
     Some(egui::pos2(rect.left() + ((x + 1.0) * 0.5) as f32 * rect.width(), rect.top() + ((1.0 - y) * 0.5) as f32 * rect.height()))
+}
+
+/// The part of a line that can be on screen: what is in front of the camera
+/// and not very far outside the view.
+pub struct ScreenLine {
+    pub a: egui::Pos2,
+    pub b: egui::Pos2,
+    /// Where `a` and `b` are along the whole line, and their depths.
+    t: [f64; 2],
+    w: [f64; 2],
+}
+
+impl ScreenLine {
+    pub fn new(vp: &DMat4, rect: egui::Rect, a: [f64; 3], b: [f64; 3]) -> Option<ScreenLine> {
+        let (ca, cb) = (*vp * DVec3::from(a).extend(1.0), *vp * DVec3::from(b).extend(1.0));
+        let (mut t0, mut t1) = (0f64, 1f64);
+        let sides = |c: DVec4| [c.z, 10.0 * c.w + c.x, 10.0 * c.w - c.x, 10.0 * c.w + c.y, 10.0 * c.w - c.y];
+        for (fa, fb) in sides(ca).into_iter().zip(sides(cb)) {
+            if fa < 0.0 && fb < 0.0 {
+                return None;
+            } else if fa < 0.0 {
+                t0 = t0.max(fa / (fa - fb));
+            } else if fb < 0.0 {
+                t1 = t1.min(fa / (fa - fb));
+            }
+        }
+        if t0 > t1 {
+            return None;
+        }
+        let at = |t: f64| ca.lerp(cb, t);
+        let place = |c: DVec4| {
+            (c.w > 1e-9).then(|| {
+                egui::pos2(
+                    rect.left() + ((c.x / c.w + 1.0) * 0.5) as f32 * rect.width(),
+                    rect.top() + ((1.0 - c.y / c.w) * 0.5) as f32 * rect.height(),
+                )
+            })
+        };
+        let (p, q) = (at(t0), at(t1));
+        Some(ScreenLine { a: place(p)?, b: place(q)?, t: [t0, t1], w: [p.w, q.w] })
+    }
+
+    /// How far `pos` is from it on screen, and how far along the whole line
+    /// (0 to 1) the nearest point is in the model.
+    pub fn nearest(&self, pos: egui::Pos2) -> (f32, f64) {
+        let ab = self.b - self.a;
+        let k = if ab.length_sq() > 0.0 { ((pos - self.a).dot(ab) / ab.length_sq()).clamp(0.0, 1.0) } else { 0.0 };
+        let d = (self.a + ab * k).distance(pos);
+        // The nearer half of a line in perspective takes more of the screen.
+        let (k, [w0, w1]) = (k as f64, self.w);
+        let k = k * w0 / ((1.0 - k) * w1 + k * w0);
+        (d, self.t[0] + (self.t[1] - self.t[0]) * k)
+    }
 }
 
 /// World-space ray under a screen position: origin and unit direction.
@@ -1394,7 +1453,7 @@ impl Viewport {
         // Everything below works in mesh coordinates: picking, the shader.
         let vp = self.camera.view_proj(aspect, scene_radius(&self.model, self.radius.max(self.ghost_radius))) * self.model;
         let to_mesh = self.model.inverse();
-        let eye = to_mesh.transform_point3(self.camera.eye());
+        let eye = to_mesh.transform_point3(self.camera.seen_from());
         let forward = to_mesh.transform_vector3(self.camera.target - self.camera.eye()).normalize();
         let light = (Vec3::new(-0.4, -1.0, -0.6)).normalize();
         let all_conds = self.options.all_conds || self.options.force_all_conds;
@@ -1404,7 +1463,11 @@ impl Viewport {
         };
         let u = Uniforms {
             view_proj: vp.as_mat4().to_cols_array_2d(),
-            eye: [eye.x as f32, eye.y as f32, eye.z as f32, 1.0],
+            eye: if self.camera.ortho {
+                [-forward.x as f32, -forward.y as f32, -forward.z as f32, 0.0]
+            } else {
+                [eye.x as f32, eye.y as f32, eye.z as f32, 1.0]
+            },
             light: [light.x, light.y, light.z, 0.0],
             // The shader scales its base width by `params.y` for edge lines
             // and by `params.w` for conditional lines.

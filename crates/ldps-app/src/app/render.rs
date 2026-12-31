@@ -324,6 +324,44 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_closed_part_shows_no_red_in_orthographic_views_either() {
+        let Some(gpu) = gpu() else { return };
+        let mut app = part_app(&stud(16));
+        let mut all = 0;
+        for (view, pitch) in [(StdView::Iso, 0.0), (StdView::Iso, -25.0), (StdView::Front, 8.0), (StdView::Front, 1.0), (StdView::Top, 0.0)] {
+            for yaw in [0.0, 5.0, 20.0, 70.0] {
+                let shot = Shot { view, yaw, pitch, ortho: true, bfc: Some(true), edges: Some(false), conds: Some(false), zoom: 1.6, ..plain() };
+                let pic = app.picture(&gpu, &shot).unwrap();
+                all += pic.image.pixels().filter(|p| red([p[0], p[1], p[2]])).count();
+            }
+        }
+        assert!(all < 10, "{all} red pixels");
+    }
+
+    #[test]
+    fn a_line_that_goes_past_the_camera_is_still_drawn() {
+        let Some(gpu) = gpu() else { return };
+        // Through the middle of the view and out behind the eye. The other
+        // lines' far control points are behind it too: on the same side of
+        // the line (shown), and on either side (not shown).
+        let long = "-100 -60 -100 100 60 100";
+        for (line, shown) in [
+            (format!("2 24 {long}\n"), true),
+            (format!("5 24 {long} -90 -60 -100 100 60 90\n"), true),
+            (format!("5 24 {long} -90 -60 -100 90 60 100\n"), false),
+        ] {
+            let mut app = part_app(&line);
+            for ortho in [false, true] {
+                let shot = Shot { yaw: 15.0, zoom: 30.0, dark: false, ortho, ..plain() };
+                let pic = app.picture(&gpu, &shot).unwrap();
+                let n = pic.image.pixels().filter(|p| dark([p[0], p[1], p[2]])).count();
+                assert_eq!(n > 200, shown, "{line} ortho {ortho}: {n} dark pixels");
+                assert!(shown || n == 0, "{line} ortho {ortho}: {n} dark pixels");
+            }
+        }
+    }
+
     /// Points along a line's projection, every two pixels, ends left out:
     /// how many there are, and those not drawn dark (edge colour).
     fn coverage(pic: &Picture, a: DVec3, b: DVec3) -> Option<(usize, Vec<(f32, f32)>)> {

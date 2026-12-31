@@ -14,7 +14,7 @@
 
 use super::App;
 use crate::settings::{SnapTo, SnapWith};
-use crate::viewport::{ViewResult, project, ray};
+use crate::viewport::{ScreenLine, ViewResult, project, ray};
 use eframe::egui::Pos2;
 use glam::DVec3;
 use ldps_core::mesh::ray_triangle;
@@ -53,12 +53,6 @@ fn key(p: DVec3) -> [i64; 3] {
     (p * 1e4).round().to_array().map(|x| x as i64)
 }
 
-fn seg_dist(p: Pos2, a: Pos2, b: Pos2) -> f32 {
-    let ab = b - a;
-    let t = ((p - a).dot(ab) / ab.length_sq().max(1e-6)).clamp(0.0, 1.0);
-    p.distance(a + ab * t)
-}
-
 impl SnapTargets {
     /// The target under `pos`, within `radius` pixels: a vertex first, then
     /// an edge (its middle when near it), then a face.
@@ -82,17 +76,15 @@ impl SnapTargets {
                 .edges
                 .iter()
                 .filter_map(|(a, b)| {
-                    let (sa, sb) = (project(&vp, rect, a.to_array())?, project(&vp, rect, b.to_array())?);
-                    let d = seg_dist(pos, sa, sb);
-                    (d < radius * 0.7).then_some((d, *a, *b, sa, sb))
+                    let (d, k) = ScreenLine::new(&vp, rect, a.to_array(), b.to_array())?.nearest(pos);
+                    (d < radius * 0.7).then_some((d, *a, *b, k))
                 })
                 .min_by(|a, b| a.0.total_cmp(&b.0));
-            if let Some((_, a, b, sa, sb)) = near {
-                if sa.lerp(sb, 0.5).distance(pos) < 8.0 {
-                    return Some(Hit::Middle((a + b) * 0.5));
+            if let Some((_, a, b, k)) = near {
+                let mid = (a + b) * 0.5;
+                if project(&vp, rect, mid.to_array()).is_some_and(|m| m.distance(pos) < 8.0) {
+                    return Some(Hit::Middle(mid));
                 }
-                let ab = sb - sa;
-                let k = ((pos - sa).dot(ab) / ab.length_sq().max(1e-6)).clamp(0.0, 1.0) as f64;
                 return Some(Hit::Edge(a.lerp(b, k)));
             }
         }
