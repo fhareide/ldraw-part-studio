@@ -142,6 +142,9 @@ cargo run --release -p ldps-app -- path/to/part.dat
   same name unless yours is next to the part.
 - **Drop files on the window:** `.dat`, `.ldr` and `.mpd` files open in
   tabs; an `.obj` opens the Import OBJ window (see below).
+- **Models (`.mpd`)** of whole sets can be very large and slow here, as this is an
+  editor for parts. They open when you ask for it, but are not reopened when the
+  program starts.
 - **Parts library:** search parts, primitives and subparts by name or title;
   double-click to insert a reference after the selection.
 - **Colours:** click to recolour the selection; right-click sets the colour

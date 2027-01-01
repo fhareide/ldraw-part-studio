@@ -121,7 +121,13 @@ jobs:
             <array><dict>
               <key>CFBundleTypeName</key><string>LDraw file</string>
               <key>CFBundleTypeRole</key><string>Editor</string>
-              <key>CFBundleTypeExtensions</key><array><string>dat</string><string>ldr</string><string>mpd</string></array>
+              <key>CFBundleTypeExtensions</key><array><string>dat</string><string>ldr</string></array>
+            </dict><dict>
+              <!-- Whole sets: offered under Open With, not taken by a double-click. -->
+              <key>CFBundleTypeName</key><string>LDraw model</string>
+              <key>CFBundleTypeRole</key><string>Editor</string>
+              <key>LSHandlerRank</key><string>Alternate</string>
+              <key>CFBundleTypeExtensions</key><array><string>mpd</string></array>
             </dict></array>
           </dict>
           </plist>

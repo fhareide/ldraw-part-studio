@@ -177,6 +177,7 @@ pub struct Settings {
     pub version: u32,
     pub reopen_last_file: bool,
     /// The file in front, for `reopen_last_file`; none after it is closed.
+    /// Never a model (`.mpd`).
     pub open_file: Option<PathBuf>,
     /// The mode last used, Build or Review: the window opens in it.
     pub workspace: crate::dock::Workspace,

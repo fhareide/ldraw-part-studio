@@ -3975,12 +3975,20 @@ fn only_a_file_still_open_at_quit_is_opened_again() {
     app.new_file();
     app.open_in_tab(a.clone());
     app.open_in_tab(b.clone());
+    assert_eq!(app.settings.open_file, Some(b.clone()));
+    // A model is often too large for that; an open part is opened instead.
+    let m = dir.join("set.MPD");
+    std::fs::write(&m, "0 FILE main.ldr\n1 16 0 0 0 1 0 0 0 1 0 0 0 1 a.dat\n0 NOFILE\n").unwrap();
+    app.open_in_tab(m.clone());
+    assert_eq!(app.path, Some(m), "it opens when asked for");
+    assert_eq!(app.settings.open_file, Some(a.clone()));
+    app.close_tab();
     assert_eq!(app.settings.open_file, Some(b));
     app.close_tab();
     assert_eq!(app.settings.open_file, Some(a), "b was closed");
     app.close_tab();
     assert_eq!(app.settings.open_file, None, "everything was closed");
-    assert_eq!(app.settings.recent_files.len(), 2, "still in the recent files");
+    assert_eq!(app.settings.recent_files.len(), 3, "still in the recent files");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

@@ -227,7 +227,7 @@ impl App {
         let names: Vec<&str> = app.menus().into_iter().map(|m| m.0).collect();
         crate::mac_menu::install(&names);
         app.apply_settings(&cc.egui_ctx);
-        let reopen = app.settings.open_file.clone().filter(|_| app.settings.reopen_last_file);
+        let reopen = app.settings.open_file.clone().filter(|p| app.settings.reopen_last_file && !disk::is_model(p));
         match files.first().cloned().or(reopen.filter(|p| ldps_core::files::is_file(p))) {
             Some(p) => app.open(p),
             None => app.new_file(),

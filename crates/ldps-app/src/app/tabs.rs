@@ -454,7 +454,7 @@ impl App {
     pub(super) fn remember_open(&mut self) {
         let front = std::iter::once(self.tabs.active);
         let others = (0..self.tabs.list.len()).filter(|&i| !self.tabs.list[i].in_background);
-        self.settings.open_file = front.chain(others).find_map(|i| self.tab_path(i)).map(Path::to_path_buf);
+        self.settings.open_file = front.chain(others).find_map(|i| self.tab_path(i).filter(|p| !super::disk::is_model(p))).map(Path::to_path_buf);
         let _ = self.settings.save();
     }
 

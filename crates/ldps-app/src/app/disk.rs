@@ -50,6 +50,12 @@ pub(super) fn dropped_kind(path: &Path) -> Dropped {
     }
 }
 
+/// Whether a file is a model of many parts (`.mpd`): a whole set takes
+/// gigabytes and seconds per step, so it only opens when asked for.
+pub(super) fn is_model(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("mpd"))
+}
+
 impl App {
     /// Once a frame: look at the files on disk when it is time, and open
     /// files dropped on the window.

@@ -797,7 +797,7 @@ impl SettingsUi {
         match page {
             Page::General => {
                 r.section("Start-up", |r| {
-                    r.switch("Reopen the last file", "Opens the file that was open when you quit. If you closed it first, the program starts empty.", "startup start restore", &mut d.reopen_last_file);
+                    r.switch("Reopen the last file", "Opens the file that was open when you quit. If you closed it first, the program starts empty. Models (.mpd) are not reopened: they can be very large.", "startup start restore", &mut d.reopen_last_file);
                     let desc = "At start, at most once a day, asks GitHub if there is a newer version. Nothing else is sent.";
                     r.switch("Check for updates", desc, "new version release upgrade startup", &mut d.check_updates);
                 });
