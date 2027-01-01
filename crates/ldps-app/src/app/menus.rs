@@ -75,7 +75,7 @@ fn select() -> Vec<Item> {
         &[SelectAll, SelectNone, SelectInverse],
         &[SelectRandom, SelectChecker],
         &[SelectMore, SelectLess],
-        &[SelectConnected, SelectLinkedPick],
+        &[SelectConnected, SelectLinkedPick, SelectLinkedColour],
     ]);
     out.push(Item::Sub("Select similar", similar()));
     out.push(Item::Sub("Select all by trait", groups(&[&[SelectNonManifold, SelectLoose, SelectSharp, SelectTriangles, SelectQuads]])));
@@ -95,7 +95,7 @@ fn geometry() -> Vec<Item> {
     out.extend([Item::Line, Item::Sub("Merge", merge()), Item::Do(SnapToGrid), Item::Line]);
     out.extend(groups(&[
         &[Flip, MirrorX, MirrorY, MirrorZ],
-        &[EdgesToConds, CondsToEdges],
+        &[FlipEdge, EdgesToConds, CondsToEdges],
         &[Cut, Copy, Paste, Duplicate, Delete, TakeColour, ToggleMoveAdjacent],
     ]));
     out

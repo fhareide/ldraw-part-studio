@@ -20,7 +20,7 @@ use ldps_core::mesh::ray_triangle;
 use ldps_core::model::{Colour, Kind, Line, SubfileRef, TextEdit, Vertex};
 use ldps_core::tools::newly_collapsed;
 use ldps_core::{Dec, Document};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// The selection colour in 3D: Blender's orange, clear on yellow parts too.
 pub(crate) const SELECTED: Color32 = Color32::from_rgb(255, 140, 20);
@@ -1875,6 +1875,108 @@ impl App {
                 self.sel.verts = self.vertices().iter().copied().filter(|v| verts.contains(v)).collect()
             }
             EditMode::Primitives => self.sel.lines = lines,
+        }
+    }
+
+    /// Select the connected area of the same colour round each selected
+    /// surface. Triangles, quads and subfiles are connected where they share
+    /// a whole side.
+    pub(super) fn select_linked_colour(&mut self) {
+        let surface = |i: &usize| self.doc.lines.get(*i).is_some_and(|l| matches!(l.kind, Kind::Tri(_) | Kind::Quad(_) | Kind::Ref(_)));
+        // By vertices: the faces with every corner selected, if there are any.
+        let mut area: BTreeSet<usize> = self.sel.lines.iter().copied().filter(surface).collect();
+        let whole = |l: &ldps_core::model::Line| !l.kind.vertices().is_empty() && l.kind.vertices().iter().all(|v| self.sel.verts.contains(v));
+        area.extend((0..self.doc.lines.len()).filter(surface).filter(|&i| whole(&self.doc.lines[i])));
+        if area.is_empty() {
+            area = self.target_lines().into_iter().filter(surface).collect();
+        }
+        if area.is_empty() {
+            self.status = "Select linked of the same colour: select a face first".into();
+            return;
+        }
+        // Turned subfiles are off by a little: two grids, half a step apart,
+        // so points that close are in the same place in one of them.
+        type Side = (bool, [[i64; 3]; 2]);
+        let mut at: HashMap<Side, Vec<usize>> = HashMap::new();
+        let mut sides: HashMap<usize, Vec<Side>> = HashMap::new();
+        for o in &self.mesh.outlines {
+            let i = o.source as usize;
+            if o.source == ldps_core::mesh::CONTEXT || !surface(&i) {
+                continue;
+            }
+            for half in [false, true] {
+                let mut p = o.p.map(|p| p.map(|x| (x * 100.0 + if half { 0.5 } else { 0.0 }).round() as i64));
+                p.sort();
+                if p[0] != p[1] {
+                    at.entry((half, p)).or_default().push(i);
+                    sides.entry(i).or_default().push((half, p));
+                }
+            }
+        }
+        let mut todo: Vec<usize> = area.iter().copied().collect();
+        while let Some(i) = todo.pop() {
+            for k in sides.get(&i).into_iter().flatten() {
+                for &j in &at[k] {
+                    if self.doc.lines[j].colour_raw == self.doc.lines[i].colour_raw && area.insert(j) {
+                        todo.push(j);
+                    }
+                }
+            }
+        }
+        self.status = format!("{} connected surface(s) of the same colour selected", area.len());
+        self.sel = Selection { lines: area, ..Default::default() };
+        self.tools.mode = EditMode::Primitives;
+    }
+
+    /// Turn the edge between two triangles to the other diagonal: the
+    /// selected edges, or those between the selected triangles.
+    pub(super) fn flip_edge(&mut self) {
+        use ldps_core::flipedge;
+        let by_edge = !self.sel.verts.is_empty();
+        let mut edges: Vec<[Vertex; 2]> = vec![];
+        for &i in &self.sel.lines {
+            if let Some(Kind::Line([a, b]) | Kind::Cond([a, b, _, _])) = self.doc.lines.get(i).map(|l| &l.kind) {
+                edges.push([*a, *b]);
+            }
+        }
+        if by_edge {
+            edges.extend(self.selected_edges().into_iter().map(|(a, b)| [a, b]));
+        }
+        if edges.is_empty() {
+            edges = flipedge::edges_between(&self.doc, &self.sel.lines);
+        }
+        if edges.is_empty() {
+            self.status = "Flip edge: select two triangles that share a side, or the edge between them".into();
+            return;
+        }
+        let r = flipedge::flip_edges(&self.doc, &edges);
+        let mut why = r.left.clone();
+        why.sort();
+        why.dedup();
+        let why: Vec<&str> = why.into_iter().map(|w| w.why()).collect();
+        if r.edits.is_empty() {
+            self.status = format!("Flip edge: {}", why.join("; "));
+            return;
+        }
+        let version = self.version;
+        self.commit_edits(&r.edits, "Flip edge");
+        if self.version == version {
+            return; // Refused; the status says why.
+        }
+        // What was selected, so that doing it again turns them back.
+        if by_edge {
+            self.sel = Selection::default();
+            for v in r.edges.iter().flatten() {
+                if !self.sel.verts.contains(v) {
+                    self.sel.verts.push(*v);
+                }
+            }
+        } else if self.sel.lines.iter().any(|i| self.doc.lines[*i].kind.vertices().len() == 3) {
+            self.sel.lines = r.faces;
+        }
+        self.status = format!("{} edge(s) flipped", r.edges.len());
+        if !why.is_empty() {
+            self.status += &format!("; {} left: {}", r.left.len(), why.join("; "));
         }
     }
 

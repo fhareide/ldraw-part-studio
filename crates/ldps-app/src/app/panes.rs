@@ -246,7 +246,7 @@ impl App {
         self.menu_item(ui, Move);
         self.menu_item(ui, AddMenu);
         ui.menu_button("Merge", |ui| self.merge_menu_items(ui));
-        for a in [Flip, Cut, Copy, Paste, Duplicate, Delete] {
+        for a in [Flip, FlipEdge, Cut, Copy, Paste, Duplicate, Delete] {
             self.menu_item(ui, a);
         }
         ui.menu_button("Split, subdivide, smooth, flatten", |ui| {
@@ -255,7 +255,7 @@ impl App {
             }
         });
         ui.separator();
-        for a in [SelectAll, SelectNone, SelectConnected, SelectSameColour] {
+        for a in [SelectAll, SelectNone, SelectConnected, SelectLinkedColour, SelectSameColour] {
             self.menu_item(ui, a);
         }
         ui.separator();

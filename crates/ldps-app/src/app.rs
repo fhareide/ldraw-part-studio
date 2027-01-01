@@ -909,12 +909,14 @@ impl App {
             Action::Delete
             | Action::Cut
             | Action::SelectConnected
+            | Action::SelectLinkedColour
             | Action::SelectSameColour
             | Action::SelectSameType
             | Action::Move
             | Action::Rotate
             | Action::Scale
             | Action::Flip
+            | Action::FlipEdge
             | Action::EdgesToConds
             | Action::CondsToEdges
             | Action::SnapToGrid
@@ -1073,6 +1075,7 @@ impl App {
             Action::SelectNone => self.sel = Selection::default(),
             Action::SelectInverse => self.select_inverse(),
             Action::SelectConnected => self.select_connected(),
+            Action::SelectLinkedColour => self.select_linked_colour(),
             Action::Extrude => self.begin_extrude(false),
             Action::ExtrudeIndividual => self.begin_extrude(true),
             Action::Bevel => self.begin_bevel(false),
@@ -1307,6 +1310,7 @@ impl App {
             Action::MergeNearestFace => self.merge_nearest(ldps_core::merge::MergeTo::Face),
             Action::SnapToGrid => self.snap_selection(),
             Action::Flip => self.flip_selection(),
+            Action::FlipEdge => self.flip_edge(),
             Action::EdgesToConds => self.convert_lines(true),
             Action::CondsToEdges => self.convert_lines(false),
             Action::MirrorX => self.mirror_selection(ldps_core::edit::Axis::X),

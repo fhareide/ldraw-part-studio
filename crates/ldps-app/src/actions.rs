@@ -107,6 +107,7 @@ actions! {
     SelectInverse: "Invert selection", "Select", k(CMD, Key::I);
     SelectConnected: "Select linked", "Select", k(CMD, Key::L);
     SelectLinkedPick: "Select linked under the mouse", "Select", k(NONE, Key::L);
+    SelectLinkedColour: "Select linked of the same colour", "Select", k(ALT, Key::L);
     SelectSimilarMenu: "Select similar...", "Select", k(SHIFT, Key::G);
     SelectMore: "Select more", "Select", None;
     SelectLess: "Select less", "Select", None;
@@ -212,6 +213,7 @@ actions! {
     MergeNearestFace: "Merge to nearest face", "Merge", None;
     SnapToGrid: "Snap to grid", "Geometry", None;
     Flip: "Flip winding", "Geometry", k(NONE, Key::W);
+    FlipEdge: "Flip the edge between triangles", "Geometry", k(ALT, Key::W);
     EdgesToConds: "Edge lines to conditional lines", "Geometry", None;
     CondsToEdges: "Conditional lines to edge lines", "Geometry", None;
     MirrorX: "Mirror X", "Geometry", None;

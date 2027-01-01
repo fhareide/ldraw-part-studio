@@ -294,6 +294,13 @@ impl App {
     }
 
     pub(super) fn status_bar(&mut self, ui: &mut egui::Ui) {
+        // It says what the last step did: a size up, and clearer than other text.
+        if let Some(body) = ui.style_mut().text_styles.get_mut(&egui::TextStyle::Body) {
+            body.size += 1.0;
+        }
+        let v = ui.visuals();
+        let (strong, clear) = (v.strong_text_color(), v.text_color().lerp_to_gamma(v.strong_text_color(), 0.6));
+        ui.visuals_mut().override_text_color = Some(clear);
         ui.horizontal(|ui| {
             // The counts on the right first; the message gets the room left
             // and is cut short (whole on hover) when a narrow window has too little.
@@ -307,7 +314,7 @@ impl App {
                 } else if warnings > 0 {
                     text.color(p.warning)
                 } else {
-                    text.weak()
+                    text.color(clear)
                 };
                 if ui.link(text).on_hover_text("Show the Problems panel").clicked() {
                     self.dock.show(Pane::Problems);
@@ -315,13 +322,13 @@ impl App {
                 ui.separator();
                 if let Some(n) = self.agents_connected() {
                     let (t, tip) = match n {
-                        0 => (RichText::new("Agents allowed").weak(), "AI agents may reach this window (Settings > AI agents); none is connected"),
+                        0 => (RichText::new("Agents allowed"), "AI agents may reach this window (Settings > AI agents); none is connected"),
                         _ => (RichText::new("Agent connected").color(ui.visuals().warn_fg_color), "An AI agent is connected to this window (Settings > AI agents)"),
                     };
                     ui.label(t).on_hover_text(tip);
                     ui.separator();
                 }
-                ui.label(RichText::new(format!("built in {:.1} ms", self.build_ms)).weak());
+                ui.label(format!("built in {:.1} ms", self.build_ms));
                 ui.separator();
                 ui.label(format!("{} triangles", self.mesh.tris.len()));
                 ui.separator();
@@ -339,17 +346,17 @@ impl App {
                     );
                     (format!("{} decimals", b.coords), tip)
                 };
-                ui.label(RichText::new(text).weak()).on_hover_text(tip);
+                ui.label(text).on_hover_text(tip);
                 ui.separator();
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     let fresh = self.status_time.elapsed().as_secs() < 8;
                     // In Draw, once the last message is old, what a click would do.
                     let msg = if self.tools.draw.on && !fresh && !self.tools.draw.hint.is_empty() {
-                        RichText::new(&self.tools.draw.hint).weak()
+                        RichText::new(&self.tools.draw.hint)
                     } else if fresh {
-                        RichText::new(&self.status)
+                        RichText::new(&self.status).color(strong)
                     } else {
-                        RichText::new(&self.status).weak()
+                        RichText::new(&self.status)
                     };
                     ui.add(egui::Label::new(msg).truncate());
                 });

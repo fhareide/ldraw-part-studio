@@ -22,6 +22,7 @@ pub mod disk;
 pub mod edit;
 pub mod files;
 pub mod flatten;
+pub mod flipedge;
 pub mod geometry;
 pub mod head;
 pub mod header;

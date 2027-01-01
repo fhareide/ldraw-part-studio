@@ -4199,3 +4199,43 @@ fn the_top_row_names_the_file_in_full_screen() {
     assert_eq!(names(false), 0, "the title bar has it");
     assert_eq!(names(true), 1);
 }
+
+#[test]
+fn the_edge_between_triangles_flips_and_flips_back() {
+    let mut h = Harness::new("3 16 0 0 0 40 0 0 40 40 0\n3 16 0 0 0 40 40 0 0 40 0\n");
+    let before = h.body();
+    let first = h.app.doc.lines.iter().position(|l| matches!(l.kind, ldps_core::model::Kind::Tri(_))).unwrap();
+    h.app.sel.lines = [first, first + 1].into();
+    add(&mut h, Action::FlipEdge);
+    assert_eq!(h.app.status, "1 edge(s) flipped");
+    assert!(h.body().iter().all(|l| l.contains("40 0 0") && l.contains("0 40 0")), "{:?}", h.body());
+    assert_eq!(h.app.sel.lines, [first, first + 1].into());
+    h.app.undo();
+    assert_eq!(h.body(), before, "one undo step");
+    // By the edge itself: the new one is selected after it.
+    h.app.sel = Selection { verts: vec![v(0.0, 0.0, 0.0), v(40.0, 40.0, 0.0)], ..Default::default() };
+    add(&mut h, Action::FlipEdge);
+    assert!(h.app.sel.verts.len() == 2 && h.app.sel.verts.contains(&v(40.0, 0.0, 0.0)) && h.app.sel.verts.contains(&v(0.0, 40.0, 0.0)));
+    add(&mut h, Action::FlipEdge);
+    assert!(h.body().iter().all(|l| l.contains("40 40 0")), "{:?}", h.body());
+    // Nothing to flip: it says what to select.
+    h.app.sel = Selection { lines: [first].into(), ..Default::default() };
+    h.app.set_text(part("3 16 0 0 0 40 0 0 40 40 0\n"), true);
+    h.app.sel.lines = [first].into();
+    add(&mut h, Action::FlipEdge);
+    assert!(h.app.status.starts_with("Flip edge: select two triangles"), "{}", h.app.status);
+}
+
+#[test]
+fn linked_of_the_same_colour_stops_at_other_colours_and_gaps() {
+    let q = |c: u32, x: u32, y: u32| format!("4 {c} {x} {y} 0 {} {y} 0 {} {} 0 {x} {} 0\n", x + 10, x + 10, y + 10, y + 10);
+    // Red, red, blue, red in a row; a red one that only touches a corner; one far off.
+    let mut h = Harness::new(&(q(4, 0, 0) + &q(4, 10, 0) + &q(1, 20, 0) + &q(4, 30, 0) + &q(4, 20, 10) + &q(4, 90, 90)));
+    let first = h.app.doc.lines.iter().position(|l| matches!(l.kind, ldps_core::model::Kind::Quad(_))).unwrap();
+    h.app.sel.lines = [first].into();
+    add(&mut h, Action::SelectLinkedColour);
+    assert_eq!(h.app.sel.lines, [first, first + 1].into());
+    h.app.sel.lines = [first + 2].into();
+    add(&mut h, Action::SelectLinkedColour);
+    assert_eq!(h.app.sel.lines, [first + 2].into());
+}

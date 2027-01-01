@@ -544,7 +544,9 @@ Every 3D edit is written back to the text as line edits and is one undo step
     triangles it carries on along the straightest edge and stops at a sharp
     turn. A border edge follows the border round.
   - **Linked:** L adds what is joined to the part under the mouse, and Ctrl+L
-    what is joined to the selection.
+    what is joined to the selection. Alt+L selects only the connected area of the
+    same colour round the selected faces: it goes on where two faces, or a face and a
+    subfile, share a whole side.
   - **More and less:** Ctrl+Numpad + and - grow or shrink the selection by one
     ring.
   - **Select similar (Shift+G):** coplanar, same normal, area or perimeter for
@@ -714,6 +716,12 @@ only new points.
   faces lie on the plain head) the conditional lines go only where the plain
   head folds, not on the folds of the print. The option is in the Geometry
   window and the adjust-last-tool box.
+- **Flip the edge between triangles** (Alt+W, or the Geometry menu): two triangles
+  that share a side are split along their other diagonal instead, such as a badly split
+  warped quad. Select both triangles, the edge between them, or only the thin one (it is
+  turned with the triangle on its longest side). Again flips it back. Lines on the
+  edge go with it, and the conditional lines around get the new corners. It is left alone
+  when the new triangles would overlap, or when the two have different colours.
 - **Edge lines to conditional lines**, and back (Geometry menu, or **Turn into** in
   the Selection panel), for the selected lines. The control points come from the two
   faces that meet along the line, subfiles' faces included. An edge line stays as it
