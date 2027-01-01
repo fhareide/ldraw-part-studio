@@ -153,7 +153,7 @@ pub enum MouseScheme {
 }
 
 /// The current settings version, for `Settings::migrate`.
-const SETTINGS_VERSION: u32 = 6;
+const SETTINGS_VERSION: u32 = 7;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -380,7 +380,7 @@ impl Default for Settings {
             warn_tjunctions: false,
             grid_step: 1.0,
             edger_hard_deg: 50.0,
-            edger_flat_deg: 0.5,
+            edger_flat_deg: ldps_core::tools::FLAT_DEG,
             edger_match: ldps_core::tools::MATCH_DIST,
             unify_tolerance: 0.001,
             merge_limit: 1.0,
@@ -458,6 +458,10 @@ impl Settings {
         if self.version < 6 {
             // Older versions reopened the newest recent file.
             self.open_file = self.recent_files.first().cloned();
+        }
+        if self.version < 7 && self.edger_flat_deg == 0.5 {
+            // The old default left out the conditional lines on shallow folds.
+            self.edger_flat_deg = Settings::default().edger_flat_deg;
         }
         self.version = SETTINGS_VERSION;
     }
@@ -547,6 +551,16 @@ mod tests {
 #[cfg(test)]
 mod look_tests {
     use super::*;
+
+    #[test]
+    fn the_old_flat_angle_of_the_edger_becomes_the_new_one() {
+        let after = |version, edger_flat_deg| {
+            let mut s = Settings { version, edger_flat_deg, ..Default::default() };
+            s.migrate();
+            s.edger_flat_deg
+        };
+        assert_eq!((after(6, 0.5), after(6, 1.0), after(7, 0.5)), (0.1, 1.0, 0.5), "only the old default");
+    }
 
     #[test]
     fn conditional_lines_get_the_new_look_unless_changed() {

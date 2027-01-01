@@ -71,7 +71,7 @@ pub(crate) fn new_vertex(p: V3, places: u32) -> Vertex {
 pub struct EdgerOptions {
     /// Faces folding by more than this many degrees get a hard edge (type 2).
     pub hard_deg: f64,
-    /// Faces folding by less than this are flat and get no line.
+    /// Faces folding by no more than this are flat and get no line.
     pub flat_deg: f64,
     /// Add conditional lines (type 5) on folds between flat and hard.
     pub conditional: bool,
@@ -86,6 +86,10 @@ pub struct EdgerOptions {
     /// the document's own faces.
     pub sub_boundary: bool,
 }
+
+/// The usual limit for a flat fold: LDPE's (179.9° between the faces), and
+/// where the check says that a conditional line never shows.
+pub const FLAT_DEG: f64 = 0.1;
 
 /// The usual distance under which vertices count as the same.
 pub const MATCH_DIST: f64 = 0.001;
@@ -139,7 +143,7 @@ impl Weld {
 
 impl Default for EdgerOptions {
     fn default() -> Self {
-        EdgerOptions { hard_deg: 50.0, flat_deg: 0.5, conditional: true, boundary: true, head: false, match_dist: MATCH_DIST, sub_boundary: false }
+        EdgerOptions { hard_deg: 50.0, flat_deg: FLAT_DEG, conditional: true, boundary: true, head: false, match_dist: MATCH_DIST, sub_boundary: false }
     }
 }
 
@@ -1443,6 +1447,19 @@ mod tests {
     }
 
     const NO_LINES: EdgerOptions = EdgerOptions { hard_deg: 50.0, flat_deg: 0.5, conditional: true, boundary: false, head: false, match_dist: MATCH_DIST, sub_boundary: false };
+
+    #[test]
+    fn a_very_shallow_fold_gets_a_conditional_line() {
+        // Issue 43: these fold by 0.26 degrees.
+        let text = "3 16 -4.3784 -76.173 110.761 -6.572 -84.051 95.265 -0.832 -72.858 93.524\n\
+                    4 16 -0.832 -72.858 93.524 -6.572 -84.051 95.265 -7.185 -88.863 78.429 -0.5955 -76.254 76.245\n";
+        let conds = |flat_deg: f64| {
+            let doc = Document::parse(text);
+            let o = EdgerOptions { flat_deg, boundary: false, ..Default::default() };
+            edger(&doc, None, Surroundings::default(), o, Precision::default()).edits.iter().map(|e| e.insert.len()).sum::<usize>()
+        };
+        assert_eq!((conds(EdgerOptions::default().flat_deg), conds(0.5)), (1, 0));
+    }
 
     /// Issue 24: folds between two references, and not those inside one.
     #[test]

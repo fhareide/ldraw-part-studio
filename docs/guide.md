@@ -699,7 +699,8 @@ selection. Each run is one undo step; original vertices are never rounded,
 only new points.
 
 - **Edger:** adds missing edge lines (folds above an adjustable angle, 50° by
-  default, so 8-segment curves stay soft), conditional lines on softer folds,
+  default, so 8-segment curves stay soft), conditional lines on softer folds (down to
+  0.1°, as LDPE does; adjustable),
   and edge lines on open boundaries. Faces inside referenced primitives count
   as neighbours, and lines that already exist, including ones that cover several
   face edges at a T-junction, are not repeated.
